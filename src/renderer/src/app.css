@@ -802,10 +802,10 @@ body {
   color: var(--text);
 }
 
-/* Попап «приложение обновлено» над версией в футере панели проектов */
+/* Попап «приложение обновлено» под версией в шапке приложения */
 .update-popup {
   position: absolute;
-  bottom: calc(100% + 8px);
+  top: calc(100% + 6px);
   right: 8px;
   width: 250px;
   display: flex;
@@ -848,7 +848,7 @@ body {
   color: var(--text);
 }
 
-/* Оффер обновления возле версии в футере панели проектов */
+/* Оффер обновления возле версии в шапке приложения */
 .update-offer {
   margin-left: auto;
   margin-right: 8px;
@@ -4139,6 +4139,7 @@ pre.code-block {
   padding: 2px 10px;
   border-bottom: 1px solid var(--border);
   background: var(--panel-bg);
+  position: relative;
 }
 
 .hdr-project {

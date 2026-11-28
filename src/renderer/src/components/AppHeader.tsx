@@ -9,6 +9,8 @@ import { splitWorktreeHostDir } from '../../../shared/worktree'
 import { useT } from '../lib/i18n'
 import { isWindows } from '../lib/platform'
 import { BranchSelect } from './BranchSelect'
+import { ChangelogModal } from './ChangelogModal'
+import type { UpdateStatus } from '../../../shared/ipc-contracts'
 
 function dirName(dir: string): string {
   const parts = dir.replace(/[\\/]+$/, '').split(/[\\/]/)
@@ -23,6 +25,19 @@ export function AppHeader(): React.JSX.Element | null {
   const status = useGitStore((s) => s.status)
   const t = useT()
   const [open, setOpen] = useState(false)
+  const [version, setVersion] = useState('')
+  const [changelogOpen, setChangelogOpen] = useState(false)
+  const [updateFrom, setUpdateFrom] = useState<string | null>(null)
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ availableVersion: null, phase: 'idle' })
+
+  useEffect(() => {
+    void window.piwright.appVersion().then(setVersion)
+    void window.piwright.updateInfo().then((info) => {
+      if (info.updatedFrom !== null) setUpdateFrom(info.updatedFrom)
+    })
+    void window.piwright.updateStatus().then(setUpdateStatus)
+    return window.piwright.onUpdateEvent(setUpdateStatus)
+  }, [])
 
   // Git-стор держит данные центрального проекта даже при закрытой панели Git.
   useEffect(() => {
@@ -50,7 +65,81 @@ export function AppHeader(): React.JSX.Element | null {
     }
   }, [project])
 
-  if (project === null) return null
+  const availableVersion = updateStatus.availableVersion
+  const downloading = updateStatus.phase === 'downloading'
+  const downloaded = updateStatus.phase === 'downloaded'
+
+  const versionArea = (
+    <>
+      {updateFrom !== null && version !== '' && !changelogOpen && (
+        <div className="update-popup" onClick={() => {
+          setUpdateFrom(null)
+          setChangelogOpen(true)
+        }}>
+          <div className="update-popup-text">
+            <b>{t('PiWright updated to {version}', { version })}</b>
+            <span>{t('Click the version to see what changed')}</span>
+          </div>
+          <button
+            className="update-popup-close"
+            title={t('Close')}
+            onClick={(e) => {
+              e.stopPropagation()
+              setUpdateFrom(null)
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
+      {availableVersion !== null && (
+        <div className="update-offer">
+          <span className="update-offer-text">
+            {t('Update available to version {version}', { version: availableVersion })}
+          </span>
+          <div className="update-offer-buttons">
+            <button
+              className="update-offer-install"
+              disabled={downloading}
+              onClick={() => void (downloaded ? window.piwright.installUpdate() : window.piwright.downloadUpdate()).then(setUpdateStatus)}
+            >
+              {downloading ? t('Downloading…') : downloaded ? t('Restart to update') : t('Download')}
+            </button>
+            <button
+              className="update-offer-dismiss"
+              disabled={downloading}
+              title={t('Hide until the next version is released')}
+              onClick={() => void window.piwright.dismissUpdate().then(setUpdateStatus)}
+            >
+              {t("Don't suggest this version")}
+            </button>
+          </div>
+        </div>
+      )}
+      {version.length > 0 && (
+        <span
+          className="app-version clickable"
+          title={t('Changelog')}
+          onClick={() => {
+            setUpdateFrom(null)
+            setChangelogOpen(true)
+          }}
+        >
+          v{version}
+        </span>
+      )}
+      {changelogOpen && <ChangelogModal onClose={() => setChangelogOpen(false)} />}
+    </>
+  )
+
+  if (project === null) {
+    return (
+      <header className="app-header">
+        <span className="spacer" />
+        {versionArea}
+      </header>
+    )
+  }
 
   const activeKey = parentTabKey(project)
   const hostDir = splitWorktreeHostDir(project.dir)?.root ?? project.dir
@@ -100,6 +189,7 @@ export function AppHeader(): React.JSX.Element | null {
         </span>
       )}
       <span className="spacer" />
+      {versionArea}
     </header>
   )
 }

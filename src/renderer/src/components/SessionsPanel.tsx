@@ -9,12 +9,11 @@ import { closeSessionAndSweepWorktree, makeSessionBackground, stopSession } from
 import { mergeBackgroundSessions, type BgSessionRow } from '../lib/bg-sessions'
 import { persistPanel } from '../stores/panels-prefs'
 import { confirmDialog } from './ConfirmDialog'
-import { ChangelogModal } from './ChangelogModal'
 import { SshProjectDialog } from './SshProjectDialog'
 import { LocalDirDialog } from './LocalDirDialog'
 import { renameDialog } from './RenameDialog'
 import { sameProjectDir, splitWorktreeHostDir } from '../../../shared/worktree'
-import type { BackendMode, DaemonStatus, ProjectEntry, SessionSummary, UpdateStatus } from '../../../shared/ipc-contracts'
+import type { BackendMode, DaemonStatus, ProjectEntry, SessionSummary } from '../../../shared/ipc-contracts'
 
 const DOT_CLASS: Record<string, string> = {
   confirm: 'confirm',
@@ -603,10 +602,6 @@ export function SessionsPanel(): React.JSX.Element {
   const attentionCount = useMemo(() => activeAll.filter((r) => r.dot === 'confirm' || r.dot === 'question').length, [activeAll])
   const t = useT()
   const [adding, setAdding] = useState(false)
-  const [version, setVersion] = useState('')
-  const [changelogOpen, setChangelogOpen] = useState(false)
-  const [updateFrom, setUpdateFrom] = useState<string | null>(null)
-  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ availableVersion: null, phase: 'idle' })
   const [daemon, setDaemon] = useState<DaemonStatus>({ alive: false, background: 0, skew: null, sessions: [] })
   const [bgOpen, setBgOpen] = useState(false)
   // Фоновые сессии: дети демона без клиентов + eject-сессии приложения (см. mergeBackgroundSessions).
@@ -667,16 +662,7 @@ export function SessionsPanel(): React.JSX.Element {
   }
 
   useEffect(() => {
-    void window.piwright.appVersion().then(setVersion)
-    void window.piwright.updateInfo().then((info) => {
-      if (info.updatedFrom !== null) setUpdateFrom(info.updatedFrom)
-    })
-    void window.piwright.updateStatus().then(setUpdateStatus)
-    return window.piwright.onUpdateEvent(setUpdateStatus)
-  }, [])
-
-  // Демон фоновых сессий: индикатор «N в фоне» — опрос раз в 5 с (канал pull, пушей нет).
-  useEffect(() => {
+    // Демон фоновых сессий: индикатор «N в фоне» — опрос раз в 5 с (канал pull, пушей нет).
     let cancelled = false
     const pull = (): void => {
       void window.piwright.daemonStatus().then((s) => {
@@ -741,10 +727,6 @@ export function SessionsPanel(): React.JSX.Element {
     useSessionsStore.getState().setActive(result.hostId)
     void window.piwright.daemonStatus().then(setDaemon)
   }
-
-  const availableVersion = updateStatus.availableVersion
-  const downloading = updateStatus.phase === 'downloading'
-  const downloaded = updateStatus.phase === 'downloaded'
 
   const collapse = (): void => {
     setSidebarCollapsed(true)
@@ -871,65 +853,7 @@ export function SessionsPanel(): React.JSX.Element {
             )}
           </span>
         )}
-        {updateFrom !== null && version !== '' && !changelogOpen && (
-          <div className="update-popup" onClick={() => {
-            setUpdateFrom(null)
-            setChangelogOpen(true)
-          }}>
-            <div className="update-popup-text">
-              <b>{t('PiWright updated to {version}', { version })}</b>
-              <span>{t('Click the version to see what changed')}</span>
-            </div>
-            <button
-              className="update-popup-close"
-              title={t('Close')}
-              onClick={(e) => {
-                e.stopPropagation()
-                setUpdateFrom(null)
-              }}
-            >
-              ×
-            </button>
-          </div>
-        )}
-        {availableVersion !== null && (
-          <div className="update-offer">
-            <span className="update-offer-text">
-              {t('Update available to version {version}', { version: availableVersion })}
-            </span>
-            <div className="update-offer-buttons">
-              <button
-                className="update-offer-install"
-                disabled={downloading}
-                onClick={() => void (downloaded ? window.piwright.installUpdate() : window.piwright.downloadUpdate()).then(setUpdateStatus)}
-              >
-                {downloading ? t('Downloading…') : downloaded ? t('Restart to update') : t('Download')}
-              </button>
-              <button
-                className="update-offer-dismiss"
-                disabled={downloading}
-                title={t('Hide until the next version is released')}
-                onClick={() => void window.piwright.dismissUpdate().then(setUpdateStatus)}
-              >
-                {t("Don't suggest this version")}
-              </button>
-            </div>
-          </div>
-        )}
-        {version.length > 0 && (
-          <span
-            className="app-version clickable"
-            title={t('Changelog')}
-            onClick={() => {
-              setUpdateFrom(null)
-              setChangelogOpen(true)
-            }}
-          >
-            v{version}
-          </span>
-        )}
       </div>
-      {changelogOpen && <ChangelogModal onClose={() => setChangelogOpen(false)} />}
     </aside>
   )
 }
