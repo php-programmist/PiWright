@@ -372,8 +372,8 @@ export function GitLogPanel(): React.JSX.Element {
           <span className="gitlog-title">{t('Git Log')}</span>
           <span className="spacer" />
           <button className="term-new term-collapse" title={t('Collapse git log')} onClick={collapse}>
-            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-              <line x1="1.5" y1="5" x2="8.5" y2="5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
             </svg>
           </button>
         </div>
@@ -438,10 +438,15 @@ export function GitLogPanel(): React.JSX.Element {
           ))}
         </select>
         <span className="spacer" />
-        <button className="icon" title={t('Refresh')} onClick={() => void useGitLogStore.getState().refresh(project)}>⟲</button>
+        <button className="icon" title={t('Refresh')} onClick={() => void useGitLogStore.getState().refresh(project)}>
+          <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M13.2 8A5.2 5.2 0 1 1 11.5 4.3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            <path d="M13.5 2.5v3h-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
         <button className="term-new term-collapse" title={t('Collapse git log')} onClick={collapse}>
-          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-            <line x1="1.5" y1="5" x2="8.5" y2="5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
           </svg>
         </button>
       </div>

@@ -201,7 +201,12 @@ export function FilesPanel(): React.JSX.Element {
       <div className="files-head">
         <span className="files-title">{t('Files')}</span>
         <span className="spacer" />
-        <button className="icon" title={t('Refresh tree')} onClick={() => void reloadDir(project, '')}>⟲</button>
+        <button className="icon" title={t('Refresh tree')} onClick={() => void reloadDir(project, '')}>
+          <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M13.2 8A5.2 5.2 0 1 1 11.5 4.3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            <path d="M13.5 2.5v3h-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
         <button
           className="icon"
           title={t('Collapse panel')}
@@ -210,7 +215,9 @@ export function FilesPanel(): React.JSX.Element {
             persistPanel('files', { open: false })
           }}
         >
-          −
+          <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          </svg>
         </button>
       </div>
       <FilesError />

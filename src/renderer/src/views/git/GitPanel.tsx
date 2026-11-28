@@ -356,17 +356,22 @@ export function GitPanel(): React.JSX.Element {
             persistPanel('git', { groupByRepo: useGitStore.getState().groupByRepo })
           }}
         >
-          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
             <path
               d="M2.5 3.5h11M4.5 8h9M6.5 12.5h7"
               stroke="currentColor"
-              strokeWidth="1.5"
+              strokeWidth="1.4"
               strokeLinecap="round"
               fill="none"
             />
           </svg>
         </button>
-        <button className="icon" title={t('Refresh')} onClick={() => void refresh(project)}>⟲</button>
+        <button className="icon" title={t('Refresh')} onClick={() => void refresh(project)}>
+          <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M13.2 8A5.2 5.2 0 1 1 11.5 4.3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            <path d="M13.5 2.5v3h-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
         <button
           className="icon"
           title={t('Collapse panel')}
@@ -375,7 +380,9 @@ export function GitPanel(): React.JSX.Element {
             persistPanel('git', { open: false })
           }}
         >
-          −
+          <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          </svg>
         </button>
       </div>
       <ErrorBanner />
