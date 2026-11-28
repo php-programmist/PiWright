@@ -857,7 +857,9 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
           ? t('3 iterations in a row faster than 10 seconds')
           : reason === 'error'
             ? t('failed to start the next iteration')
-            : t('stopped by user')
+            : reason === 'turn-error'
+              ? t('the turn ended with an error')
+              : t('stopped by user')
   const toggleLoop = (): void => {
     if (loopActive) {
       void window.piwright.loopStop(activeHostId)

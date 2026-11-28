@@ -85,7 +85,15 @@ export function percentColor(p: number): string {
 
 /** Состояние петли PiWright (чекбокс «Петля»): remaining — сколько итераций ещё можно заспавнить.
  *  'paused' — восстановлена из настроек после рестарта приложения: настройки сохранены, цикл ждёт ручного resume. */
-export type LoopStopReason = 'agent' | 'exit' | 'user' | 'max' | 'short-circuit' | 'error' | 'paused'
+export type LoopStopReason =
+  | 'agent'
+  | 'exit'
+  | 'user'
+  | 'max'
+  | 'short-circuit'
+  | 'error'
+  | 'turn-error'
+  | 'paused'
 
 export interface LoopInfo {
   active: boolean

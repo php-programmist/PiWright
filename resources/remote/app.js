@@ -113,6 +113,7 @@ const RU = {
   "iteration limit reached": "достигнут лимит итераций",
   "3 iterations in a row faster than 10 seconds": "3 итерации подряд быстрее 10 секунд",
   "failed to start the next iteration": "не удалось запустить следующую итерацию",
+  "the turn ended with an error": "ход завершился ошибкой",
   "paused after app restart": "на паузе после перезапуска приложения",
   "stopped: {reason}": "остановлена: {reason}",
   "active": "активна",
@@ -1722,6 +1723,7 @@ const LOOP_REASON_KEY = {
   max: "iteration limit reached",
   "short-circuit": "3 iterations in a row faster than 10 seconds",
   error: "failed to start the next iteration",
+  "turn-error": "the turn ended with an error",
   paused: "paused after app restart"
 };
 

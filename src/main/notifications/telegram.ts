@@ -20,6 +20,7 @@ export const LOOP_END_REASON_TEXT: Record<LoopStopReason, string> = {
   max: 'достигнут лимит итераций',
   'short-circuit': '3 итерации подряд быстрее 10 секунд',
   error: 'не удалось запустить следующую итерацию',
+  'turn-error': 'ход завершился ошибкой',
   paused: 'на паузе после перезапуска приложения'
 }
 

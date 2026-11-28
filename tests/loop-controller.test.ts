@@ -299,7 +299,7 @@ describe('LoopController (auto-continue with check turn)', () => {
     await flush()
     expect(checks).toHaveLength(0)
     expect(created).toHaveLength(0)
-    expect(loopState(controller, 'host-1')).toMatchObject({ active: false, reason: 'error' })
+    expect(loopState(controller, 'host-1')).toMatchObject({ active: false, reason: 'turn-error' })
   })
 
   it('model error stops the loop even when the exit condition is empty (no spawn)', async () => {
@@ -312,7 +312,7 @@ describe('LoopController (auto-continue with check turn)', () => {
     controller.onEvent(ev('host-1', { type: 'turn_end', error: 'overloaded' }))
     await flush()
     expect(created).toHaveLength(0)
-    expect(loopState(controller, 'host-1')).toMatchObject({ active: false, reason: 'error' })
+    expect(loopState(controller, 'host-1')).toMatchObject({ active: false, reason: 'turn-error' })
   })
 
   it('check turn ending with a model error stops the loop instead of spawning', async () => {
@@ -327,10 +327,10 @@ describe('LoopController (auto-continue with check turn)', () => {
     controller.onEvent(ev('host-1', { type: 'turn_end', error: 'api error' }))
     await flush()
     expect(created).toHaveLength(0)
-    expect(loopState(controller, 'host-1')).toMatchObject({ active: false, reason: 'error' })
+    expect(loopState(controller, 'host-1')).toMatchObject({ active: false, reason: 'turn-error' })
   })
 
-  it('error wins over the no-tool stop: reason is error, not agent', async () => {
+  it('error wins over the no-tool stop: reason is turn-error, not agent', async () => {
     const { piHost } = fakePiHost()
     const { emit } = collector()
     const controller = new LoopController(piHost, emit, undefined, GRACE_MS)
@@ -338,7 +338,7 @@ describe('LoopController (auto-continue with check turn)', () => {
     controller.onEvent(ev('host-1', { type: 'turn_start' }))
     controller.onEvent(ev('host-1', { type: 'turn_end', error: 'boom' }))
     await flush()
-    expect(loopState(controller, 'host-1')).toMatchObject({ active: false, reason: 'error' })
+    expect(loopState(controller, 'host-1')).toMatchObject({ active: false, reason: 'turn-error' })
   })
 
   it('work turn ending with a pending dialog waits instead of checking', async () => {

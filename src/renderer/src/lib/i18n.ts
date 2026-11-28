@@ -164,6 +164,7 @@ const RU: Record<string, string> = {
   'iteration limit reached': 'достигнут лимит итераций',
   '3 iterations in a row faster than 10 seconds': '3 итерации подряд быстрее 10 секунд',
   'failed to start the next iteration': 'не удалось запустить следующую итерацию',
+  'the turn ended with an error': 'ход завершился ошибкой',
   'stopped by user': 'остановлена пользователем',
   'Stop': 'Стоп',
   'thinking level': 'Уровень мышления',
