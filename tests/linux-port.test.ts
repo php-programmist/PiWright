@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+
+vi.mock('../src/main/electron-optional', () => ({ optionalElectron: () => null, optionalElectronUpdater: () => null }))
+
 import { buildNativeSpec, pathDirsFromEnv, posixPiCandidates, windowsPiCandidates } from '../src/main/pi/backends/native'
 import { resolveWithinRootHost } from '../src/main/files/file-service'
 import { HostProjectFs } from '../src/main/fs/project-fs'
