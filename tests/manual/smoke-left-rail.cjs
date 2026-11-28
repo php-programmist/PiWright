@@ -17,9 +17,11 @@ async function main() {
 
   await sleep(1500)
 
-  // 1. Left rail exists with 2 buttons
+  // 1. Left rail exists with 2 panel buttons + settings button at bottom
   const railButtons = await page.locator('.left-bar button').count()
-  check('left-bar has 2 buttons', railButtons === 2, `count=${railButtons}`)
+  check('left-bar has 3 buttons', railButtons === 3, `count=${railButtons}`)
+  const settingsBtn = page.locator('.left-bar button.settings-btn')
+  check('settings button in left rail', (await settingsBtn.count()) === 1)
 
   // 2. Default: projects panel visible
   const projectsVisible = await page.locator('aside.sessions-panel').count()
@@ -58,12 +60,19 @@ async function main() {
   const anyPanel = await page.locator('aside.sessions-panel').count()
   check('click active button hides panel', anyPanel === 0)
 
-  // 6. Back to projects
+  // 6. Settings button opens settings view
+  await settingsBtn.click()
+  await sleep(400)
+  check('settings opens from left rail', (await page.locator('.settings-section').count()) > 0)
+  await page.keyboard.press('Escape')
+  await sleep(300)
+
+  // 7. Back to projects
   await page.locator('.left-bar button').nth(0).click()
   await sleep(400)
   check('projects panel back', (await page.locator('aside.sessions-panel').count()) === 1)
 
-  // 7. Persistence: switch to status, reload, still status
+  // 8. Persistence: switch to status, reload, still status
   await page.locator('.left-bar button').nth(1).click()
   await sleep(600)
   await page.reload()

@@ -591,7 +591,6 @@ function ProjectRow({
 
 export function SessionsPanel(): React.JSX.Element {
   const projects = useSessionsStore((s) => s.projects)
-  const openSettings = useSessionsStore((s) => s.openSettings)
   const width = useSessionsStore((s) => s.sidebarWidth)
   const collapsed = useSessionsStore((s) => s.sidebarCollapsed)
   const setSidebarWidth = useSessionsStore((s) => s.setSidebarWidth)
@@ -793,7 +792,6 @@ export function SessionsPanel(): React.JSX.Element {
           {busyCount > 0 && <span className="proj-badge busy" title={t('Working')}>{busyCount}</span>}
           {attentionCount > 0 && <span className="proj-badge attention" title={t('Need your answer')}>{attentionCount}</span>}
         </div>
-        <button className="icon collapsed-settings" title={t('Settings')} onClick={openSettings}>⚙</button>
       </aside>
     )
   }
@@ -839,7 +837,6 @@ export function SessionsPanel(): React.JSX.Element {
         {dropIndex === projects.length && <div className="project-drop-line" />}
       </div>
       <div className="panel-foot">
-        <button className="icon" title={t('Settings')} onClick={openSettings}>⚙</button>
         {bgSessions.length > 0 && (
           <span className="daemon-bg" ref={daemonBgRef}>
             <button

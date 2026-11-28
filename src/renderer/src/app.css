@@ -154,9 +154,8 @@ body {
   line-height: 1;
 }
 
-.collapsed-settings {
+.left-bar .settings-btn {
   margin-top: auto;
-  margin-bottom: 8px;
 }
 
 .expand-sidebar svg {
