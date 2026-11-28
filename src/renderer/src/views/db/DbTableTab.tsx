@@ -4,7 +4,7 @@
  *  Число строк — count(*) с таймаутом на бэкенде; total === null → «≥ N» (увидено строк).
  *  Редактирование (как в DataGrip): правки копятся в буфере (stores/db.pendingByTable),
  *  зелёная стрелка — превью SQL (флаг dbSqlPreview) и выполнение одной транзакцией,
- *  ↺ — отмена буфера. Без PK у таблицы редактирование запрещено (read-only). */
+ *  Кнопка отмены буфера появляется при наличии изменений. Без PK у таблицы редактирование запрещено (read-only). */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useT } from '../../lib/i18n'
 import type { DbPendingChange, DbTableDataResult, DbTableOrder } from '../../../../shared/ipc-contracts'
@@ -334,7 +334,10 @@ export function DbTableTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
             setFilters((current) => ({ ...current }))
           }}
         >
-          ⟲
+          <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M13.2 8A5.2 5.2 0 1 1 11.5 4.3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            <path d="M13.5 2.5v3h-3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </button>
       </div>
       {error !== null && (
@@ -354,13 +357,18 @@ export function DbTableTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
         )}
         {editable && (
           <button className="icon" title={t('Add row')} onClick={addInsertRow}>
-            +
+            <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            </svg>
           </button>
         )}
         {changes.length > 0 && (
           <>
             <button className="icon" title={t('Revert pending changes')} onClick={() => dbPendingClear(pendingKey)}>
-              ↺
+              <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M6.5 3.5 3 7l3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M3 7h6.5a3.5 3.5 0 0 1 0 7H7" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
             </button>
             <button className="icon db-submit-btn" title={t('Apply changes')} disabled={submitting} onClick={() => void submitClick()}>
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
@@ -382,10 +390,14 @@ export function DbTableTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
           </select>
         </label>
         <button className="icon" disabled={offset === 0} title={t('Previous page')} onClick={() => setOffset(Math.max(0, offset - pageSize))}>
-          ‹
+          <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </button>
         <button className="icon" disabled={!hasMore} title={t('Next page')} onClick={() => setOffset(offset + pageSize)}>
-          ›
+          <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
         </button>
       </div>
       <div className="db-table-scroll">
