@@ -10,6 +10,7 @@ import { dirname, join } from 'node:path'
 import type { Dirent } from 'node:fs'
 import type { StatsGranularity, StatsPoint, StatsProjectOption, StatsQuery, StatsResult, Settings } from '../../shared/ipc-contracts'
 import { resolveSessionsRoot } from '../sessions/session-catalog'
+import { canonicalProject } from '../../shared/stats'
 
 const HOUR_MS = 3_600_000
 /** Часовые бакеты старше этого горизонта удаляются при сохранении. */
@@ -48,15 +49,6 @@ export function dayStart(ts: number): number {
 export function monthStart(ts: number): number {
   const d = new Date(ts)
   return new Date(d.getFullYear(), d.getMonth(), 1).getTime()
-}
-
-/** Проект для группировки: worktree (`<проект>/.pi/worktrees/<имя>`) сворачивается в основной
- *  проект, разделители — к «/», Windows-пути — в нижний регистр. */
-export function canonicalProject(cwd: string): string {
-  const unified = cwd.replace(/\\/g, '/')
-  const wt = unified.search(/\/\.pi\/worktrees\//i)
-  const collapsed = wt >= 0 ? unified.slice(0, wt) : unified
-  return /^[a-z]:\//i.test(collapsed) ? collapsed.toLowerCase() : collapsed
 }
 
 export function projectName(key: string): string {

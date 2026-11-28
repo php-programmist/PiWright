@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import {
   aggregate,
   buildBuckets,
-  canonicalProject,
   hourStart,
   dayStart,
   monthStart,
@@ -11,6 +10,7 @@ import {
   type Counts,
   type StatsFileEntry
 } from '../src/main/stats/stats-service'
+import { canonicalProject } from '../src/shared/stats'
 
 const DAY_MS = 24 * 3_600_000
 
