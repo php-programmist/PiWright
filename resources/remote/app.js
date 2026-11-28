@@ -113,6 +113,7 @@ const RU = {
   "iteration limit reached": "достигнут лимит итераций",
   "3 iterations in a row faster than 10 seconds": "3 итерации подряд быстрее 10 секунд",
   "failed to start the next iteration": "не удалось запустить следующую итерацию",
+  "paused after app restart": "на паузе после перезапуска приложения",
   "stopped: {reason}": "остановлена: {reason}",
   "active": "активна",
   "Default": "По умолчанию",
@@ -1720,7 +1721,8 @@ const LOOP_REASON_KEY = {
   user: "stopped by user",
   max: "iteration limit reached",
   "short-circuit": "3 iterations in a row faster than 10 seconds",
-  error: "failed to start the next iteration"
+  error: "failed to start the next iteration",
+  paused: "paused after app restart"
 };
 
 function onLoopState(frame) {
@@ -1742,7 +1744,10 @@ function applyLoopUi() {
   loopMaxInput.value = String(active ? loopInfo.remaining : loopMax);
   loopExitInput.hidden = !loopEnabled || active;
   if (loopInfo && !active && loopInfo.reason) {
-    loopInfoLabel.textContent = t("stopped: {reason}", { reason: t(LOOP_REASON_KEY[loopInfo.reason] || loopInfo.reason) });
+    loopInfoLabel.textContent =
+      loopInfo.reason === "paused"
+        ? t("paused after app restart")
+        : t("stopped: {reason}", { reason: t(LOOP_REASON_KEY[loopInfo.reason] || loopInfo.reason) });
   } else if (active) {
     loopInfoLabel.textContent = t("active");
   } else {

@@ -19,7 +19,8 @@ export const LOOP_END_REASON_TEXT: Record<LoopStopReason, string> = {
   user: 'остановлена пользователем',
   max: 'достигнут лимит итераций',
   'short-circuit': '3 итерации подряд быстрее 10 секунд',
-  error: 'не удалось запустить следующую итерацию'
+  error: 'не удалось запустить следующую итерацию',
+  paused: 'на паузе после перезапуска приложения'
 }
 
 export function telegramMessage(project: string, title: string, kind: RemoteNotifyKind, detail?: string): string {

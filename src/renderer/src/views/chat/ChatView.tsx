@@ -947,7 +947,25 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
           onChange={(e) => changeLoopMax(e.target.value)}
         />
       )}
-      {loop !== null && !loopActive && loop.reason !== null && (
+      {loop !== null && !loopActive && loop.reason === 'paused' && (
+        <>
+          <span className="loop-stopped-text">{t('Loop paused after restart')}</span>
+          <button
+            className="loop-resume"
+            onClick={() => void window.piwright.loopResume(activeHostId)}
+          >
+            {t('Resume loop')}
+          </button>
+          <button
+            className="loop-discard"
+            title={t('Discard loop')}
+            onClick={() => void window.piwright.loopStop(activeHostId)}
+          >
+            ×
+          </button>
+        </>
+      )}
+      {loop !== null && !loopActive && loop.reason !== null && loop.reason !== 'paused' && (
         <span className="loop-stopped-text">
           {t('Loop stopped')}: {loopReasonText(loop.reason)}
         </span>

@@ -95,6 +95,7 @@ import {
   LOOP_SET_REMAINING_CHANNEL,
   LOOP_START_CHANNEL,
   LOOP_STOP_CHANNEL,
+  LOOP_RESUME_CHANNEL,
   LOOPS_SNAPSHOT_CHANNEL,
   MCP_LIST_CHANNEL,
   MCP_PROBE_CHANNEL,
@@ -264,6 +265,7 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     loopStart: (hostId: string, prompt: string, maxIterations: number, exitCondition: string) =>
       invoke(LOOP_START_CHANNEL, hostId, prompt, maxIterations, exitCondition),
     loopStop: (hostId: string) => invoke(LOOP_STOP_CHANNEL, hostId),
+  loopResume: (hostId: string) => invoke(LOOP_RESUME_CHANNEL, hostId),
     loopSetRemaining: (hostId: string, remaining: number) => invoke(LOOP_SET_REMAINING_CHANNEL, hostId, remaining),
     loopGet: (hostId: string) => invoke(LOOP_GET_CHANNEL, hostId),
     loopsSnapshot: () => invoke(LOOPS_SNAPSHOT_CHANNEL),

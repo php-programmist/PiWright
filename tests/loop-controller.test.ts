@@ -752,7 +752,7 @@ describe('LoopController worktree sessions (branch sync + prompt notice)', () =>
     expect(loopState(controller, 'host-2')).toMatchObject({ active: true, remaining: 4 })
   })
 
-  it('reattach restores from persisted settings when nothing is in memory (app restart)', async () => {
+  it('reattach from persisted settings restores the loop paused (no auto-continue after restart)', async () => {
     const { piHost, checks, created } = fakePiHost([], 'idle', undefined, LOOP_FILE)
     const { emit } = collector()
     const saved: PersistedLoop = {
@@ -766,10 +766,16 @@ describe('LoopController worktree sessions (branch sync + prompt notice)', () =>
     }
     const controller = new LoopController(piHost, emit, undefined, GRACE_MS, undefined, undefined, undefined, () => [saved])
     controller.reattach(LOOP_FILE, 'host-9')
-    expect(loopState(controller, 'host-9')).toMatchObject({ active: true, remaining: 4 })
+    expect(loopState(controller, 'host-9')).toMatchObject({ active: false, remaining: 4, reason: 'paused' })
     controller.onStatus(st('host-9', 'ready'))
     await flush()
+    expect(checks).toHaveLength(0)
+    expect(created).toHaveLength(0)
+    expect(controller.resume('host-9')).toMatchObject({ active: true, reason: null })
+    for (const m of turnWithTool('host-9')) controller.onEvent(m)
+    await flush()
     expect(checks).toHaveLength(1)
+    expect(checks[0]).toContain(EXIT)
     for (const m of turnWithoutTool('host-9')) controller.onEvent(m)
     await flush()
     expect(created).toHaveLength(1)
@@ -777,7 +783,52 @@ describe('LoopController worktree sessions (branch sync + prompt notice)', () =>
     expect(loopState(controller, created[0].id)).toMatchObject({ active: true, remaining: 3 })
   })
 
-  it('reattach is skipped when a loop for the same session file is already running', () => {
+  it('resume during a streaming turn tracks it as the working turn', async () => {
+    const { piHost, checks } = fakePiHost([], 'streaming', undefined, LOOP_FILE)
+    const { emit } = collector()
+    const saved: PersistedLoop = {
+      sessionFile: LOOP_FILE,
+      project,
+      prompt: 'p',
+      exitCondition: EXIT,
+      remaining: 4,
+      iteration: 2,
+      baseName: 'base'
+    }
+    const controller = new LoopController(piHost, emit, undefined, GRACE_MS, undefined, undefined, undefined, () => [saved])
+    controller.reattach(LOOP_FILE, 'host-1')
+    controller.resume('host-1')
+    controller.onEvent(ev('host-1', { type: 'turn_end' }))
+    await flush()
+    expect(checks).toHaveLength(1)
+    expect(loopState(controller, 'host-1')).toMatchObject({ active: true })
+  })
+
+  it('paused loop stays persisted until resumed or discarded', () => {
+    const { piHost } = fakePiHost([], 'idle', undefined, LOOP_FILE)
+    const { emit } = collector()
+    const persisted: PersistedLoop[][] = []
+    const saved: PersistedLoop = {
+      sessionFile: LOOP_FILE,
+      project,
+      prompt: 'p',
+      exitCondition: EXIT,
+      remaining: 4,
+      iteration: 2,
+      baseName: 'base'
+    }
+    const controller = new LoopController(piHost, emit, undefined, GRACE_MS, undefined, undefined, (loops) => {
+      persisted.push(loops)
+    }, () => [saved])
+    controller.reattach(LOOP_FILE, 'host-9')
+    expect(persisted.at(-1)).toHaveLength(1)
+    controller.resume('host-9')
+    expect(persisted.at(-1)).toHaveLength(1)
+    controller.stop('host-9')
+    expect(persisted.at(-1)).toEqual([])
+  })
+
+  it('reattach is skipped when a loop for the same session file is already tracked (active or paused)', () => {
     const { piHost } = fakePiHost([], 'idle', undefined, LOOP_FILE)
     const { emit } = collector()
     const saved: PersistedLoop = {
@@ -793,7 +844,7 @@ describe('LoopController worktree sessions (branch sync + prompt notice)', () =>
     controller.reattach(LOOP_FILE, 'host-9')
     controller.reattach(LOOP_FILE, 'host-8')
     expect(loopState(controller, 'host-8')).toBeNull()
-    expect(loopState(controller, 'host-9')).toMatchObject({ active: true })
+    expect(loopState(controller, 'host-9')).toMatchObject({ active: false, reason: 'paused' })
   })
 
   it('detach without a session file drops the loop', () => {

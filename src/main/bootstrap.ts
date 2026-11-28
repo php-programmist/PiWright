@@ -180,7 +180,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     events.emit(PI_EVENT_CHANNEL, { hostId, event })
     if (event.type === 'loop_state') {
       bridge?.loopState(hostId, event.info)
-      if (!event.info.active && event.info.reason !== null) hub?.onLoopStopped(hostId, event.info.reason)
+      if (!event.info.active && event.info.reason !== null && event.info.reason !== 'paused') hub?.onLoopStopped(hostId, event.info.reason)
     }
   }, (previousHostId, createdHostId) => {
     const previous = piHost.get(previousHostId) ?? null

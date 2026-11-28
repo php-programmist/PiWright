@@ -12,6 +12,9 @@
  *  первый статус сессии решает — ход ещё идёт (дослеживаем) или уже дозрел в фоне (цикл
  *  продолжается: check-промпт или спавн). Активные петли персистятся в настройки
  *  (settings.loops) — переживают и рестарт приложения (восстановление открытых вкладок).
+ *  После рестарта петля восстанавливается из настроек на паузе (reason 'paused'): настройки
+ *  серии сохранены, но цикл не продолжается сам — второе приложение/вкладка не шлёт check-промпт
+ *  в сессию, чей ход мог завершиться в другом экземпляре. Продолжение — вручную (resume()).
  *  Спавн в worktree-сессии: перед create ветка worktree синкается merge'ем с базовой (ветка
  *  корневого checkout'а), а промпт итерации получает префикс «ты в worktree …» — без этого
  *  агент с чистым контекстом видит устаревший код и создаёт свой worktree.
@@ -171,6 +174,25 @@ export class LoopController {
     return state === undefined ? null : this.info(state)
   }
 
+  /** Ручное продолжение петли после паузы (рестарт приложения): настройки серии сохранены,
+   *  цикл продолжится после завершения следующего хода этой сессии. Ход уже идёт — дослеживаем
+   *  его как рабочий (оптимистично: с инструментами, turn_start петля не видела). */
+  resume(hostId: string): LoopInfo | null {
+    const state = this.states.get(hostId)
+    if (state === undefined) return null
+    if (state.active) return this.info(state)
+    state.active = true
+    state.reason = null
+    const status = this.piHost.get(hostId)?.lastStatus?.()
+    if (status?.state === 'streaming' || status?.state === 'waiting') {
+      state.workTurnOpen = true
+      state.toolSeenThisTurn = true
+    }
+    this.emitState(hostId, state, null)
+    this.persistNow()
+    return this.info(state)
+  }
+
   forget(hostId: string): void {
     const state = this.states.get(hostId)
     if (state !== undefined) {
@@ -209,7 +231,7 @@ export class LoopController {
    *  Петля под этим файлом уже живёт (сессию открыли второй раз) — не дублируем. */
   reattach(sessionFile: string, hostId: string): void {
     for (const state of this.states.values()) {
-      if (state.active && state.lastSessionFile === sessionFile) return
+      if (state.lastSessionFile === sessionFile && (state.active || state.reason === 'paused')) return
     }
     const memory = this.detached.get(sessionFile)
     const state = memory ?? this.stateFromPersisted(this.getPersistedLoops?.().find((l) => l.sessionFile === sessionFile))
@@ -653,7 +675,8 @@ export class LoopController {
   private persisted(): PersistedLoop[] {
     const out: PersistedLoop[] = []
     for (const state of [...this.states.values(), ...this.detached.values()]) {
-      if (!state.active || state.lastSessionFile === null) continue
+      if (state.lastSessionFile === null) continue
+      if (!state.active && state.reason !== 'paused') continue
       out.push({
         sessionFile: state.lastSessionFile,
         project: state.project,
@@ -671,7 +694,8 @@ export class LoopController {
     this.persistLoops?.(this.persisted())
   }
 
-  /** Состояние из настроек (после рестарта приложения): ходовые флаги чистые, дальше решает onStatus. */
+  /** Состояние из настроек (после рестарта приложения): восстанавливается на паузе —
+   *  настройки серии сохранены, но цикл не продолжается сам (resume() вручную). */
   private stateFromPersisted(saved: PersistedLoop | undefined): LoopState | null {
     if (saved === undefined) return null
     return {
@@ -679,8 +703,8 @@ export class LoopController {
       exitCondition: saved.exitCondition,
       // remaining 0 валиден (итерация заспавнена, лимит исчерпан) — clamp с минимумом 1 тут не нужен.
       remaining: Math.min(MAX_ITERATIONS, Math.max(0, Math.round(saved.remaining))),
-      active: true,
-      reason: null,
+      active: false,
+      reason: 'paused',
       project: saved.project,
       spawnTimes: [],
       toolSeenThisTurn: false,
@@ -700,7 +724,7 @@ export class LoopController {
       baseName: saved.baseName,
       lastHostId: '',
       lastSessionFile: saved.sessionFile,
-      pendingAttach: true
+      pendingAttach: false
     }
   }
 }

@@ -117,6 +117,7 @@ import {
   SESSION_FORK_CHANNEL,
   LOOP_START_CHANNEL,
   LOOP_STOP_CHANNEL,
+  LOOP_RESUME_CHANNEL,
   LOOP_SET_REMAINING_CHANNEL,
   LOOP_GET_CHANNEL,
   LOOPS_SNAPSHOT_CHANNEL,
@@ -1014,6 +1015,13 @@ export function registerIpc(
     if (typeof hostId !== 'string') return { ok: false, error: 'Invalid loop request' }
     const info = loops.stop(hostId)
     return info === null ? { ok: false, error: 'Loop is not active' } : { ok: true, error: null }
+  })
+
+  router.handle(LOOP_RESUME_CHANNEL, (hostId: unknown) => {
+    if (!settings.get().loopsEnabled) return { ok: false, error: 'Loops are disabled in settings' }
+    if (typeof hostId !== 'string') return { ok: false, error: 'Invalid loop request' }
+    const info = loops.resume(hostId)
+    return info === null ? { ok: false, error: 'Loop is not found' } : { ok: true, error: null }
   })
 
   router.handle(LOOP_SET_REMAINING_CHANNEL, (hostId: unknown, remaining: unknown) => {

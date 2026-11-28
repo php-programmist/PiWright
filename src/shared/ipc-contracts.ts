@@ -1183,6 +1183,8 @@ export interface PiWrightApi {
   loopStart(hostId: string, prompt: string, maxIterations: number, exitCondition: string): Promise<PromptResult>
   /** Остановить петлю: следующая итерация не начнётся, текущий ход не прерывается. */
   loopStop(hostId: string): Promise<PromptResult>
+  /** Продолжить петлю, восстановленную на паузе после рестарта приложения: цикл продолжится после следующего хода сессии. */
+  loopResume(hostId: string): Promise<PromptResult>
   /** Изменить оставшееся число итераций активной петли. */
   loopSetRemaining(hostId: string, remaining: number): Promise<PromptResult>
   /** Состояние петли сессии (после перезагрузки renderer'а); null — петли нет. */
@@ -1420,6 +1422,7 @@ export const SESSION_REWIND_CHANNEL = 'session:rewind'
 export const SESSION_FORK_CHANNEL = 'session:fork'
 export const LOOP_START_CHANNEL = 'loop:start'
 export const LOOP_STOP_CHANNEL = 'loop:stop'
+export const LOOP_RESUME_CHANNEL = 'loop:resume'
 export const LOOP_SET_REMAINING_CHANNEL = 'loop:set-remaining'
 export const LOOP_GET_CHANNEL = 'loop:get'
 export const LOOPS_SNAPSHOT_CHANNEL = 'loops:snapshot'

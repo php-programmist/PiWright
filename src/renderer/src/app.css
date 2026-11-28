@@ -3329,6 +3329,37 @@ pre.code-block {
   text-overflow: ellipsis;
 }
 
+.loop-resume {
+  background: var(--input-bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 2px 10px;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.loop-resume:hover {
+  border-color: var(--accent);
+}
+
+.loop-discard {
+  background: none;
+  color: var(--muted);
+  border: none;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.loop-discard:hover {
+  color: var(--text);
+}
+
 .composer button:disabled {
   background: var(--border-strong);
   color: var(--disabled-2);
