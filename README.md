@@ -27,7 +27,8 @@
 - Live tok/s during streaming, turn timer, per-bucket context token breakdown popover
 - **Prompt editing with fork**: edit a sent prompt and fork the session from that point, after any agent reply
 - **Rewind**: roll back to any assistant answer — the session forks to a new branch and the working directory is restored from a snapshot taken before the next prompt (current state saved to git stash as a safety net)
-- **Built-in `/loop`**: run the agent in iterations with an exit condition, `loop_stop` tool, loop flags in session names and icons; loops survive session detach/attach and app restart, a turn ending with a model error stops the loop
+- **Built-in `/loop`**: run the agent in iterations with an exit condition, `loop_stop` tool, loop flags in session names and icons; loops survive session detach/attach and app restart, a turn ending with a model error stops the loop; loops restored after a restart start paused and resume manually
+- Per-call diff tab for edit and write tool blocks
 - Interactive question cards (ask_question) with options, free-text answers and multi-select
 - Todo widget pinned above the chat, live context-usage indicator with color grading and cache stats
 - Paste images and attach files (copied to `.pi/attachments` in the repo root so worktree sessions share them and survive worktree removal), with image previews and lightbox in the chat feed; click a pending attachment thumbnail to preview it before sending
@@ -54,13 +55,14 @@
 - Copyable task and session links (card and session tab context menus) that render as clickable chips in the chat, card description and comments — a task chip opens the card, a session chip opens the session; in input fields tokens render as badges with task/session names, Backspace deletes a badge whole
 - A card can open as its own tab with the full card editor, persisted across restarts; cards linked to the current session show as chips in the chat header
 - Board themes (built-in + custom via Appearance manager, JSON import/export)
-- Durable board storage: cross-process file locking, atomic writes, corrupt-file quarantine
+- Durable board storage: cross-process file locking, atomic writes, corrupt-file quarantine; boards live in `.piwright/kanban` and migrate from the old `.pi/kanban` location automatically
 
 ### Projects and backends
 
 - Multiple projects in a sidebar, each with its own sessions, git repo and settings; drag to reorder projects
 - Project and branch in the app header (IDE style): project switcher, branch popup, ahead/behind arrows with automatic fetch
 - Pi backends: native (Windows or Linux), WSL and SSH (per-project choice, auto-detection)
+- Per-project settings in `<project>/.piwright/settings.json`
 - **SSH backend**: run pi on a remote Linux server over SSH (password, key + passphrase or ssh-agent) — remote projects with file browsing, git, terminal and kanban over SFTP/exec; add projects via a remote directory browser, manage servers in Settings → SSH
 - Git worktree support: create, reuse and delete worktrees, sessions grouped under the project
 
@@ -72,6 +74,7 @@
 - Stage / unstage / commit, unified and split diffs; arrow keys step through the files of a commit diff
 - Branch popup in IDE style: search, create, checkout, rename, delete, pin branches to the top; push/force-push and pull (rebase / merge / fast-forward) per branch with ahead/behind arrows
 - **Resolve Conflicts dialog** after a failed pull/rebase/merge: Yours/Theirs per file, resolve with AI, Continue/Abort; rebase items in the branch submenu
+- Multi-repository support: Git panel and Git Log show changes from all nested repositories, with an optional group-by-repository view
 
 ![Git Log dock with branch graph](docs/screenshots/git-log-dock.png)
 
@@ -83,6 +86,13 @@
 
 ![Markdown live preview in the file tab](docs/screenshots/files-markdown.png)
 
+### Databases
+
+- Per-project database connections (PostgreSQL, MySQL) with SSH tunnel support, managed from the Databases panel with a schema picker in the connection form
+- Database tree in the right rail: tables and views per connection
+- Table data tab: grid with pagination, sorting, filters and inline row editing with a pending-changes buffer
+- SQL console tab with Monaco editor, results grid and query history
+
 ### Terminal
 
 - Docked terminal at the bottom (node-pty / ConPTY, native and WSL)
@@ -93,6 +103,7 @@
 ### Models, MCP and skills
 
 - Manage pi providers and models (`models.json`) for all backends: add, edit, copy to any backend (Windows/WSL/SSH), raw models.json editor with validation
+- Thinking level remembered per model and restored on switch
 - Model dropdown re-reads the pi model catalog when opened and after saving models
 - MCP servers: user-level and per-project, enable/disable, exposure toggles, JSON import, live connection check
 - Skills: user-level and per-project directories with toggles
@@ -112,7 +123,7 @@
 - Project tabs: sessions, files, diffs, kanban boards and task cards, MCP and skills open as tabs in a single window; MRU tab restore on close and Ctrl+Tab switcher, type icons per tab
 - **Search Everywhere** overlay on double Shift
 - Token usage statistics (File → Statistics): in/out/cached-read charts per day, month, year or custom range with project, model and metric filters, totals and stacked mode
-- Resizable/collapsible projects sidebar, new-session and new-worktree buttons in the tab bar
+- Resizable/collapsible projects sidebar, new-session and new-worktree buttons in the tab bar, close buttons in panel headers
 - Dark and light themes, adjustable chat font size
 - Settings in the application File menu (Ctrl+,)
 - English and Russian UI
