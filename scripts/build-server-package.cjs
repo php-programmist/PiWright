@@ -2,7 +2,8 @@
  *  Вход: npm run build (out/ собран). Состав: out/headless + out/chunks + out/daemon (фоновые
  *  сессии) + out/renderer (статика SPA), bin-обёртка и README из server/. Зависимости
  *  chokidar/node-pty/ssh2 объявляются обычными dependencies (ставятся на машине потребителя —
- *  node-pty берёт prebuild или собирает node-gyp). electron/electron-updater — стабы в
+ *  node-pty берёт prebuild или собирает node-gyp). pg/mysql2 — драйверы фичи подключений БД
+ *  (общий чанк делает top-level require). electron/electron-updater — стабы в
  *  bundleDependencies: общий чанк бандла делает top-level require('electron')/('electron-updater')
  *  (все использования зафейжены в рантайме), без стабов в чистом node пакет не стартует,
  *  а реальные пакеты тянут бинарник Electron. Публикация: npm publish ./dist-server (CI release.yml;
@@ -66,6 +67,8 @@ const manifest = {
     chokidar: pkg.dependencies.chokidar,
     'node-pty': pkg.dependencies['node-pty'],
     ssh2: pkg.dependencies.ssh2,
+    pg: pkg.dependencies.pg,
+    mysql2: pkg.dependencies.mysql2,
     electron: STUB_VERSION,
     'electron-updater': STUB_VERSION
   },
