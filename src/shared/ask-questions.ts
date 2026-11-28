@@ -93,6 +93,36 @@ export function emptyChoice(): AskChoice {
 }
 
 /** JSON-ответ расширению: `{answers: [...], cancelled: false}`. Порт `encodeAskAnswers`. */
+/** Пары «вопрос → ответ» из JSON-ответа расширению (для записи в канбан-карточку).
+ *  chat-вопросы (нужное пояснение) пропускаются — ответа на них не было. */
+export function decodeAskQaPairs(value: string): { question: string; answer: string }[] {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(value)
+  } catch {
+    return []
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return []
+  const answers = (parsed as Record<string, unknown>)['answers']
+  if (!Array.isArray(answers)) return []
+  const pairs: { question: string; answer: string }[] = []
+  for (const item of answers) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+    const record = item as Record<string, unknown>
+    const question = typeof record['question'] === 'string' ? record['question'].trim() : ''
+    if (question.length === 0 || record['kind'] === 'chat') continue
+    const parts: string[] = []
+    if (Array.isArray(record['selected'])) {
+      parts.push(...record['selected'].filter((label): label is string => typeof label === 'string' && label.trim().length > 0))
+    }
+    if (typeof record['answer'] === 'string' && record['answer'].trim().length > 0) parts.push(record['answer'].trim())
+    if (typeof record['notes'] === 'string' && record['notes'].trim().length > 0) parts.push(`note: ${record['notes'].trim()}`)
+    if (parts.length === 0) continue
+    pairs.push({ question, answer: parts.join('; ') })
+  }
+  return pairs
+}
+
 export function encodeAskAnswers(answers: readonly AskAnswer[]): string {
   const list = answers.map((answer): Record<string, unknown> => {
     const entry: Record<string, unknown> = { questionIndex: answer.questionIndex, question: answer.question }

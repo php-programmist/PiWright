@@ -21,15 +21,18 @@ import {
   createDefaultBoard,
   isValidKanbanId,
   isValidKanbanImagePath,
+  KANBAN_QA_ENTRIES_MAX,
   KanbanConflictError,
   mergeKanbanCardAttention,
   newKanbanId,
   parseKanbanBoard,
   pickTask,
   sanitizeKanbanName,
+  applyCardQa,
   type KanbanBoard,
   type KanbanBoardStore,
   type KanbanCard,
+  type KanbanQaEntry,
 } from '../src/shared/kanban'
 
 const NOW = '2026-11-22T10:00:00.000Z'
@@ -82,7 +85,7 @@ function cardsIn(board: KanbanBoard, columnId: string): string[] {
 
 describe('kanban ids и sanitize', () => {
   it('newKanbanId даёт prefix + 8 hex', () => {
-    for (const prefix of ['b', 'col', 'c', 'm'] as const) {
+    for (const prefix of ['b', 'col', 'c', 'm', 'q'] as const) {
       const id = newKanbanId(prefix)
       expect(isValidKanbanId(id, prefix)).toBe(true)
     }
@@ -522,5 +525,40 @@ describe('kanbanCardAttention', () => {
       broken: null,
     })
     expect(merged).toEqual({ 'p\u00001': { sessions: ['a'], dismissed: [] } })
+  })
+})
+
+describe('applyCardQa и parse qa', () => {
+  const entry = (id: string): KanbanQaEntry => ({ id, question: `q-${id}`, answer: `a-${id}`, at: NOW })
+
+  it('дописывает пары в конец card.qa, updatedAt обновляется', () => {
+    const board = boardWithCards()
+    const next = applyCardQa(board, { cardId: 'c-00000001', entries: [entry('q-11111111'), entry('q-22222222')], now: NOW })
+    expect(next.cards[0].qa).toEqual([entry('q-11111111'), entry('q-22222222')])
+    expect(next.cards[0].updatedAt).toBe(NOW)
+    expect(next.cards[1].qa).toBeUndefined()
+  })
+
+  it('аппенд ко существующим и вытеснение старых за лимитом', () => {
+    const board = boardWithCards()
+    const first = applyCardQa(board, { cardId: 'c-00000001', entries: [entry('q-11111111')] })
+    const ids = Array.from({ length: KANBAN_QA_ENTRIES_MAX }, (_, i) => `q-${String(i).padStart(8, '0')}`)
+    const second = applyCardQa(first, { cardId: 'c-00000001', entries: ids.map(entry) })
+    expect(second.cards[0].qa).toHaveLength(KANBAN_QA_ENTRIES_MAX)
+    expect(second.cards[0].qa![0].id).toBe('q-00000000')
+    expect(second.cards[0].qa!.at(-1)!.id).toBe(ids.at(-1))
+  })
+
+  it('пустой список — доска не меняется, чужой cardId — throw', () => {
+    const board = boardWithCards()
+    expect(applyCardQa(board, { cardId: 'c-00000001', entries: [] })).toBe(board)
+    expect(() => applyCardQa(board, { cardId: 'c-99999999', entries: [entry('q-11111111')] })).toThrow('Card not found')
+  })
+
+  it('parseKanbanBoard сохраняет валидные qa и выкидывает мусор', () => {
+    const board = boardWithCards()
+    const withQa = applyCardQa(board, { cardId: 'c-00000001', entries: [entry('q-11111111')] })
+    const parsed = parseKanbanBoard(JSON.parse(JSON.stringify({ ...withQa, cards: withQa.cards.map((c) => ({ ...c, qa: c.qa && [...c.qa, { id: 'bad', question: 'x', answer: 'y', at: NOW }] })) })))!
+    expect(parsed!.cards[0].qa).toEqual([entry('q-11111111')])
   })
 })

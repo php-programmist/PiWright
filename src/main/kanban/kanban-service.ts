@@ -17,13 +17,14 @@ import type {
   ProjectEntry,
   Settings
 } from '../../shared/ipc-contracts'
-import type { KanbanBoard, KanbanComment } from '../../shared/kanban'
+import type { KanbanBoard, KanbanComment, KanbanQaEntry } from '../../shared/kanban'
 import {
   applyBoardRename,
   applyCardComment,
   applyCardCreate,
   applyCardDelete,
   applyCardMove,
+  applyCardQa,
   applyCardUpdate,
   applyCommentDelete,
   applyCommentUpdate,
@@ -40,6 +41,7 @@ import {
   isValidKanbanId,
   isValidKanbanImagePath,
   KANBAN_COMMENT_MAX,
+  KANBAN_QA_MAX,
   KanbanConflictError,
   KanbanStaleRevError,
   newKanbanId,
@@ -558,6 +560,48 @@ export class KanbanService {
       if (commits.length > 0) comment.commits = commits.map(({ hash, message }) => ({ hash, message }))
     }
     return this.mutate(project, boardId, (board) => applyCardComment(board, { id: input.cardId, comment }))
+  }
+
+  /** Пары Q/A из ask-диалога сессии — во все карточки досок проекта, привязанные к сессии
+   *  (card.sessions[].id). Fire-and-forget со стороны SessionHost: ошибки глотаются. */
+  async recordQa(project: ProjectEntry, sessionId: string, qa: { question: string; answer: string }[]): Promise<void> {
+    if (sessionId.length === 0 || qa.length === 0) return
+    const pfs = this.pfs(project)
+    const root = await this.resolveKanbanRoot(project)
+    await this.migrateBoardDir(pfs, root)
+    const dir = this.kanbanDir(pfs, root)
+    let entries: Awaited<ReturnType<ProjectFs['readdir']>>
+    try {
+      entries = await pfs.readdir(dir)
+    } catch {
+      return
+    }
+    const qaEntries: KanbanQaEntry[] = []
+    const at = new Date().toISOString()
+    for (const item of qa) {
+      const question = sanitizeKanbanText(item.question, KANBAN_QA_MAX)
+      const answer = sanitizeKanbanText(item.answer, KANBAN_QA_MAX)
+      if (question === null || answer === null) continue
+      qaEntries.push({ id: newKanbanId('q'), question, answer, at })
+    }
+    if (qaEntries.length === 0) return
+    for (const entry of entries) {
+      const name = entry.name
+      if (entry.isDir || !name.endsWith('.json') || name.endsWith('.tmp.json') || name.includes(CORRUPT_MARK)) continue
+      const boardId = name.slice(0, -'.json'.length)
+      if (!isValidKanbanId(boardId, 'b')) continue
+      try {
+        const board = parseKanbanBoard(JSON.parse(await pfs.readText(pfs.join(dir, name))))
+        if (board === null) continue
+        const cardIds = board.cards.filter((card) => card.sessions?.some((ref) => ref.id === sessionId)).map((card) => card.id)
+        if (cardIds.length === 0) continue
+        await this.mutate(project, boardId, (current) =>
+          cardIds.reduce((acc, cardId) => applyCardQa(acc, { cardId, entries: qaEntries }), current)
+        )
+      } catch {
+        continue
+      }
+    }
   }
 
   async commentUpdate(project: ProjectEntry, boardId: string, input: KanbanCommentUpdateInput): Promise<KanbanMutationResult> {

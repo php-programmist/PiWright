@@ -6,7 +6,7 @@ import { join, win32 } from 'node:path'
 import { tmpdir } from 'node:os'
 import { KanbanService } from '../src/main/kanban/kanban-service'
 import { DEFAULT_SETTINGS } from '../src/main/settings/settings'
-import { createDefaultBoard, parseKanbanBoard } from '../src/shared/kanban'
+import { createDefaultBoard, isValidKanbanId, parseKanbanBoard } from '../src/shared/kanban'
 import type { ProjectEntry } from '../src/shared/ipc-contracts'
 
 const dirs: string[] = []
@@ -248,6 +248,36 @@ describe('CAS', () => {
       expect(name.endsWith('.tmp')).toBe(false)
       expect(name.endsWith('.lock')).toBe(false)
     }
+  })
+})
+
+describe('recordQa', () => {
+  it('пары пишутся в карточки, привязанные к сессии; чужие не трогаются', async () => {
+    const project = native(tmpDir('qa'))
+    const boardId = (await service.createBoard(project, 'B')).board!.id
+    const linked = (await service.cardCreate(project, boardId, { title: 'Linked' })).board!.cards[0].id
+    const other = (await service.cardCreate(project, boardId, { title: 'Other' })).board!.cards[1].id
+    await service.cardComment(project, boardId, { cardId: linked, text: 'link', session: { id: 'sess-1', title: 'Session' } })
+
+    await service.recordQa(project, 'sess-1', [{ question: 'Which auth?', answer: 'jwt' }])
+
+    const board = (await service.getBoard(project, boardId)).board!
+    const linkedCard = board.cards.find((c) => c.id === linked)!
+    expect(linkedCard.qa).toHaveLength(1)
+    expect(linkedCard.qa![0]).toMatchObject({ question: 'Which auth?', answer: 'jwt' })
+    expect(isValidKanbanId(linkedCard.qa![0].id, 'q')).toBe(true)
+    expect(board.cards.find((c) => c.id === other)!.qa).toBeUndefined()
+
+    await service.recordQa(project, 'sess-1', [{ question: 'Second?', answer: 'yes' }])
+    const again = (await service.getBoard(project, boardId)).board!
+    expect(again.cards.find((c) => c.id === linked)!.qa).toHaveLength(2)
+  })
+
+  it('без привязанных карточек и с пустым списком — no-op без ошибок', async () => {
+    const project = native(tmpDir('qa-empty'))
+    await service.createBoard(project, 'B')
+    await expect(service.recordQa(project, 'no-such-session', [{ question: 'q', answer: 'a' }])).resolves.toBeUndefined()
+    await expect(service.recordQa(project, 'sess', [])).resolves.toBeUndefined()
   })
 })
 

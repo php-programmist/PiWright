@@ -174,6 +174,10 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     // Персист запомненных уровней thinking по моделям — восстановление при переключении модели.
     (byModel) => {
       settings.set({ thinkingLevelByModel: byModel })
+    },
+    // Ответ на ask-диалог — в канбан-карточки, привязанные к сессии (card.qa); fire-and-forget.
+    (project, sessionId, qa) => {
+      void kanbanService.recordQa(project, sessionId, qa).catch(() => {})
     }
   )
   loopController = new LoopController(piHost, (hostId, event) => {

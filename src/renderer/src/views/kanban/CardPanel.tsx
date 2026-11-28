@@ -490,6 +490,19 @@ export function CardPanel({
               </div>
             </div>
           )}
+          {(card.qa?.length ?? 0) > 0 && (
+            <div className="board-rail-section">
+              <span className="board-section-label">{t('Q&A')}</span>
+              <div className="board-qa-list">
+                {card.qa?.map((item) => (
+                  <div key={item.id} className="board-qa-item" title={new Date(item.at).toLocaleString(locale)}>
+                    <div className="board-qa-question">{item.question}</div>
+                    <div className="board-qa-answer">{item.answer}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </aside>
       </div>
       <footer className="board-modal-foot">

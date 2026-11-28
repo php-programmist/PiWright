@@ -6186,6 +6186,34 @@ pre.code-block {
   margin-right: 0;
 }
 
+.board-qa-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.board-qa-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.board-qa-question {
+  color: var(--muted);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.board-qa-answer {
+  color: var(--text);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .board-card-rail .board-thumb,
 .board-card-rail .board-thumb-add {
   width: 72px;

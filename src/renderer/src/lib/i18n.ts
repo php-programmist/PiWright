@@ -448,6 +448,7 @@ const RU: Record<string, string> = {
   'Column': 'Колонка',
   'Attachments': 'Вложения',
   'Commits': 'Коммиты',
+  'Q&A': 'Вопросы и ответы',
   'Session not found': 'Сессия не найдена',
   'Agent': 'Агент',
   'You': 'Вы',

@@ -26,6 +26,14 @@ export interface KanbanCardCommit extends KanbanCommitRef {
   at: string
 }
 
+/** Пара вопрос/ответ из ask_question-диалога сессии, привязанной к карточке. */
+export interface KanbanQaEntry {
+  id: string
+  question: string
+  answer: string
+  at: string
+}
+
 export interface KanbanComment {
   id: string
   author: 'user' | 'agent'
@@ -50,6 +58,7 @@ export interface KanbanCard {
   comments: KanbanComment[]
   sessions?: KanbanCardSession[]
   commits?: KanbanCardCommit[]
+  qa?: KanbanQaEntry[]
 }
 
 /** Воркфлоу доски: максимум один на колонку, имя воркфлоу — имя колонки. */
@@ -85,11 +94,11 @@ export const KANBAN_DEFAULT_WORKFLOW = [
 const KANBAN_ID_HEX = '[0-9a-f]{8}'
 const KANBAN_ID_SUFFIX_REGEX = new RegExp(`^${KANBAN_ID_HEX}$`)
 
-export function isValidKanbanId(id: unknown, prefix: 'b' | 'col' | 'c' | 'm'): id is string {
+export function isValidKanbanId(id: unknown, prefix: 'b' | 'col' | 'c' | 'm' | 'q'): id is string {
   return typeof id === 'string' && id.startsWith(`${prefix}-`) && KANBAN_ID_SUFFIX_REGEX.test(id.slice(prefix.length + 1))
 }
 
-export function newKanbanId(prefix: 'b' | 'col' | 'c' | 'm'): string {
+export function newKanbanId(prefix: 'b' | 'col' | 'c' | 'm' | 'q'): string {
   const hex = crypto.randomUUID().replace(/-/g, '').slice(0, 8)
   return `${prefix}-${hex}`
 }
@@ -98,6 +107,8 @@ const KANBAN_NAME_MAX = 200
 const KANBAN_TITLE_MAX = 300
 const KANBAN_DESCRIPTION_MAX = 10000
 export const KANBAN_COMMENT_MAX = 10000
+export const KANBAN_QA_MAX = 2000
+export const KANBAN_QA_ENTRIES_MAX = 100
 export const KANBAN_ROLE_MAX = 32
 const KANBAN_WORKFLOW_MAX = 20000
 
@@ -196,6 +207,21 @@ function parseCardCommits(raw: unknown): KanbanCardCommit[] | undefined {
   return parsed.length > 0 ? parsed : undefined
 }
 
+function parseCardQa(raw: unknown): KanbanQaEntry[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const parsed: KanbanQaEntry[] = []
+  for (const item of raw) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+    const record = item as Record<string, unknown>
+    if (!isValidKanbanId(record['id'], 'q')) continue
+    const question = sanitizeKanbanText(record['question'], KANBAN_QA_MAX)
+    const answer = sanitizeKanbanText(record['answer'], KANBAN_QA_MAX)
+    if (question === null || answer === null || !isIsoString(record['at'])) continue
+    parsed.push({ id: record['id'], question, answer, at: record['at'] })
+  }
+  return parsed.length > 0 ? parsed : undefined
+}
+
 function parseCard(raw: unknown, columnIds: Set<string>): KanbanCard | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
   const record = raw as Record<string, unknown>
@@ -228,6 +254,7 @@ function parseCard(raw: unknown, columnIds: Set<string>): KanbanCard | null {
     comments,
     sessions: parseCardSessions(record['sessions']),
     commits: parseCardCommits(record['commits']),
+    qa: parseCardQa(record['qa']),
   }
 }
 
@@ -453,6 +480,26 @@ function mergeCardCommits(existing: KanbanCardCommit[] | undefined, comment: Kan
     .filter((commit) => !known.has(commit.hash))
     .map((commit) => ({ hash: commit.hash, message: commit.message, at: comment.at }))
   return added.length === 0 ? existing : [...list, ...added]
+}
+
+export interface CardQaInput {
+  cardId: string
+  entries: KanbanQaEntry[]
+  now?: string
+}
+
+/** Дописать пары вопрос/ответ в конец card.qa; лишние старые записи вытесняются. */
+export function applyCardQa(board: KanbanBoard, input: CardQaInput): KanbanBoard {
+  const card = board.cards.find((item) => item.id === input.cardId)
+  if (card === undefined) throw new Error(`Card not found: ${input.cardId}`)
+  if (input.entries.length === 0) return board
+  const merged = [...(card.qa ?? []), ...input.entries].slice(-KANBAN_QA_ENTRIES_MAX)
+  const next: KanbanCard = {
+    ...card,
+    qa: merged,
+    updatedAt: input.now ?? new Date().toISOString(),
+  }
+  return withCard(board, next)
 }
 
 export function applyCardComment(board: KanbanBoard, input: CardCommentInput): KanbanBoard {

@@ -50,6 +50,7 @@ export interface KanbanCard {
   comments: KanbanComment[]
   sessions?: KanbanCardSession[]
   commits?: KanbanCardCommit[]
+  qa?: { id: string; question: string; answer: string; at: string }[]
 }
 
 /** Воркфлоу доски: максимум один на колонку, имя воркфлоу — имя колонки. */
@@ -85,11 +86,11 @@ export const KANBAN_DEFAULT_WORKFLOW = [
 const KANBAN_ID_HEX = '[0-9a-f]{8}'
 const KANBAN_ID_SUFFIX_REGEX = new RegExp(`^${KANBAN_ID_HEX}$`)
 
-export function isValidKanbanId(id: unknown, prefix: 'b' | 'col' | 'c' | 'm'): id is string {
+export function isValidKanbanId(id: unknown, prefix: 'b' | 'col' | 'c' | 'm' | 'q'): id is string {
   return typeof id === 'string' && id.startsWith(`${prefix}-`) && KANBAN_ID_SUFFIX_REGEX.test(id.slice(prefix.length + 1))
 }
 
-export function newKanbanId(prefix: 'b' | 'col' | 'c' | 'm'): string {
+export function newKanbanId(prefix: 'b' | 'col' | 'c' | 'm' | 'q'): string {
   const hex = crypto.randomUUID().replace(/-/g, '').slice(0, 8)
   return `${prefix}-${hex}`
 }
@@ -98,6 +99,7 @@ const KANBAN_NAME_MAX = 200
 const KANBAN_TITLE_MAX = 300
 const KANBAN_DESCRIPTION_MAX = 10000
 export const KANBAN_COMMENT_MAX = 10000
+export const KANBAN_QA_MAX = 2000
 export const KANBAN_ROLE_MAX = 32
 export const KANBAN_WORKFLOW_MAX = 20000
 
@@ -196,6 +198,21 @@ function parseCardCommits(raw: unknown): KanbanCardCommit[] | undefined {
   return parsed.length > 0 ? parsed : undefined
 }
 
+function parseCardQa(raw: unknown): { id: string; question: string; answer: string; at: string }[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const parsed: { id: string; question: string; answer: string; at: string }[] = []
+  for (const item of raw) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+    const record = item as Record<string, unknown>
+    if (!isValidKanbanId(record['id'], 'q')) continue
+    const question = sanitizeKanbanText(record['question'], KANBAN_QA_MAX)
+    const answer = sanitizeKanbanText(record['answer'], KANBAN_QA_MAX)
+    if (question === null || answer === null || !isIsoString(record['at'])) continue
+    parsed.push({ id: record['id'], question, answer, at: record['at'] })
+  }
+  return parsed.length > 0 ? parsed : undefined
+}
+
 function parseCard(raw: unknown, columnIds: Set<string>): KanbanCard | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
   const record = raw as Record<string, unknown>
@@ -227,7 +244,8 @@ function parseCard(raw: unknown, columnIds: Set<string>): KanbanCard | null {
     images: sanitizeStringArray(record['images'], isValidKanbanImagePath),
     comments,
     sessions: parseCardSessions(record['sessions']),
-    commits: parseCardCommits(record['commits'])
+    commits: parseCardCommits(record['commits']),
+    qa: parseCardQa(record['qa'])
   }
 }
 

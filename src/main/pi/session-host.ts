@@ -15,6 +15,7 @@ import type { CreateBackendResult } from './backends/factory'
 import { PiEventTranslator } from './event-translator'
 import { stripWslUncPrefix } from './backends/shell'
 import { decodeExtensionDialog, decodeExtensionUi, encodeDialogAnswer } from './extension-ui'
+import { decodeAskQaPairs } from '../../shared/ask-questions'
 import { ensureAskExtension } from './ask-extension'
 import { ensureSessionToolsExtension } from './session-tools-extension'
 import { ensureLoopStopExtension } from './loop-stop-extension'
@@ -131,6 +132,8 @@ export interface SessionHostOptions {
   onSessionFile?: (sessionFile: string, sessionKey: string | null) => void
   /** Пользователь выбрал уровень thinking для модели (ключ provider/id) — персист в настройки (thinkingLevelByModel). */
   onThinkingLevelChosen?: (modelKey: string, level: string) => void
+  /** Ответ на ask-диалог записан в канбан-карточки, привязанные к сессии (card.qa). Fire-and-forget. */
+  recordQa?: (project: ProjectEntry, sessionId: string, qa: { question: string; answer: string }[]) => void
 }
 
 export class SessionHost {
@@ -191,6 +194,8 @@ export class SessionHost {
   private readonly onSessionFile: ((sessionFile: string, sessionKey: string | null) => void) | null
   /** Персист выбранного уровня thinking по модели (thinkingLevelByModel в настройках). */
   private readonly onThinkingLevelChosen: ((modelKey: string, level: string) => void) | null
+  /** Ответ на ask-диалог — в канбан-карточки сессии (card.qa); null — запись выключена. */
+  private readonly recordQa: ((project: ProjectEntry, sessionId: string, qa: { question: string; answer: string }[]) => void) | null
   private checkpointsMap = new Map<number, { sha: string; ts: number }>()
   private checkpointsLoaded: Promise<void> | null = null
   /** Слот следующего промпта (= число user-промптов активной ветки); null — не синхронизировано. */
@@ -215,6 +220,7 @@ export class SessionHost {
     this.checkpoints = opts.checkpoints ?? null
     this.onSessionFile = opts.onSessionFile ?? null
     this.onThinkingLevelChosen = opts.onThinkingLevelChosen ?? null
+    this.recordQa = opts.recordQa ?? null
     this.status('idle')
   }
 
@@ -685,9 +691,19 @@ export class SessionHost {
     if (entry.timer !== null) clearTimeout(entry.timer)
     this.pendingDialogs.delete(id)
     this.conn?.respondExtensionUi(id, encodeDialogAnswer(answer))
+    if (entry.dialog.kind === 'ask' && answer.kind === 'value') this.recordAskQa(answer.value)
     this.emit({ type: 'dialog_answered', id, by: 'pc' })
     this.status(this.lastState)
     return { ok: true, error: null }
+  }
+
+  /** Ответ на ask-опрос — в канбан-карточки, привязанные к сессии; без привязки — мимо. */
+  private recordAskQa(value: string): void {
+    const sessionId = this.handshake?.sessionId
+    if (sessionId === undefined || sessionId.length === 0) return
+    const qa = decodeAskQaPairs(value)
+    if (qa.length === 0) return
+    this.recordQa?.(this.project, sessionId, qa)
   }
 
   getPendingDialogs(): { id: string; dialog: ExtensionDialog }[] {

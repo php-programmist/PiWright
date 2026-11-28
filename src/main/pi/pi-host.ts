@@ -36,7 +36,9 @@ export class PiHost {
     /** Файл сессии стал известен/изменился (хендшейк новой сессии, fork) — подписка вне реестра вкладок. */
     private readonly onSessionFileKnown?: (host: SessionHost, sessionFile: string) => void,
     /** Персист запомненных уровней thinking по моделям (settings.thinkingLevelByModel). */
-    private readonly persistThinkingLevels?: (byModel: Record<string, string>) => void
+    private readonly persistThinkingLevels?: (byModel: Record<string, string>) => void,
+    /** Ответ на ask-диалог — в канбан-карточки сессии (card.qa). */
+    private readonly recordQa?: (project: ProjectEntry, sessionId: string, qa: { question: string; answer: string }[]) => void
   ) {}
 
   /** Переопределение последнего выбора пользователя — петля копирует модель/уровень родителя. */
@@ -71,6 +73,7 @@ export class PiHost {
         if (byModel[modelKey] === level) return
         this.persistThinkingLevels?.({ ...byModel, [modelKey]: level })
       },
+      recordQa: this.recordQa,
       onSessionFile: (file, sessionKey) => {
         if (sessionKey !== null) this.detachedTabs.delete(sessionKey)
         this.trackOpenTab(host.id, project, file)

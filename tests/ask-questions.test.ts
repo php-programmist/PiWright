@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  decodeAskQaPairs,
   deriveAskAnswer,
   deriveAskAnswers,
   emptyChoice,
@@ -154,5 +155,33 @@ describe('encodeAskAnswers', () => {
     )
     expect(json.answers[0]).toEqual({ questionIndex: 0, question: 'q0', kind: 'option', answer: 'A', notes: 'my note' })
     expect(json.answers[1]).toEqual({ questionIndex: 1, question: 'q1', kind: 'custom', answer: 'own' })
+  })
+})
+
+describe('decodeAskQaPairs', () => {
+  it('decodes option/custom/multi answers, skips chat and empty questions', () => {
+    const value = encodeAskAnswers([
+      { kind: 'option', questionIndex: 0, question: 'q0', label: 'A', preview: null, notes: null },
+      { kind: 'custom', questionIndex: 1, question: 'q1', text: 'own', notes: 'extra' },
+      { kind: 'multi', questionIndex: 2, question: 'q2', selected: ['A', 'B'], ownText: 'x', notes: null },
+      { kind: 'chat', questionIndex: 3, question: 'q3' }
+    ])
+    expect(decodeAskQaPairs(value)).toEqual([
+      { question: 'q0', answer: 'A' },
+      { question: 'q1', answer: 'own; note: extra' },
+      { question: 'q2', answer: 'A; B; x' }
+    ])
+  })
+
+  it('returns [] on garbage JSON or wrong shape', () => {
+    expect(decodeAskQaPairs('not json')).toEqual([])
+    expect(decodeAskQaPairs('"string"')).toEqual([])
+    expect(decodeAskQaPairs(JSON.stringify({ answers: 'nope' }))).toEqual([])
+    expect(decodeAskQaPairs(JSON.stringify({ answers: [null, 42, { question: '', kind: 'option' }] }))).toEqual([])
+  })
+
+  it('drops entries with no answer content', () => {
+    const value = JSON.stringify({ cancelled: false, answers: [{ questionIndex: 0, question: 'q', kind: 'multi', selected: [] }] })
+    expect(decodeAskQaPairs(value)).toEqual([])
   })
 })
