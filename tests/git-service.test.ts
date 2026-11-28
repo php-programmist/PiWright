@@ -96,6 +96,45 @@ describe('GitService against a real repository', () => {
     expect(result.original).toBe('')
   })
 
+  it('discard reverts a modified tracked file to HEAD', async () => {
+    writeFileSync(join(dir, 'a.txt'), 'changed')
+    expect((await git.discard(project, ['a.txt'])).ok).toBe(true)
+    const status = await git.status(project)
+    expect(status.status?.entries.find((e) => e.path === 'a.txt')).toBeUndefined()
+    expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('hello')
+  })
+
+  it('discard of a staged new file unstages and removes it', async () => {
+    writeFileSync(join(dir, 'new-staged.txt'), 'data')
+    await git.stage(project, ['new-staged.txt'])
+    expect((await git.discard(project, ['new-staged.txt'])).ok).toBe(true)
+    const status = await git.status(project)
+    expect(status.status?.entries.find((e) => e.path === 'new-staged.txt')).toBeUndefined()
+    expect(() => readFileSync(join(dir, 'new-staged.txt'))).toThrow()
+  })
+
+  it('discard of an untracked file deletes it from disk', async () => {
+    writeFileSync(join(dir, 'untracked.txt'), 'data')
+    expect((await git.discard(project, ['untracked.txt'])).ok).toBe(true)
+    expect(() => readFileSync(join(dir, 'untracked.txt'))).toThrow()
+  })
+
+  it('discard of a staged rename restores the original file', async () => {
+    run('git mv a.txt renamed.txt')
+    expect((await git.discard(project, ['renamed.txt'])).ok).toBe(true)
+    const status = await git.status(project)
+    expect(status.status?.entries.find((e) => e.path === 'renamed.txt')).toBeUndefined()
+    expect(status.status?.entries.find((e) => e.path === 'a.txt')).toBeUndefined()
+    expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('hello')
+    // Восстанавливаем состояние для последующих тестов (a.txt изменён и в индексе).
+    writeFileSync(join(dir, 'a.txt'), 'world')
+    await git.stage(project, ['a.txt'])
+  })
+
+  it('discard with an empty list fails', async () => {
+    expect((await git.discard(project, [])).ok).toBe(false)
+  })
+
   it('commit records a log entry and clears staged files', async () => {
     expect((await git.commit(project, 'add b.txt\n\nbody line')).ok).toBe(true)
     const status = await git.status(project)

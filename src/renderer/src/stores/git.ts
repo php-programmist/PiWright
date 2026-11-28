@@ -61,6 +61,10 @@ interface GitState {
   closeFile: () => void
   stage: (project: ProjectEntry, paths: string[]) => Promise<void>
   unstage: (project: ProjectEntry, paths: string[]) => Promise<void>
+  /** Откатить изменения выбранных файлов к HEAD (untracked — удалить с диска). */
+  discard: (project: ProjectEntry, paths: string[]) => Promise<void>
+  /** Удалить файлы с диска (массовое действие панели Git). */
+  deleteFiles: (project: ProjectEntry, paths: string[]) => Promise<void>
   commit: (project: ProjectEntry) => Promise<void>
   push: (project: ProjectEntry) => Promise<void>
   /** Push конкретной ветки (кнопки в подменю селектора веток). */
@@ -204,6 +208,28 @@ export const useGitStore = create<GitState>((set, get) => {
     const result = await window.piwright.gitUnstage(project, paths)
     set({ busy: false, error: result.ok ? null : result.error })
     if (result.ok) await get().refresh(project)
+  },
+
+  discard: async (project, paths) => {
+    set({ busy: true, error: null })
+    const result = await window.piwright.gitDiscard(project, paths)
+    set({ busy: false, error: result.ok ? null : result.error })
+    if (result.ok) {
+      const opened = get().selectedPath
+      if (opened !== null && paths.includes(opened)) get().closeFile()
+      await get().refresh(project)
+    }
+  },
+
+  deleteFiles: async (project, paths) => {
+    set({ busy: true, error: null })
+    const result = await window.piwright.filesDeleteMany(project, paths)
+    set({ busy: false, error: result.ok ? null : result.error })
+    if (result.ok) {
+      const opened = get().selectedPath
+      if (opened !== null && paths.includes(opened)) get().closeFile()
+      await get().refresh(project)
+    }
   },
 
   commit: async (project) => {

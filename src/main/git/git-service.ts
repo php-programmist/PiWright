@@ -319,6 +319,48 @@ export class GitService {
     return OK
   }
 
+  /** Откат к HEAD: tracked — restore --staged --worktree (untracked и новодобавленные
+   *  исчезают целиком), untracked git не знает — удаляются с диска. */
+  async discard(project: ProjectEntry, paths: string[]): Promise<GitOpResult> {
+    if (paths.length === 0) return { ok: false, error: 'No files to discard' }
+    const status = await this.status(project)
+    if (!status.ok || status.status === null) return { ok: false, error: status.error }
+    const byPath = new Map(status.status.entries.map((e) => [e.path, e]))
+    const pfs = getProjectFs(project, this.getSettings())
+    const restore = new Map<string, string[]>()
+    for (const path of paths) {
+      const entry = byPath.get(path)
+      const repoDir = entry?.repoRoot ?? project.dir
+      const rel = entry?.repoRoot !== undefined ? path.slice(path.indexOf('/') + 1) : path
+      if (entry !== undefined && entry.untracked) {
+        try {
+          await pfs.rm(pfs.join(repoDir, ...rel.split('/')))
+        } catch (err) {
+          return { ok: false, error: errorMessage(err) }
+        }
+        continue
+      }
+      // У переименованного файла откатываем и старое имя, иначе в индексе останется удаление origPath.
+      const rels = [rel]
+      if (entry !== undefined && entry.origPath !== null) {
+        rels.push(entry.repoRoot !== undefined ? entry.origPath.slice(entry.origPath.indexOf('/') + 1) : entry.origPath)
+      }
+      const group = restore.get(repoDir)
+      if (group === undefined) restore.set(repoDir, rels)
+      else group.push(...rels)
+    }
+    for (const [dir, rels] of restore) {
+      const result = await this.run(
+        project,
+        ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...rels],
+        GIT_TIMEOUT_MS,
+        dir
+      )
+      if (result.code !== 0) return { ok: false, error: errorOf(result, ['restore']) }
+    }
+    return OK
+  }
+
   /** Индексы репозиториев независимы: коммит с одним сообщением — в каждом репо со staged-файлами. */
   async commit(project: ProjectEntry, message: string): Promise<GitOpResult> {
     const status = await this.status(project)

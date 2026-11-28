@@ -1221,6 +1221,8 @@ export interface PiWrightApi {
   gitFileDiff(project: ProjectEntry, path: string): Promise<GitFileDiffResult>
   gitStage(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
   gitUnstage(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
+  /** Откатить изменения рабочей копии к HEAD; untracked-файлы удаляются с диска. */
+  gitDiscard(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
   gitCommit(project: ProjectEntry, message: string): Promise<GitOpResult>
   gitPush(project: ProjectEntry): Promise<GitOpResult>
   /** Push конкретной ветки в её upstream (нет upstream — `push -u origin <branch>`); forceWithLease — `--force-with-lease`. */
@@ -1283,6 +1285,7 @@ export interface PiWrightApi {
   filesWrite(project: ProjectEntry, path: string, content: string): Promise<FileWriteResult>
   filesRename(project: ProjectEntry, path: string, newName: string): Promise<FileRenameResult>
   filesDelete(project: ProjectEntry, path: string): Promise<FileWriteResult>
+  filesDeleteMany(project: ProjectEntry, paths: string[]): Promise<FileWriteResult>
   filesMkdir(project: ProjectEntry, path: string): Promise<FileWriteResult>
   filesWatch(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
   /** Reveal a project file/folder in the OS file explorer (selects it in the containing folder). */
@@ -1446,6 +1449,7 @@ export const GIT_STATUS_CHANNEL = 'git:status'
 export const GIT_FILE_DIFF_CHANNEL = 'git:file-diff'
 export const GIT_STAGE_CHANNEL = 'git:stage'
 export const GIT_UNSTAGE_CHANNEL = 'git:unstage'
+export const GIT_DISCARD_CHANNEL = 'git:discard'
 export const GIT_COMMIT_CHANNEL = 'git:commit'
 export const GIT_PUSH_CHANNEL = 'git:push'
 export const GIT_PUSH_BRANCH_CHANNEL = 'git:push-branch'
@@ -1483,6 +1487,7 @@ export const FILES_READ_IMAGE_CHANNEL = 'files:read-image'
 export const FILES_WRITE_CHANNEL = 'files:write'
 export const FILES_RENAME_CHANNEL = 'files:rename'
 export const FILES_DELETE_CHANNEL = 'files:delete'
+export const FILES_DELETE_MANY_CHANNEL = 'files:delete-many'
 export const FILES_MKDIR_CHANNEL = 'files:mkdir'
 export const FILES_WATCH_CHANNEL = 'files:watch'
 export const FILES_REVEAL_CHANNEL = 'files:reveal'

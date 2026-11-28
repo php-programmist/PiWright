@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useGitStore } from '../../stores/git'
 import { useTabsStore, useCenterProject } from '../../stores/tabs'
 import { persistPanel } from '../../stores/panels-prefs'
 import { useLang, useT } from '../../lib/i18n'
 import { BADGE_CLASS } from '../../lib/git-file-class'
+import { confirmDialog } from '../../components/ConfirmDialog'
 import type { GitFileEntry, ProjectEntry, UiLanguage } from '../../../../shared/ipc-contracts'
 
 export function baseName(path: string): string {
@@ -69,11 +70,45 @@ function subtreeCount(node: GitFileNode): number {
   return total
 }
 
+function subtreePaths(node: GitFileNode): string[] {
+  const paths = node.files.map((f) => f.path)
+  for (const child of node.dirs.values()) paths.push(...subtreePaths(child))
+  return paths
+}
+
+/** Чекбокс с третьим состоянием; клик не всплывает (строка — открытие диффа/сворачивание). */
+function Check({
+  checked,
+  indeterminate = false,
+  onChange
+}: {
+  checked: boolean
+  indeterminate?: boolean
+  onChange: () => void
+}): React.JSX.Element {
+  const ref = useRef<HTMLInputElement | null>(null)
+  useEffect(() => {
+    if (ref.current !== null) ref.current.indeterminate = indeterminate
+  }, [indeterminate])
+  return (
+    <input
+      ref={ref}
+      type="checkbox"
+      className="git-check"
+      checked={checked}
+      onClick={(e) => e.stopPropagation()}
+      onChange={onChange}
+    />
+  )
+}
+
 function FileRow({
   entry,
   badge,
   action,
   depth,
+  checked,
+  onCheck,
   onOpen,
   onToggle
 }: {
@@ -81,6 +116,8 @@ function FileRow({
   badge: string
   action: string
   depth: number
+  checked: boolean
+  onCheck: () => void
   onOpen: () => void
   onToggle: () => void
 }): React.JSX.Element {
@@ -88,6 +125,7 @@ function FileRow({
   const statusClass = BADGE_CLASS[badge] ?? 'mod'
   return (
     <div className="git-file" style={depth > 0 ? { paddingLeft: 10 + depth * 14 } : undefined} onClick={onOpen}>
+      <Check checked={checked} onChange={onCheck} />
       <span className={`git-badge ${statusClass}`}>{badge}</span>
       <span
         className={`git-file-name ${statusClass}`}
@@ -116,6 +154,9 @@ function FileTree({
   action,
   collapsed,
   toggleCollapsed,
+  selected,
+  onCheck,
+  onSelectMany,
   onOpen,
   onToggle,
   lang
@@ -125,6 +166,9 @@ function FileTree({
   action: string
   collapsed: Set<string>
   toggleCollapsed: (key: string) => void
+  selected: Set<string>
+  onCheck: (path: string) => void
+  onSelectMany: (paths: string[], select: boolean) => void
   onOpen: (path: string) => void
   onToggle: (path: string) => void
   lang: UiLanguage
@@ -135,8 +179,11 @@ function FileTree({
     for (const dir of dirs) {
       const key = prefix + dir.name
       const open = !collapsed.has(key)
+      const paths = subtreePaths(dir)
+      const allChecked = paths.length > 0 && paths.every((p) => selected.has(p))
       rows.push(
         <div key={`d:${key}`} className="git-folder" style={{ paddingLeft: 10 + depth * 14 }} onClick={() => toggleCollapsed(key)}>
+          <Check checked={allChecked} indeterminate={!allChecked && paths.some((p) => selected.has(p))} onChange={() => onSelectMany(paths, !allChecked)} />
           <span className="git-folder-chevron">{open ? '▾' : '▸'}</span>
           <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
             <path
@@ -162,6 +209,8 @@ function FileTree({
           badge={badgeOf(entry)}
           action={action}
           depth={depth}
+          checked={selected.has(entry.path)}
+          onCheck={() => onCheck(entry.path)}
           onOpen={() => onOpen(entry.path)}
           onToggle={() => onToggle(entry.path)}
         />
@@ -278,6 +327,69 @@ export function GitPanel(): React.JSX.Element {
       return { project, keys }
     })
   }
+  // Выбранные для массовых действий файлы; смена проекта сбрасывает без эффекта.
+  const [selectionState, setSelectionState] = useState<{ project: ProjectEntry | null; paths: Set<string> }>({
+    project: null,
+    paths: new Set()
+  })
+  const selected = selectionState.project === project ? selectionState.paths : new Set<string>()
+  const toggleSelected = (path: string): void => {
+    setSelectionState((prev) => {
+      const paths = new Set(prev.project === project ? prev.paths : new Set<string>())
+      if (paths.has(path)) paths.delete(path)
+      else paths.add(path)
+      return { project, paths }
+    })
+  }
+  const selectMany = (paths: string[], select: boolean): void => {
+    setSelectionState((prev) => {
+      const next = new Set(prev.project === project ? prev.paths : new Set<string>())
+      for (const path of paths) {
+        if (select) next.add(path)
+        else next.delete(path)
+      }
+      return { project, paths: next }
+    })
+  }
+  const clearSelection = (): void => setSelectionState({ project, paths: new Set() })
+  const runMass = async (op: (paths: string[]) => Promise<void>): Promise<void> => {
+    if (project === null) return
+    const paths = [...selected]
+    if (paths.length === 0) return
+    await op(paths)
+    clearSelection()
+  }
+  const massStage = (): void => {
+    if (project === null) return
+    void runMass((paths) => stage(project, paths))
+  }
+  const massUnstage = (): void => {
+    if (project === null) return
+    void runMass((paths) => unstage(project, paths))
+  }
+  const massDiscard = async (): Promise<void> => {
+    if (project === null) return
+    const paths = [...selected]
+    if (paths.length === 0) return
+    const ok = await confirmDialog({
+      message: `${t('Rollback')} ${filesLabel(lang, paths.length)}?`,
+      confirmLabel: t('Rollback')
+    })
+    if (!ok) return
+    await runMass((p) => useGitStore.getState().discard(project, p))
+  }
+  const massDelete = async (): Promise<void> => {
+    if (project === null) return
+    const paths = [...selected]
+    if (paths.length === 0) return
+    const ok = await confirmDialog({
+      message: `${t('Delete')} ${filesLabel(lang, paths.length)}?`,
+      confirmLabel: t('Delete'),
+      danger: true
+    })
+    if (!ok) return
+    await runMass((p) => useGitStore.getState().deleteFiles(project, p))
+  }
   if (project === null) {
     return (
       <aside className="git-panel" style={{ width }}>
@@ -303,9 +415,12 @@ export function GitPanel(): React.JSX.Element {
     groups.map((g) => {
       const key = `${keyPrefix}:${g.rel}`
       const open = !collapsed.has(key)
+      const groupPaths = g.entries.map((e) => e.path)
+      const allChecked = groupPaths.length > 0 && groupPaths.every((p) => selected.has(p))
       return (
         <div key={`repo:${key}`}>
           <div className="git-repo" onClick={() => toggleCollapsed(key)}>
+            <Check checked={allChecked} indeterminate={!allChecked && groupPaths.some((p) => selected.has(p))} onChange={() => selectMany(groupPaths, !allChecked)} />
             <span className="git-folder-chevron">{open ? '▾' : '▸'}</span>
             <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
               <circle cx="7" cy="6" r="2.6" fill="none" stroke="currentColor" strokeWidth="1.6" />
@@ -323,6 +438,9 @@ export function GitPanel(): React.JSX.Element {
               action={action}
               collapsed={collapsed}
               toggleCollapsed={toggleCollapsed}
+              selected={selected}
+              onCheck={toggleSelected}
+              onSelectMany={selectMany}
               onOpen={openDiff}
               onToggle={onToggle}
               lang={lang}
@@ -348,6 +466,32 @@ export function GitPanel(): React.JSX.Element {
         {(status?.ahead ?? 0) > 0 && <span className="git-ab">↑{status?.ahead}</span>}
         {(status?.behind ?? 0) > 0 && <span className="git-ab">↓{status?.behind}</span>}
         <span className="spacer" />
+        {selected.size > 0 && (
+          <>
+            <span className="git-sel-count">{selected.size}</span>
+            <button className="icon" title={`${t('Stage')} (${selected.size})`} onClick={massStage}>
+              <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" fill="none" />
+              </svg>
+            </button>
+            <button className="icon" title={`${t('Unstage')} (${selected.size})`} onClick={massUnstage}>
+              <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M3.5 8h9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" fill="none" />
+              </svg>
+            </button>
+            <button className="icon" title={`${t('Rollback')} (${selected.size})`} onClick={() => void massDiscard()}>
+              <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M6.5 3.5 3 7l3.5 3.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M3 7h6a4 4 0 0 1 0 8H7" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
+            </button>
+            <button className="icon" title={`${t('Delete')} (${selected.size})`} onClick={() => void massDelete()}>
+              <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M3 4.5h10M6.5 4.5v-2h3v2M4.5 4.5l.6 9h5.8l.6-9" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+          </>
+        )}
         <button
           className={`icon${groupByRepo ? ' active' : ''}`}
           title={t('Group changes by repository')}
@@ -391,7 +535,14 @@ export function GitPanel(): React.JSX.Element {
         {!loading && status === null && <div className="panel-hint">{t('Not a git repository')}</div>}
         {status !== null && (
           <>
-            <div className="git-section-title">{t('staged ({count})', { count: staged.length })}</div>
+            <div className="git-section-title">
+              <Check
+                checked={staged.length > 0 && staged.every((e) => selected.has(e.path))}
+                indeterminate={staged.some((e) => selected.has(e.path)) && !staged.every((e) => selected.has(e.path))}
+                onChange={() => selectMany(staged.map((e) => e.path), !staged.every((e) => selected.has(e.path)))}
+              />
+              {t('staged ({count})', { count: staged.length })}
+            </div>
             {staged.length === 0 && <div className="panel-hint">{t('nothing staged')}</div>}
             {groupByRepo && stagedGroups.length > 1
               ? renderGroups(stagedGroups, (e) => e.index, '−', 'staged', (path) => void unstage(project, [path]))
@@ -402,12 +553,22 @@ export function GitPanel(): React.JSX.Element {
                   action="−"
                   collapsed={collapsed}
                   toggleCollapsed={toggleCollapsed}
+                  selected={selected}
+                  onCheck={toggleSelected}
+                  onSelectMany={selectMany}
                   onOpen={openDiff}
                   onToggle={(path) => void unstage(project, [path])}
                   lang={lang}
                 />
               )}
-            <div className="git-section-title">{t('changes ({count})', { count: changes.length })}</div>
+            <div className="git-section-title">
+              <Check
+                checked={changes.length > 0 && changes.every((e) => selected.has(e.path))}
+                indeterminate={changes.some((e) => selected.has(e.path)) && !changes.every((e) => selected.has(e.path))}
+                onChange={() => selectMany(changes.map((e) => e.path), !changes.every((e) => selected.has(e.path)))}
+              />
+              {t('changes ({count})', { count: changes.length })}
+            </div>
             {changes.length === 0 && <div className="panel-hint">{t('working tree clean')}</div>}
             {groupByRepo && changesGroups.length > 1
               ? renderGroups(changesGroups, (e) => (e.untracked ? '?' : e.worktree), '+', 'changes', (path) => void stage(project, [path]))
@@ -418,6 +579,9 @@ export function GitPanel(): React.JSX.Element {
                   action="+"
                   collapsed={collapsed}
                   toggleCollapsed={toggleCollapsed}
+                  selected={selected}
+                  onCheck={toggleSelected}
+                  onSelectMany={selectMany}
                   onOpen={openDiff}
                   onToggle={(path) => void stage(project, [path])}
                   lang={lang}

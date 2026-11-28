@@ -16,6 +16,7 @@ import {
   FILES_READ_IMAGE_CHANNEL,
   FILES_RENAME_CHANNEL,
   FILES_DELETE_CHANNEL,
+  FILES_DELETE_MANY_CHANNEL,
   FILES_MKDIR_CHANNEL,
   FILES_WATCH_CHANNEL,
   FILES_REVEAL_CHANNEL,
@@ -53,6 +54,7 @@ import {
   GIT_STAGE_CHANNEL,
   GIT_STATUS_CHANNEL,
   GIT_UNSTAGE_CHANNEL,
+  GIT_DISCARD_CHANNEL,
   KANBAN_BOARDS_CHANNEL,
   KANBAN_BOARD_CREATE_CHANNEL,
   KANBAN_BOARD_DELETE_CHANNEL,
@@ -1167,6 +1169,11 @@ export function registerIpc(
     return git.unstage(project, paths)
   })
 
+  router.handle(GIT_DISCARD_CHANNEL, async (project: unknown, paths: unknown) => {
+    if (!isProjectEntry(project) || !isPathList(paths)) return { ok: false, error: 'Invalid request' }
+    return git.discard(project, paths)
+  })
+
   router.handle(GIT_COMMIT_CHANNEL, async (project: unknown, message: unknown) => {
     if (!isProjectEntry(project)) return { ok: false, error: 'Invalid project' }
     if (typeof message !== 'string' || message.trim().length === 0) {
@@ -1374,6 +1381,11 @@ export function registerIpc(
       return { ok: false, error: 'Invalid request' }
     }
     return files.delete(project, path)
+  })
+
+  router.handle(FILES_DELETE_MANY_CHANNEL, async (project: unknown, paths: unknown) => {
+    if (!isProjectEntry(project) || !isPathList(paths)) return { ok: false, error: 'Invalid request' }
+    return files.deleteMany(project, paths)
   })
 
   router.handle(FILES_MKDIR_CHANNEL, async (project: unknown, path: unknown) => {

@@ -246,6 +246,7 @@ const RU: Record<string, string> = {
   'Rename {name}': 'Переименовать {name}',
   'Stage': 'Индексировать',
   'Unstage': 'Снять индекс',
+  'Rollback': 'Откатить',
   'Refresh': 'Обновить',
   'staged ({count})': 'проиндексировано ({count})',
   'changes ({count})': 'изменения ({count})',

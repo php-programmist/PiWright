@@ -237,6 +237,14 @@ export class FileService {
     }
   }
 
+  async deleteMany(project: ProjectEntry, relPaths: string[]): Promise<FileWriteResult> {
+    for (const relPath of relPaths) {
+      const result = await this.delete(project, relPath)
+      if (!result.ok) return result
+    }
+    return { ok: true, error: null }
+  }
+
   async mkdir(project: ProjectEntry, relPath: string): Promise<FileWriteResult> {
     const segments = relPath.split('/')
     if (relPath.length === 0 || segments.some((s) => s.length === 0 || s === '.' || s === '..' || s.includes('\\'))) {

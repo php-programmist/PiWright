@@ -181,6 +181,15 @@ describe('FileService.delete', () => {
     expect(await service.delete(project, '..')).toMatchObject({ ok: false, error: 'Invalid path' })
     expect(await service.delete(project, '../x')).toMatchObject({ ok: false, error: 'Path is outside the project' })
   })
+
+  it('deleteMany removes several files and stops on first error', async () => {
+    writeFileSync(join(dir, 'm1.txt'), '1')
+    writeFileSync(join(dir, 'm2.txt'), '2')
+    expect(await service.deleteMany(project, ['m1.txt', 'm2.txt'])).toMatchObject({ ok: true, error: null })
+    expect(await service.read(project, 'm1.txt')).toMatchObject({ ok: false })
+    expect(await service.read(project, 'm2.txt')).toMatchObject({ ok: false })
+    expect(await service.deleteMany(project, ['m1.txt'])).toMatchObject({ ok: false })
+  })
 })
 
 describe('FileService.mkdir', () => {

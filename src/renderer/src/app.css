@@ -4216,11 +4216,24 @@ pre.code-block {
 }
 
 .git-section-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   color: var(--faint);
   padding: 8px 10px 2px;
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
+}
+
+.git-check {
+  flex: none;
+  margin: 0;
+}
+
+.git-sel-count {
+  color: var(--faint);
+  font-size: 11px;
 }
 
 .git-file {
