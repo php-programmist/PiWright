@@ -23,6 +23,8 @@ export function replaySessionEvents(messages: unknown[]): UiEvent[] {
     onNotify: (message, isError) => events.push({ type: 'notify', message, isError }),
     onCompactionStart: () => {},
     onCompactionEnd: (end) => events.push({ type: 'compaction_end', end }),
+    onRetryStart: () => {},
+    onRetryEnd: () => {},
     onResult: (usage) => events.push({ type: 'turn_result', usage }),
     onError: (message) => events.push({ type: 'turn_error', message }),
     onSubagentsActivity: () => {}

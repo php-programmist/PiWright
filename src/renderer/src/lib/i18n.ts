@@ -208,6 +208,9 @@ const RU: Record<string, string> = {
   'No': 'Нет',
   'OK': 'OK',
   'Cancel': 'Отмена',
+  'Retrying in {time}…': 'Повторная попытка через {time}…',
+  'Retry now': 'Продолжить сейчас',
+  'Keep going': 'Продолжай',
 
   // ask_question
   'expired': 'истёк',

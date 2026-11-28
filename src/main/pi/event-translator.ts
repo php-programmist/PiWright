@@ -2,6 +2,8 @@
  *  в вызовы StreamListener. Чистый класс без транспорта — тестируется на записанном потоке живого pi.
  *  Порт `core/PiEventTranslator.kt`. */
 import type {
+  AgentRetryEnd,
+  AgentRetryStart,
   CompactionEnd,
   ContextUsage,
   ToolCall,
@@ -26,6 +28,8 @@ export interface StreamListener {
   onNotify(message: string, isError: boolean): void
   onCompactionStart(reason: string): void
   onCompactionEnd(end: CompactionEnd): void
+  onRetryStart(retry: AgentRetryStart): void
+  onRetryEnd(end: AgentRetryEnd): void
   onResult(usage: TurnUsage): void
   onError(message: string): void
   onSubagentsActivity(kind: 'started' | 'completed' | 'workflow_started' | 'workflow_settled' | 'disposed', id: string | null): void
@@ -216,6 +220,21 @@ export class PiEventTranslator {
         return
       case 'compaction_end':
         this.onCompactionEnd(payload)
+        return
+      case 'auto_retry_start':
+        this.listener.onRetryStart({
+          attempt: long(payload, 'attempt'),
+          maxAttempts: long(payload, 'maxAttempts'),
+          delayMs: long(payload, 'delayMs'),
+          errorMessage: str(payload, 'errorMessage') ?? 'Unknown error'
+        })
+        return
+      case 'auto_retry_end':
+        this.listener.onRetryEnd({
+          success: bool(payload, 'success'),
+          attempt: long(payload, 'attempt'),
+          finalError: str(payload, 'finalError')
+        })
         return
       case 'entry_appended': {
         // Мост subagent-bridge пересылает события pi-subagents как custom-entry:

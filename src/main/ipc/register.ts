@@ -96,6 +96,7 @@ import {
   REMOTE_SHARE_SESSION_CHANNEL,
   REMOTE_STATUS_CHANNEL,
   SESSION_ABORT_CHANNEL,
+  SESSION_ABORT_RETRY_CHANNEL,
   SESSION_QUEUE_CLEAR_CHANNEL,
   SESSION_QUEUE_REMOVE_CHANNEL,
   SESSION_QUEUE_TAKE_CHANNEL,
@@ -1010,6 +1011,12 @@ export function registerIpc(
     const h = host(piHost, hostId)
     if (h === null) return { ok: false, error: 'Session not found' }
     return h.abort()
+  })
+
+  router.handle(SESSION_ABORT_RETRY_CHANNEL, (hostId: unknown) => {
+    const h = host(piHost, hostId)
+    if (h === null) return { ok: false, error: 'Session not found' }
+    return h.abortRetry()
   })
 
   router.handle(LOOP_START_CHANNEL, (hostId: unknown, prompt: unknown, maxIterations: unknown, exitCondition: unknown) => {

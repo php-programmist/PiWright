@@ -1199,6 +1199,8 @@ export interface PiWrightApi {
    *  создания окна (recovery-вкладки при старте) до рендерера не доходят. */
   loopsSnapshot(): Promise<{ hostId: string; info: LoopInfo }[]>
   abort(hostId: string): Promise<PromptResult>
+  /** Отменить ожидающий авто-ретрай pi (кнопка «Отмена» на плашке ретрая). */
+  abortRetry(hostId: string): Promise<PromptResult>
   /** Очистить очередь целиком, тексты вернутся в cleared. */
   queueClear(hostId: string): Promise<PromptResult>
   /** Убрать один элемент очереди: clear_queue + повторная постановка остальных (при ходе). */
@@ -1437,6 +1439,7 @@ export const LOOP_SET_REMAINING_CHANNEL = 'loop:set-remaining'
 export const LOOP_GET_CHANNEL = 'loop:get'
 export const LOOPS_SNAPSHOT_CHANNEL = 'loops:snapshot'
 export const SESSION_ABORT_CHANNEL = 'session:abort'
+export const SESSION_ABORT_RETRY_CHANNEL = 'session:abort-retry'
 export const SESSION_QUEUE_CLEAR_CHANNEL = 'session:queue-clear'
 export const SESSION_QUEUE_REMOVE_CHANNEL = 'session:queue-remove'
 export const SESSION_QUEUE_TAKE_CHANNEL = 'session:queue-take'

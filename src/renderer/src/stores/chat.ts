@@ -1,6 +1,15 @@
 import { create } from 'zustand'
 import { compactionBannerText, compactionSummaryText } from '../../../shared/agent-events'
-import type { ExtensionDialog, LoopInfo, SessionTokens, ToolCall, ToolResult, TurnUsage, UiEvent } from '../../../shared/agent-events'
+import type {
+  AgentRetryStart,
+  ExtensionDialog,
+  LoopInfo,
+  SessionTokens,
+  ToolCall,
+  ToolResult,
+  TurnUsage,
+  UiEvent
+} from '../../../shared/agent-events'
 import type { PiEventMessage, PiStatus } from '../../../shared/ipc-contracts'
 import { markSessionAttention } from '../lib/kanban-attention'
 
@@ -30,6 +39,12 @@ export interface QueueState {
 }
 
 /** Состояние чата одной сессии; реестр по hostId живёт в store. */
+/** Ожидающий авто-ретрай pi: пауза до следующей попытки (плашка с отсчётом в ChatView). */
+export interface RetryWait extends AgentRetryStart {
+  /** Date.now() прихода retry_start — отсчёт считает renderer. */
+  startedAt: number
+}
+
 export interface HostChat {
   status: PiStatus | null
   entries: Entry[]
@@ -46,6 +61,8 @@ export interface HostChat {
   widgets: Record<string, string[]>
   /** Живой TPS стрима (thinking или текст ответа, chars/4) — слева от таймера хода; null — стрима нет. */
   streamTps: number | null
+  /** Ожидающий авто-ретрай pi; null — ретрая нет. */
+  retry: RetryWait | null
   toolsHidden: boolean
   /** Звуки этой сессии выключены (кнопка-колокольчик в шапке; не персистится). */
   muted: boolean
@@ -137,6 +154,7 @@ function emptyHostChat(): HostChat {
     queue: { steering: [], followUp: [] },
     contextUsage: null,
     streamTps: null,
+    retry: null,
     usageTotals: null,
     extensionStatuses: {},
     widgets: {},
@@ -315,7 +333,7 @@ function reduceEvent(hostId: string, host: HostChat, event: UiEvent): HostChat {
       return host
     case 'turn_start': {
       const flushed = withFlushed(hostId, host)
-      return { ...flushed, entries: closeOpenBlocks(flushed.entries), streaming: true, turnStartedAt: Date.now(), streamTps: null }
+      return { ...flushed, entries: closeOpenBlocks(flushed.entries), streaming: true, turnStartedAt: Date.now(), streamTps: null, retry: null }
     }
     case 'turn_end': {
       const flushed = withFlushed(hostId, host)
@@ -422,6 +440,10 @@ function reduceEvent(hostId: string, host: HostChat, event: UiEvent): HostChat {
       const text = event.end.error ?? (event.end.aborted ? 'Compaction cancelled.' : compactionSummaryText(event.end))
       return { ...flushed, entries: [...flushed.entries, { kind: 'info', id: newId(), text }] }
     }
+    case 'retry_start':
+      return { ...withFlushed(hostId, host), retry: { ...event.retry, startedAt: Date.now() } }
+    case 'retry_end':
+      return { ...host, retry: null }
     case 'turn_result': {
       const flushed = withFlushed(hostId, host)
       const durationMs = event.usage.durationMs ?? (flushed.turnStartedAt !== null ? Date.now() - flushed.turnStartedAt : null)

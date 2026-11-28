@@ -6,7 +6,7 @@ import { parseInbound } from '../src/main/pi/rpc'
 import { PiEventTranslator } from '../src/main/pi/event-translator'
 import type { StreamListener } from '../src/main/pi/event-translator'
 import { compactionSummaryText } from '../src/shared/agent-events'
-import type { CompactionEnd, ToolCall, ToolResult, TurnUsage } from '../src/shared/agent-events'
+import type { AgentRetryEnd, AgentRetryStart, CompactionEnd, ToolCall, ToolResult, TurnUsage } from '../src/shared/agent-events'
 import type { PiJsonObject } from '../src/shared/protocol-types'
 
 /** Порт PiEventTranslatorTest.kt: записанный ход живого pi + синтетические сценарии. */
@@ -66,6 +66,12 @@ class Recorder implements StreamListener {
   }
   onCompactionEnd(end: CompactionEnd): void {
     this.calls.push(`compact-end:${JSON.stringify(end)}`)
+  }
+  onRetryStart(retry: AgentRetryStart): void {
+    this.calls.push(`retry-start:${JSON.stringify(retry)}`)
+  }
+  onRetryEnd(end: AgentRetryEnd): void {
+    this.calls.push(`retry-end:${JSON.stringify(end)}`)
   }
   onResult(usage: TurnUsage): void {
     this.speeds.push(usage.speed)
@@ -293,6 +299,22 @@ describe('PiEventTranslator', () => {
       'compact-end:{"reason":"threshold","tokensBefore":90000,"tokensAfter":12000,"aborted":false,"error":null,"willRetry":false}',
       'compact-end:{"reason":"manual","tokensBefore":null,"tokensAfter":null,"aborted":true,"error":null,"willRetry":false}',
       'compact-end:{"reason":"overflow","tokensBefore":null,"tokensAfter":null,"aborted":false,"error":"Context overflow recovery failed: boom","willRetry":false}'
+    ])
+  })
+
+  it('auto retry events surface attempt, delay and outcome', () => {
+    const recorder = new Recorder()
+    feed(new PiEventTranslator(recorder), [
+      '{"type":"auto_retry_start","attempt":2,"maxAttempts":5,"delayMs":20000,"errorMessage":"Connect Timeout Error"}',
+      '{"type":"auto_retry_end","success":true,"attempt":2}',
+      '{"type":"auto_retry_start","attempt":3,"maxAttempts":5,"delayMs":40000,"errorMessage":"overloaded"}',
+      '{"type":"auto_retry_end","success":false,"attempt":3,"finalError":"overloaded"}'
+    ])
+    expect(recorder.calls).toEqual([
+      'retry-start:{"attempt":2,"maxAttempts":5,"delayMs":20000,"errorMessage":"Connect Timeout Error"}',
+      'retry-end:{"success":true,"attempt":2,"finalError":null}',
+      'retry-start:{"attempt":3,"maxAttempts":5,"delayMs":40000,"errorMessage":"overloaded"}',
+      'retry-end:{"success":false,"attempt":3,"finalError":"overloaded"}'
     ])
   })
 

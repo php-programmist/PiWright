@@ -871,6 +871,30 @@ it('resume from history keeps the persisted session name, not the first prompt',
     host.dispose()
   })
 
+  it('auto retry events forward to renderer; abortRetry sends abort_retry', async () => {
+    const child = new ScriptedChild((type) => {
+      if (type === 'get_state') return handshakeData('C:\\proj\\.pi\\sessions\\a.jsonl')
+      if (type === 'get_available_models') return { models: [] }
+      if (type === 'get_commands') return { commands: [] }
+      if (type === 'get_available_thinking_levels') return { levels: ['off'] }
+      return null
+    })
+    currentChild = child
+    const { host, events } = makeHost([child])
+    await host.prompt('go')
+    child.emitData('{"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":10000,"errorMessage":"Connect Timeout Error"}\n')
+    child.emitData('{"type":"auto_retry_end","success":true,"attempt":1}\n')
+    await vi.waitFor(() => {
+      expect(events.some((e) => e.type === 'retry_start' && e.retry.delayMs === 10000 && e.retry.attempt === 1)).toBe(true)
+      expect(events.some((e) => e.type === 'retry_end' && e.end.success && e.end.attempt === 1)).toBe(true)
+    })
+    const result = await host.abortRetry()
+    expect(result.ok).toBe(true)
+    expect(result.error).toBeNull()
+    expect(child.sent.some((c) => c['type'] === 'abort_retry')).toBe(true)
+    host.dispose()
+  })
+
   it('seed catalog is visible before start; setModel before start applies right after handshake', async () => {
     const child = new ScriptedChild((type) => {
       if (type === 'get_state') return handshakeData('C:\\proj\\.pi\\sessions\\a.jsonl')

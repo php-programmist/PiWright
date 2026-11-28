@@ -32,6 +32,8 @@ function translateFixture(): UiEvent[] {
     onNotify: (message, isError) => events.push({ type: 'notify', message, isError }),
     onCompactionStart: (reason) => events.push({ type: 'compaction_start', reason }),
     onCompactionEnd: (end) => events.push({ type: 'compaction_end', end }),
+    onRetryStart: (retry) => events.push({ type: 'retry_start', retry }),
+    onRetryEnd: (end) => events.push({ type: 'retry_end', end }),
     onResult: (usage) => events.push({ type: 'turn_result', usage }),
     onError: (message) => events.push({ type: 'turn_error', message }),
     onStreamSpeed: () => {},
@@ -61,6 +63,17 @@ describe('chat store transcript', () => {
   function entries(): Entry[] {
     return useChatStore.getState().hosts[HOST]?.entries ?? []
   }
+
+  it('retry banner state follows retry events and clears on new turn', () => {
+    const store = useChatStore.getState()
+    store.applyEvent({ hostId: HOST, event: { type: 'retry_start', retry: { attempt: 1, maxAttempts: 3, delayMs: 10000, errorMessage: 'boom' } } })
+    expect(useChatStore.getState().hosts[HOST]?.retry).toMatchObject({ attempt: 1, delayMs: 10000 })
+    store.applyEvent({ hostId: HOST, event: { type: 'retry_end', end: { success: true, attempt: 1, finalError: null } } })
+    expect(useChatStore.getState().hosts[HOST]?.retry).toBeNull()
+    store.applyEvent({ hostId: HOST, event: { type: 'retry_start', retry: { attempt: 2, maxAttempts: 3, delayMs: 20000, errorMessage: 'boom' } } })
+    store.applyEvent({ hostId: HOST, event: { type: 'turn_start' } })
+    expect(useChatStore.getState().hosts[HOST]?.retry).toBeNull()
+  })
 
   it('deltas are throttled into one text entry', () => {
     const store = useChatStore.getState()

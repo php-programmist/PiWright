@@ -13,7 +13,7 @@ import { ThinkingLevelControl } from '../../components/ThinkingLevelControl'
 import { ContextBreakdownControl } from '../../components/ContextBreakdownControl'
 import { useChatStore, atBottomMap, draftMap, loopExitMap, pendingImagesMap } from '../../stores/chat'
 import { useScheduledStore } from '../../stores/scheduled'
-import type { Entry, HostChat, PendingImage } from '../../stores/chat'
+import type { Entry, HostChat, PendingImage, RetryWait } from '../../stores/chat'
 import { useFeedWindow } from './useFeedWindow'
 import { useSessionsStore } from '../../stores/sessions'
 import { useTabsStore, parentTabKey } from '../../stores/tabs'
@@ -280,6 +280,30 @@ function TurnTimer({ startedAt }: { startedAt: number }): React.JSX.Element {
   return <span className="turn-timer">⏱ {formatCompactDuration(now - startedAt)}</span>
 }
 
+/** Плашка ожидающего авто-ретрая pi: обратный отсчёт до следующей попытки + Отмена / Продолжить сейчас. */
+function RetryBanner({ retry, onCancel, onNow }: { retry: RetryWait; onCancel: () => void; onNow: () => void }): React.JSX.Element {
+  const t = useT()
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 500)
+    return () => clearInterval(timer)
+  }, [])
+  const remaining = retry.delayMs - (now - retry.startedAt)
+  return (
+    <div className="retry-banner">
+      <span className="retry-banner-text">
+        {t('Retrying in {time}…', { time: formatCompactDuration(remaining) })}
+      </span>
+      <button className="ghost" onClick={onCancel}>
+        {t('Cancel')}
+      </button>
+      <button className="ghost" onClick={onNow}>
+        {t('Retry now')}
+      </button>
+    </div>
+  )
+}
+
 export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element {
   const activeHostId = useSessionsStore((s) => s.activeHostId)
   const placement = useSessionsStore((s) => s.settings?.selectorPlacement ?? 'top')
@@ -292,6 +316,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
   const streaming = chat?.streaming ?? false
   const turnStartedAt = chat?.turnStartedAt ?? null
   const queue = chat?.queue ?? { steering: [], followUp: [] }
+  const retry = chat?.retry ?? null
   const contextUsage = chat?.contextUsage ?? null
   const usageTotals = chat?.usageTotals ?? null
   const extensionStatuses = chat?.extensionStatuses ?? {}
@@ -825,6 +850,32 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
     restoreCleared(result.cleared)
   }
 
+  const cancelRetry = async (): Promise<void> => {
+    const result = await window.piwright.abortRetry(activeHostId)
+    if (!result.ok && result.error !== null) {
+      applyEvent({ hostId: activeHostId, event: { type: 'turn_error', message: result.error } })
+    }
+  }
+
+  const retryNow = async (): Promise<void> => {
+    const stopped = await window.piwright.abortRetry(activeHostId)
+    if (!stopped.ok && stopped.error !== null) {
+      applyEvent({ hostId: activeHostId, event: { type: 'turn_error', message: stopped.error } })
+      return
+    }
+    // Отмена ретрая завершает ход асинхронно (agent_end в полёте) — ждём idle, иначе промпт ушёл бы steer'ом в умирающий ход.
+    for (let i = 0; i < 50; i++) {
+      if (!useChatStore.getState().hosts[activeHostId]?.streaming) break
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    const text = t('Keep going')
+    addUserMessage(activeHostId, text)
+    const result = await window.piwright.prompt(activeHostId, text, [], undefined)
+    if (!result.ok && result.error !== null) {
+      applyEvent({ hostId: activeHostId, event: { type: 'turn_error', message: result.error } })
+    }
+  }
+
   const removeWorktree = async (): Promise<void> => {
     if (worktree === null || project === null) return
     const siblings = useSessionsStore.getState().active.filter((r) => {
@@ -1126,6 +1177,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
         </button>
       </header>
       {status.error !== null && <div className="error">{status.error}</div>}
+      {retry !== null && <RetryBanner retry={retry} onCancel={() => void cancelRetry()} onNow={() => void retryNow()} />}
       {queuedCount > 0 && (
         <QueuePanel
           queue={queue}

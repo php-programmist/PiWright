@@ -101,6 +101,21 @@ export interface LoopInfo {
   reason: LoopStopReason | null
 }
 
+/** Авто-ретрай pi (`auto_retry_start`): попытка, пауза до следующей, текст ошибки. */
+export interface AgentRetryStart {
+  attempt: number
+  maxAttempts: number
+  delayMs: number
+  errorMessage: string
+}
+
+/** Итог ретрай-цикла (`auto_retry_end`): success — ход продолжился; иначе finalError — последняя ошибка. */
+export interface AgentRetryEnd {
+  success: boolean
+  attempt: number
+  finalError: string | null
+}
+
 /** Итог компакции (`compaction_end`). reason — `manual` / `threshold` / `overflow`. */
 export interface CompactionEnd {
   reason: string
@@ -158,6 +173,8 @@ export type UiEvent =
   | { type: 'notify'; message: string; isError: boolean }
   | { type: 'compaction_start'; reason: string }
   | { type: 'compaction_end'; end: CompactionEnd }
+  | { type: 'retry_start'; retry: AgentRetryStart }
+  | { type: 'retry_end'; end: AgentRetryEnd }
   | { type: 'turn_result'; usage: TurnUsage }
   | { type: 'turn_error'; message: string }
   | { type: 'turn_start'; external?: boolean }

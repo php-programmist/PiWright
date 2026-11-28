@@ -127,6 +127,7 @@ import {
   SESSIONS_RENAME_CHANNEL,
   SESSIONS_TRANSCRIPT_CHANNEL,
   SESSION_ABORT_CHANNEL,
+  SESSION_ABORT_RETRY_CHANNEL,
   SESSION_COMMANDS_CHANNEL,
   SESSION_CONTEXT_BREAKDOWN_CHANNEL,
   SESSION_EDIT_PROMPT_CHANNEL,
@@ -273,6 +274,7 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     loopGet: (hostId: string) => invoke(LOOP_GET_CHANNEL, hostId),
     loopsSnapshot: () => invoke(LOOPS_SNAPSHOT_CHANNEL),
     abort: (hostId: string) => invoke(SESSION_ABORT_CHANNEL, hostId),
+    abortRetry: (hostId: string) => invoke(SESSION_ABORT_RETRY_CHANNEL, hostId),
     queueClear: (hostId: string) => invoke(SESSION_QUEUE_CLEAR_CHANNEL, hostId),
     queueRemove: (hostId: string, kind: keyof QueueTexts, index: number) =>
       invoke(SESSION_QUEUE_REMOVE_CHANNEL, hostId, kind, index),

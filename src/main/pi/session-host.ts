@@ -375,6 +375,8 @@ export class SessionHost {
       onNotify: (message, isError) => this.emit({ type: 'notify', message, isError }),
       onCompactionStart: (reason) => this.emit({ type: 'compaction_start', reason }),
       onCompactionEnd: (end) => this.emit({ type: 'compaction_end', end }),
+      onRetryStart: (retry) => this.emit({ type: 'retry_start', retry }),
+      onRetryEnd: (end) => this.emit({ type: 'retry_end', end }),
       onResult: (usage) => this.emit({ type: 'turn_result', usage }),
       onError: (message) => {
         // Ход с субагентами: agent_settled приходит до отложенного turn_end — ошибку фиксируем
@@ -725,6 +727,18 @@ export class SessionHost {
       const cleared = await this.clearQueue(conn)
       await conn.request('abort')
       return { ok: true, error: null, cleared }
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) }
+    }
+  }
+
+  /** Отменить ожидающий авто-ретрай pi (`abort_retry`): pi гасит паузу, ход завершается ошибкой. */
+  async abortRetry(): Promise<PromptResult> {
+    const conn = this.conn
+    if (conn === null || !conn.running) return { ok: false, error: 'pi connection is not running' }
+    try {
+      await conn.request('abort_retry')
+      return { ok: true, error: null }
     } catch (err) {
       return { ok: false, error: errorMessage(err) }
     }
