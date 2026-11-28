@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.7.0 (2026-11-28)
+
+### Added
+- Databases: per-project PostgreSQL/MySQL connections with SSH tunnel support — database tree panel in the right rail, connection management UI (gear menu, dedicated edit tab), schema picker in the connection form (6b441fe, 6b0bfb3, 0435a23)
+- Databases: table data tab with grid, pagination, sorting, filters and inline row editing with a pending-changes buffer (e6547c5, 0cadf02)
+- Databases: SQL console tab with Monaco editor, results grid and query history (5fffe4b)
+- Git: multi-repository support in Git Log and Git panel (790f01d)
+- Per-project settings in `<project>/.piwright/settings.json` (a7aa940)
+- Chat: per-call diff tab for edit/write tool blocks (6744ec2)
+- Thinking level remembered per model and restored on switch (e97c67c)
+- Close buttons in git, files, kanban and DB panel headers (a028b25)
+
+### Changed
+- Kanban boards moved from `.pi/kanban` to `.piwright/kanban`; migrated automatically on first open, including merge when both directories exist (93dc972, 650a375)
+- Loops restored from settings after app restart now start paused and must be resumed manually — fixes double-triggering when a dev build or second instance shares the settings file (1d22d91)
+- Panel header icons unified to 18×18 SVG across Files, Git, GitLog, terminal and DB panels (0b85394, 1e40589, 0b0c731)
+
+### Fix
+- piwright-server npm package: missing pg and mysql2 dependencies broke clean installs (fb5654c)
+- Web mode: hardened RPC WS transport (fragment caps, error frames, dispose), packaged headless boot, upload size caps and error surfacing, local-only channels rejected for non-loopback peers, shared enc1 secret codec (21282fb, e433a07, 9dc195e)
+- Linux port: aplay/afplay sound fallbacks, POSIX terminal profiles, platform-filtered project kinds, UNC path handling (cb50976)
+- Loops: distinguish "turn ended with an error" from "failed to start next iteration" in the stop reason (ec2bcd1)
+- Kanban: autosave card details and keep comment drafts (65fd291)
+- Background session leak when background sessions are disabled (d065d9d)
+- Files: resolve full project entry for restored tabs so SSH projects work without sessions (a96440b)
+- Markdown code blocks flickering on re-renders (fb2f0ad)
+- CI: pin Linux release build to ubuntu-24.04 for a glibc 2.39 baseline (a4f4f2a)
+
 ## v0.6.2 (2026-11-27)
 
 ### Fix
