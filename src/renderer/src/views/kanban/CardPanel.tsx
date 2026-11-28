@@ -340,6 +340,9 @@ export function CardPanel({
                 <div className="board-feed-main">
                   <div className="board-feed-head">
                     <span className="board-feed-name">{item.author === 'agent' ? t('Agent') : t('You')}</span>
+                    {item.author === 'agent' && item.role !== undefined && (
+                      <span className="board-feed-role">{item.role}</span>
+                    )}
                     <span className="board-feed-date">{new Date(item.at).toLocaleString(locale)}</span>
                     {item.author === 'user' && editingCommentId !== item.id && (
                       <div className="board-comment-actions">

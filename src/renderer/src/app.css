@@ -6285,6 +6285,16 @@ pre.code-block {
   color: var(--text);
 }
 
+.board-feed-role {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--faint);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 1px 6px;
+  line-height: 1.2;
+}
+
 .board-feed-date {
   color: var(--faint);
   font-size: 11px;

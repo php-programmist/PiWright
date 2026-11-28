@@ -16,6 +16,7 @@ import {
   isValidKanbanId,
   isValidKanbanImagePath,
   KANBAN_COMMENT_MAX,
+  KANBAN_ROLE_MAX,
   KANBAN_WORKFLOW_MAX,
   newKanbanId,
   pickTask,
@@ -193,7 +194,8 @@ function renderComment(comment: KanbanComment): string {
   if (comment.session !== undefined) refs.push(`session: ${comment.session.title} (${comment.session.id})`)
   if (comment.commits !== undefined) refs.push(`commits: ${comment.commits.map((commit) => commit.hash).join(', ')}`)
   if (comment.images.length > 0) refs.push(`images: ${comment.images.join(', ')}`)
-  return `- [${comment.author} ${comment.at}] ${comment.text}${refs.length > 0 ? `\n  ${refs.join(' · ')}` : ''}`
+  const author = comment.role !== undefined ? `${comment.author}/${comment.role}` : comment.author
+  return `- [${author} ${comment.at}] ${comment.text}${refs.length > 0 ? `\n  ${refs.join(' · ')}` : ''}`
 }
 
 /** Комментарии карточки текстом + все картинки (карточка и комментарии) inline-блоками. */
@@ -212,6 +214,7 @@ async function commentsSection(
 
 interface CommentRefs {
   sessionName?: string
+  role?: string
   commits?: { hash: string; message?: string }[]
 }
 
@@ -219,6 +222,7 @@ function buildComment(env: KanbanToolEnv, text: string, refs: CommentRefs, image
   const comment: KanbanComment = {
     id: newKanbanId('m'),
     author: 'agent',
+    role: sanitizeKanbanText(refs.role, KANBAN_ROLE_MAX) ?? 'developer',
     text,
     images,
     at: new Date().toISOString()
@@ -442,6 +446,7 @@ export async function kanbanComment(
     id: string
     text: string
     sessionName?: string
+    role?: string
     commits?: { hash: string; message?: string }[]
     images?: string[]
   }
@@ -480,6 +485,7 @@ export async function kanbanMove(
     column: string
     comment?: string
     sessionName?: string
+    role?: string
     commits?: { hash: string; message?: string }[]
   }
 ): Promise<KanbanToolResult> {

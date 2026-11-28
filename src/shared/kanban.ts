@@ -29,6 +29,8 @@ export interface KanbanCardCommit extends KanbanCommitRef {
 export interface KanbanComment {
   id: string
   author: 'user' | 'agent'
+  /** Роль агента-автора ('developer' по умолчанию, 'QA' и т.п.); у user-комментариев отсутствует. */
+  role?: string
   text: string
   images: string[]
   at: string
@@ -76,6 +78,7 @@ export const KANBAN_DEFAULT_WORKFLOW = [
   '5. When done, call kanban_move to Review and add comment to the card:',
   '   a) pass commit hashes via the commits parameter of kanban_move/kanban_comment (hash + optional message); hashes written as plain text in the comment body do not become clickable badges;',
   '   b) a short completion report.',
+  '   c) pass your role via the role parameter of kanban_move/kanban_comment (default "developer"; other agents pass their own role, e.g. "QA").',
   '6. Never move a card to Done yourself — the user does that after review.',
 ].join('\n')
 
@@ -95,6 +98,7 @@ const KANBAN_NAME_MAX = 200
 const KANBAN_TITLE_MAX = 300
 const KANBAN_DESCRIPTION_MAX = 10000
 export const KANBAN_COMMENT_MAX = 10000
+export const KANBAN_ROLE_MAX = 32
 const KANBAN_WORKFLOW_MAX = 20000
 
 /** Строка после trim: непустая и не длиннее max; иначе null. */
@@ -145,6 +149,8 @@ function parseComment(raw: unknown): KanbanComment | null {
     images: sanitizeStringArray(record['images'], isValidKanbanImagePath),
     at: record['at'],
   }
+  const role = sanitizeKanbanText(record['role'], KANBAN_ROLE_MAX)
+  if (role !== null) comment.role = role
   const session = record['session']
   if (session !== null && typeof session === 'object' && !Array.isArray(session)) {
     const sessionRecord = session as Record<string, unknown>

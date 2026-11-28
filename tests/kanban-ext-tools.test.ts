@@ -228,6 +228,7 @@ describe('kanban_comment', () => {
       id,
       text: 'Done, see commits',
       sessionName: 'my-session',
+      role: 'QA',
       commits: [{ hash: 'abc1234', message: 'fix' }, { hash: '  ', message: 'dropped' }],
       images: [imagePath, join(dir, 'missing.png')]
     })
@@ -239,6 +240,7 @@ describe('kanban_comment', () => {
     expect(card.comments).toHaveLength(1)
     const comment = card.comments[0]
     expect(comment.author).toBe('agent')
+    expect(comment.role).toBe('QA')
     expect(comment.session).toEqual({ id: 'sess-1', title: 'my-session' })
     expect(comment.commits).toEqual([{ hash: 'abc1234', message: 'fix' }])
     expect(comment.images).toEqual(['attachments/shot.png'])
@@ -256,6 +258,17 @@ describe('kanban_comment', () => {
     const board = await findBoard(dir)
     expect(board.cards[0].comments[0].session).toEqual({ id: 'sess-9', title: 'auto name' })
   })
+
+  it('defaults the role to developer and shows it in the readback', async () => {
+    const dir = tmpDir('piwright-kanban-tool-')
+    await kanbanCreateCard(env(dir), { title: 'Task' })
+    const id = await cardIdByTitle(dir, 'Task')
+    await kanbanComment(env(dir), { id, text: 'note' })
+    const board = await findBoard(dir)
+    expect(board.cards[0].comments[0].role).toBe('developer')
+    const read = await kanbanGetCard(env(dir), { id })
+    expect(read.text).toContain('[agent/developer ')
+  })
 })
 
 describe('kanban_move', () => {
@@ -270,6 +283,7 @@ describe('kanban_move', () => {
     const card = board.cards.find((item) => item.id === id)!
     expect(card.columnId).toBe(board.columns.find((column) => column.name === 'Review')!.id)
     expect(card.comments.map((comment) => comment.text)).toEqual(['ready for review'])
+    expect(card.comments[0].role).toBe('developer')
     const missing = await kanbanMove(env(dir), { id, column: 'Nope' })
     expect(missing.text).toContain('Column not found')
   })

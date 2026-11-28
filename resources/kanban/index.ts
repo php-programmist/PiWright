@@ -159,6 +159,7 @@ export default function (pi: ExtensionAPI): void {
       id: Type.String({ description: 'Card id (c-xxxxxxxx).' }),
       text: Type.String({ description: 'Comment text, 1–10000 characters.' }),
       sessionName: Type.Optional(Type.String({ description: 'Session name to reference; defaults to the current session name.' })),
+      role: Type.Optional(Type.String({ description: "Agent role label stored on the comment, e.g. 'developer' (default) or 'QA'." })),
       commits: Type.Optional(
         Type.Array(
           Type.Object({
@@ -188,6 +189,7 @@ export default function (pi: ExtensionAPI): void {
       column: Type.String({ description: 'Target column name or id.' }),
       comment: Type.Optional(Type.String({ description: 'Optional comment added with the move.' })),
       sessionName: Type.Optional(Type.String({ description: 'Session name to reference in the comment.' })),
+      role: Type.Optional(Type.String({ description: "Agent role label for the comment, e.g. 'developer' (default) or 'QA'." })),
       commits: Type.Optional(
         Type.Array(
           Type.Object({
