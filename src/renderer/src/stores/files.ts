@@ -23,6 +23,8 @@ interface FilesState extends FilesData {
   width: number
   /** Перенос длинных строк в редакторе файлов — переживает смену проекта. */
   wordWrap: boolean
+  /** MD-файлы показываются как простой текст (Monaco) вместо live-редактора. */
+  mdPlain: boolean
   setProject: (project: ProjectEntry | null) => void
   toggleOpen: () => void
   setWidth: (width: number) => void
@@ -42,6 +44,7 @@ interface FilesState extends FilesData {
   closeContent: (project: ProjectEntry, path: string) => void
   setError: (error: string | null) => void
   toggleWordWrap: () => void
+  toggleMdPlain: () => void
   /** Оптимистичная запись md-файла (live-preview): контент сразу в сторе, при ошибке — перечит. */
   saveContent: (project: ProjectEntry, path: string, content: string) => Promise<boolean>
   applyFileChanged: (project: ProjectEntry, path: string) => Promise<void>
@@ -66,6 +69,7 @@ export const useFilesStore = create<FilesState>((set, get) => ({
   open: false,
   width: 280,
   wordWrap: false,
+  mdPlain: false,
   ...resetState(),
 
   setProject: (project) => {
@@ -272,6 +276,8 @@ export const useFilesStore = create<FilesState>((set, get) => ({
   setError: (error) => set({ error }),
 
   toggleWordWrap: () => set((state) => ({ wordWrap: !state.wordWrap })),
+
+  toggleMdPlain: () => set((state) => ({ mdPlain: !state.mdPlain })),
 
   saveContent: async (project, path, content) => {
     set((state) => ({ contents: { ...state.contents, [path]: content } }))

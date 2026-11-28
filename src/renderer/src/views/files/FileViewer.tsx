@@ -17,8 +17,11 @@ export function FileViewer({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const setError = useFilesStore((s) => s.setError)
   const wordWrap = useFilesStore((s) => s.wordWrap)
   const toggleWordWrap = useFilesStore((s) => s.toggleWordWrap)
+  const mdPlain = useFilesStore((s) => s.mdPlain)
+  const toggleMdPlain = useFilesStore((s) => s.toggleMdPlain)
   const path = tab.path ?? ''
   const isImage = isImageFilePath(path)
+  const isMd = /\.(md|markdown)$/i.test(path)
 
   useEffect(() => {
     const files = useFilesStore.getState()
@@ -30,9 +33,14 @@ export function FileViewer({ tab }: { tab: ProjectTab }): React.JSX.Element {
     <div className="file-view">
       <div className="file-view-head">
         <span className="spacer" />
-        {!/\.(md|markdown)$/i.test(path) && !isImage && (
+        {(!isMd || mdPlain) && !isImage && (
           <button className={`diff-mode${wordWrap ? ' active' : ''}`} title={t('Soft wrap long lines')} onClick={toggleWordWrap}>
             {t('Wrap')}
+          </button>
+        )}
+        {isMd && (
+          <button className={`diff-mode${mdPlain ? ' active' : ''}`} title={t('Show markdown source instead of rendered view')} onClick={toggleMdPlain}>
+            {t('Source')}
           </button>
         )}
       </div>
@@ -51,8 +59,12 @@ export function FileViewer({ tab }: { tab: ProjectTab }): React.JSX.Element {
               <span className="file-image-empty">{t('Image is not loaded')}</span>
             )}
           </div>
-        ) : /\.(md|markdown)$/i.test(path) ? (
-          <MarkdownLive key={path} project={tab.project} path={path} content={contents[path] ?? ''} wordWrap={wordWrap} />
+        ) : isMd ? (
+          mdPlain ? (
+            <FileEditor project={tab.project} path={path} content={contents[path] ?? ''} wordWrap={wordWrap} />
+          ) : (
+            <MarkdownLive key={path} project={tab.project} path={path} content={contents[path] ?? ''} wordWrap={wordWrap} />
+          )
         ) : (
           <FileEditor project={tab.project} path={path} content={contents[path] ?? ''} wordWrap={wordWrap} />
         )}
