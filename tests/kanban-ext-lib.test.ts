@@ -53,6 +53,27 @@ describe('resolveKanbanRoot', () => {
     const board = await readBoard(join(dir, '.piwright', 'kanban'), 'b-00000009')
     expect(board?.name).toBe('Old')
   })
+
+  it('merges legacy .pi/kanban into existing .piwright/kanban without overwriting', async () => {
+    const dir = tmpDir('piwright-kanban-merge-')
+    const legacy = join(dir, '.pi', 'kanban')
+    const fresh = join(dir, '.piwright', 'kanban')
+    mkdirSync(legacy, { recursive: true })
+    mkdirSync(fresh, { recursive: true })
+    const legacyBoard = { version: 1, id: 'b-00000009', name: 'Old', rev: 0, workflow: '', columns: [{ id: 'col-00000001', name: 'Backlog' }], cards: [] }
+    const sharedLegacy = { version: 1, id: 'b-00000010', name: 'LegacyShared', rev: 0, workflow: '', columns: [{ id: 'col-00000002', name: 'Backlog' }], cards: [] }
+    const sharedFresh = { version: 1, id: 'b-00000010', name: 'FreshShared', rev: 5, workflow: '', columns: [{ id: 'col-00000002', name: 'Backlog' }], cards: [] }
+    writeFileSync(join(legacy, 'b-00000009.json'), JSON.stringify(legacyBoard), 'utf8')
+    writeFileSync(join(legacy, 'b-00000010.json'), JSON.stringify(sharedLegacy), 'utf8')
+    writeFileSync(join(fresh, 'b-00000010.json'), JSON.stringify(sharedFresh), 'utf8')
+
+    expect(await resolveKanbanRoot(dir)).toBe(dir)
+    expect(existsSync(join(legacy, 'b-00000009.json'))).toBe(false)
+    expect((await readBoard(fresh, 'b-00000009'))?.name).toBe('Old')
+    expect((await readBoard(fresh, 'b-00000010'))?.name).toBe('FreshShared')
+    expect(existsSync(join(legacy, 'b-00000010.json'))).toBe(true)
+    expect(existsSync(join(dir, '.pi'))).toBe(true)
+  })
 })
 
 describe('ensureDefaultBoard', () => {

@@ -163,9 +163,10 @@ export class KanbanService {
 
   constructor(private readonly getSettings: () => Settings) {}
 
-  /** Разовая миграция: `.pi/kanban` → `.piwright/kanban` (rename каталога). Если обе есть —
-   *  старая не трогается (не затирать данные); `.pi` подчищается, только если опустела.
-   *  Ошибка миграции не кэшируется — повтор на следующем обращении. */
+  /** Разовая миграция: `.pi/kanban` → `.piwright/kanban`. Если цели нет — rename каталога,
+   *  если есть — мерж: файлы переносятся по одному, существующие в цели не затираются.
+   *  `.pi` подчищается, только если опустела. Ошибка миграции не кэшируется — повтор
+   *  на следующем обращении. */
   private async migrateBoardDir(pfs: ProjectFs, root: string): Promise<void> {
     const key = `${pfs.backend}\0${root}`
     if (this.migratedRoots.has(key)) return
@@ -175,19 +176,34 @@ export class KanbanService {
       this.migratedRoots.add(key)
       return
     }
-    if (await pfs.exists(to)) {
-      this.migratedRoots.add(key)
-      return
-    }
     try {
-      await pfs.mkdir(pfs.dirname(to), { recursive: true })
-      await pfs.rename(from, to)
+      if (await pfs.exists(to)) {
+        await this.mergeDir(pfs, from, to)
+      } else {
+        await pfs.mkdir(pfs.dirname(to), { recursive: true })
+        await pfs.rename(from, to)
+      }
       this.migratedRoots.add(key)
       const rest = await pfs.readdir(pfs.join(root, '.pi')).catch(() => [])
       if (rest.length === 0) await pfs.rm(pfs.join(root, '.pi')).catch(() => {})
     } catch (err) {
       console.error(`[kanban] migration .pi/kanban → .piwright/kanban failed: ${errorText(err)}`)
     }
+  }
+
+  /** Перенос содержимого from в существующий to: отсутствующее — rename, вложенные
+   *  каталоги с конфликтом имён — рекурсивно, существующие файлы цели не затираются. */
+  private async mergeDir(pfs: ProjectFs, from: string, to: string): Promise<void> {
+    for (const entry of await pfs.readdir(from)) {
+      const src = pfs.join(from, entry.name)
+      const dst = pfs.join(to, entry.name)
+      if (!(await pfs.exists(dst))) {
+        await pfs.rename(src, dst)
+      } else if (entry.isDir) {
+        await this.mergeDir(pfs, src, dst)
+      }
+    }
+    if ((await pfs.readdir(from)).length === 0) await pfs.rm(from).catch(() => {})
   }
 
   private pfs(project: ProjectEntry): ProjectFs {

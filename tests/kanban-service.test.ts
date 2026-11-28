@@ -350,7 +350,7 @@ describe('миграция .pi/kanban → .piwright/kanban', () => {
     expect(existsSync(legacy)).toBe(false)
   })
 
-  it('обе папки есть — старая не трогается, читается новая', async () => {
+  it('обе папки есть — мерж: доски из старой переносятся, существующие не затираются', async () => {
     const project = native(tmpDir('migrate-both'))
     const legacy = join(project.dir, '.pi', 'kanban')
     await fs.mkdir(legacy, { recursive: true })
@@ -360,10 +360,17 @@ describe('миграция .pi/kanban → .piwright/kanban', () => {
     const fresh = join(project.dir, '.piwright', 'kanban')
     await fs.mkdir(fresh, { recursive: true })
     await fs.writeFile(join(fresh, `${newBoard.id}.json`), JSON.stringify(newBoard), 'utf8')
+    const shared = createDefaultBoard('Shared')
+    await fs.writeFile(join(legacy, `${shared.id}.json`), JSON.stringify({ ...shared, name: 'LegacyShared' }), 'utf8')
+    await fs.writeFile(join(fresh, `${shared.id}.json`), JSON.stringify(shared), 'utf8')
 
     const listed = await service.listBoards(project)
-    expect(listed.boards.map((b) => b.id)).toEqual([newBoard.id])
-    expect(existsSync(join(legacy, `${oldBoard.id}.json`))).toBe(true)
+    expect(listed.boards.map((b) => b.id).sort()).toEqual([newBoard.id, oldBoard.id, shared.id].sort())
+    expect(existsSync(join(legacy, `${oldBoard.id}.json`))).toBe(false)
+    const merged = JSON.parse(await fs.readFile(join(fresh, `${shared.id}.json`), 'utf8'))
+    expect(merged.name).toBe('Shared')
+    expect(existsSync(join(legacy, `${shared.id}.json`))).toBe(true)
+    expect(existsSync(join(project.dir, '.pi'))).toBe(true)
   })
 })
 

@@ -7,9 +7,10 @@ const execFileAsync = promisify(execFile)
 
 const GIT_TIMEOUT_MS = 10_000
 
-/** Разовая миграция: `.pi/kanban` → `.piwright/kanban` (rename каталога). Если обе есть —
- *  старая не трогается; `.pi` подчищается, только если опустела. Ошибки глотаются —
- *  доски останутся в старом месте до следующего обращения. */
+/** Разовая миграция: `.pi/kanban` → `.piwright/kanban`. Если цели нет — rename каталога,
+ *  если есть — мерж: файлы переносятся по одному, существующие в цели не затираются.
+ *  `.pi` подчищается, только если опустела. Ошибки глотаются — доски останутся в старом
+ *  месте до следующего обращения. */
 async function migrateLegacyBoardDir(root: string): Promise<void> {
   const from = join(root, '.pi', 'kanban')
   const to = join(root, '.piwright', 'kanban')
@@ -19,18 +20,40 @@ async function migrateLegacyBoardDir(root: string): Promise<void> {
     return
   }
   try {
-    await stat(to)
-    return
-  } catch {
-    // цели ещё нет — мигрируем
-  }
-  try {
-    await mkdir(dirname(to), { recursive: true })
-    await rename(from, to)
+    if (await exists(to)) {
+      await mergeDir(from, to)
+    } else {
+      await mkdir(dirname(to), { recursive: true })
+      await rename(from, to)
+    }
     const rest = await readdir(join(root, '.pi')).catch(() => [] as string[])
     if (rest.length === 0) await rm(join(root, '.pi'), { recursive: true }).catch(() => {})
   } catch {
     // каталог занят (параллельный писатель) — ретрай при следующем обращении
+  }
+}
+
+/** Перенос содержимого from в существующий to: отсутствующее — rename, вложенные
+ *  каталоги с конфликтом имён — рекурсивно, существующие файлы цели не затираются. */
+async function mergeDir(from: string, to: string): Promise<void> {
+  for (const entry of await readdir(from, { withFileTypes: true })) {
+    const src = join(from, entry.name)
+    const dst = join(to, entry.name)
+    if (!(await exists(dst))) {
+      await rename(src, dst)
+    } else if (entry.isDirectory()) {
+      await mergeDir(src, dst)
+    }
+  }
+  if ((await readdir(from)).length === 0) await rm(from, { recursive: true }).catch(() => {})
+}
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await stat(path)
+    return true
+  } catch {
+    return false
   }
 }
 
