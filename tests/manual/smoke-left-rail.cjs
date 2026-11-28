@@ -45,6 +45,8 @@ async function main() {
   await sleep(300)
   const badgeInCollapsed = await page.locator('.status-group.collapsed .proj-badge').count()
   check('collapsed group shows colored badge', badgeInCollapsed === 1)
+  const titleInCollapsed = await page.locator('.status-group.collapsed .status-group-title').textContent()
+  check('collapsed group keeps title visible', !!titleInCollapsed && titleInCollapsed.trim().length > 0, String(titleInCollapsed))
   await firstHead.click()
   await sleep(300)
   const badgeAfterExpand = await page.locator('.status-group.collapsed .proj-badge').count()

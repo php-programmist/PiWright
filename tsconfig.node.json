@@ -35,6 +35,7 @@
     "src/renderer/src/lib/background-watchdog.ts",
     "src/renderer/src/lib/bg-sessions.ts",
     "src/renderer/src/lib/git-file-class.ts",
+    "src/renderer/src/lib/status-groups.ts",
     "src/renderer/src/lib/kanban-attention.ts",
     "src/renderer/src/lib/kanban-card-dot.ts",
     "src/renderer/src/lib/duration.ts",
