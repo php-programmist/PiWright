@@ -15,6 +15,20 @@ export function mergeExpandedProjects(value: unknown): Record<string, boolean> {
   return out
 }
 
+/** Валидные id групп статусов панели «Сессии по статусам». */
+const STATUS_GROUP_IDS = ['error', 'active', 'waiting', 'unread', 'read'] as const
+
+/** statusGroupOrder из файла/settings:set: только известные id групп, без дублей. */
+export function mergeStatusGroupOrder(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (typeof item !== 'string' || !(STATUS_GROUP_IDS as readonly string[]).includes(item)) continue
+    seen.add(item)
+  }
+  return STATUS_GROUP_IDS.filter((id) => seen.has(id))
+}
+
 /** Лимит вкладок терминала на проект (санитайзер). */
 export const TERMINAL_TABS_MAX = 16
 

@@ -195,7 +195,7 @@ import type { SessionHost } from '../pi/session-host'
 import type { ScheduleService } from '../schedule/schedule-service'
 import type { TokenStatsService } from '../stats/stats-service'
 import type { SettingsService } from '../settings/settings'
-import { CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, mergeDbConnections, mergeExpandedProjects, mergeLoops, mergeNotifications, mergeOpenSessionTabs, mergeProjectDbConnections, mergeSessionToggles, mergeSshServers, mergeTerminalTabs, SESSION_TOGGLES_MAX } from '../settings/settings'
+import { CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, mergeDbConnections, mergeExpandedProjects, mergeLoops, mergeNotifications, mergeOpenSessionTabs, mergeProjectDbConnections, mergeSessionToggles, mergeSshServers, mergeStatusGroupOrder, mergeTerminalTabs, SESSION_TOGGLES_MAX } from '../settings/settings'
 import { mergeProjectTabs } from '../../shared/project-tabs'
 import { mergePinnedBranches } from '../../shared/pinned-branches'
 import { mergeKanbanCardAttention } from '../../shared/kanban'
@@ -589,6 +589,15 @@ export function registerIpc(
       }
       if (raw['kanbanColumnsCollapsed'] !== null && typeof raw['kanbanColumnsCollapsed'] === 'object' && !Array.isArray(raw['kanbanColumnsCollapsed'])) {
         safe.kanbanColumnsCollapsed = mergeExpandedProjects(raw['kanbanColumnsCollapsed'])
+      }
+      if (raw['leftRailPanel'] === 'projects' || raw['leftRailPanel'] === 'status' || raw['leftRailPanel'] === null) {
+        safe.leftRailPanel = raw['leftRailPanel']
+      }
+      if (raw['statusGroupOrder'] !== undefined) {
+        safe.statusGroupOrder = mergeStatusGroupOrder(raw['statusGroupOrder'])
+      }
+      if (raw['statusGroupsCollapsed'] !== null && typeof raw['statusGroupsCollapsed'] === 'object' && !Array.isArray(raw['statusGroupsCollapsed'])) {
+        safe.statusGroupsCollapsed = mergeExpandedProjects(raw['statusGroupsCollapsed'])
       }
       if (raw['kanbanCardAttention'] !== null && typeof raw['kanbanCardAttention'] === 'object' && !Array.isArray(raw['kanbanCardAttention'])) {
         safe.kanbanCardAttention = mergeKanbanCardAttention(raw['kanbanCardAttention'])

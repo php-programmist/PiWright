@@ -14,6 +14,12 @@ const RU: Record<string, string> = {
 
   // Панель проектов
   'Projects': 'Проекты',
+  'Sessions by status': 'Сессии по статусам',
+  'Errors': 'Ошибки',
+  'Active': 'Активные',
+  'Unread': 'Не прочитано',
+  'Read': 'Прочитано',
+  'no sessions': 'нет сессий',
   'Add project': 'Добавить проект',
   'Collapse panel': 'Свернуть панель',
   'Expand panel': 'Развернуть панель',

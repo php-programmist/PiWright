@@ -117,6 +117,12 @@ export interface Settings {
   kanbanBoardsExpanded: Record<string, boolean>
   /** Свёрнутые колонки дерева канбана (ключ projectKey\0boardId\0columnId, true = свёрнута). */
   kanbanColumnsCollapsed: Record<string, boolean>
+  /** Активная панель левой панели инструментов; null — обе закрыты (рабочая область шире). */
+  leftRailPanel: 'projects' | 'status' | null
+  /** Порядок групп статусов в панели «Сессии по статусам» (id групп; пусто — дефолтный порядок). */
+  statusGroupOrder: string[]
+  /** Свёрнутые группы статусов (ключ groupId, true = свёрнута). */
+  statusGroupsCollapsed: Record<string, boolean>
   /** Непрочитанное внимание на задачах канбана (ключ projectKey). */
   kanbanCardAttention: Record<string, KanbanCardAttention>
   /** Вкладки терминала на проект (ключ projectKey) — переименованные вкладки переоткрываются после перезапуска. */

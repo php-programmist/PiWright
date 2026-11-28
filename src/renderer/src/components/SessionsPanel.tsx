@@ -180,7 +180,7 @@ function TranscriptItem({ project, summary, onOpen }: { project: ProjectEntry; s
   )
 }
 
-function SessionDot({ hostId, dot }: { hostId: string; dot: import('../../../shared/ipc-contracts').SessionDot }): React.JSX.Element {
+export function SessionDot({ hostId, dot }: { hostId: string; dot: import('../../../shared/ipc-contracts').SessionDot }): React.JSX.Element {
   const unread = useChatStore((s) => s.hosts[hostId]?.unread ?? false)
   const cls = DOT_CLASS[dot] ?? 'idle'
   const off = dot === 'idle' && !unread

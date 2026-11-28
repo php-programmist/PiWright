@@ -3870,7 +3870,19 @@ pre.code-block {
   gap: 4px;
 }
 
-.right-bar button {
+.left-bar {
+  width: 36px;
+  border-right: 1px solid var(--border);
+  background: var(--panel-bg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px 0;
+  gap: 4px;
+}
+
+.right-bar button,
+.left-bar button {
   width: 30px;
   height: 30px;
   background: transparent;
@@ -3883,11 +3895,13 @@ pre.code-block {
   justify-content: center;
 }
 
-.right-bar button:hover {
+.right-bar button:hover,
+.left-bar button:hover {
   background: var(--hover-strong);
 }
 
-.right-bar button.active {
+.right-bar button.active,
+.left-bar button.active {
   background: var(--active);
   color: var(--text);
 }
@@ -5775,6 +5789,50 @@ pre.code-block {
 
 .proj-badge.waiting {
   background: var(--disabled);
+}
+
+.proj-badge.read {
+  background: var(--muted);
+}
+
+.status-group {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 4px;
+}
+
+.status-group.dragging {
+  opacity: 0.5;
+}
+
+.status-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 2px;
+  cursor: grab;
+  user-select: none;
+}
+
+.status-group-head:active {
+  cursor: grabbing;
+}
+
+.status-group-title {
+  font-weight: 600;
+  font-size: 12px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status-group-count {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.status-group .session-row {
+  padding-left: 22px;
 }
 
 .board-view {

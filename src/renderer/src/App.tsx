@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { SessionsPanel } from './components/SessionsPanel'
+import { StatusSessionsPanel } from './components/StatusSessionsPanel'
 import { TabBar } from './components/TabBar'
 import { AppHeader } from './components/AppHeader'
 import { GitPanel } from './views/git/GitPanel'
@@ -40,6 +41,7 @@ import { useDbStore } from './stores/db'
 import { useScheduledStore } from './stores/scheduled'
 import { useStatsStore } from './stores/stats'
 import { hydratePanels, persistPanel } from './stores/panels-prefs'
+import { useLeftRailStore } from './stores/left-rail'
 import { closeSessionAndSweepWorktree } from './lib/worktree-cleanup'
 import { rearmBackgroundWatchdogs } from './lib/background-watchdog'
 import { applyAppearance, applyKanbanTheme } from './lib/appearance'
@@ -64,6 +66,7 @@ export function App(): React.JSX.Element {
   const kanbanOpen = useKanbanStore((s) => s.open)
   const dbOpen = useDbStore((s) => s.open)
   const settings = useSessionsStore((s) => s.settings)
+  const leftRail = useLeftRailStore((s) => s.active)
   const activeProjectKey = useTabsStore((s) => s.activeProjectKey)
   const tabEntry = useTabsStore((s) => (s.activeProjectKey !== null ? s.byProject[s.activeProjectKey] : undefined))
   const activeAll = useSessionsStore((s) => s.active)
@@ -143,6 +146,14 @@ export function App(): React.JSX.Element {
       existing?.project
     if (project === undefined) return
     tabsStore.openTab(project, { kind })
+  }
+
+  // Левая панель инструментов: панели «Проекты» и «Сессии по статусам» взаимоисключающие;
+  // клик по активной кнопке закрывает панель (рабочая область шире).
+  const toggleLeftRail = (panel: 'projects' | 'status'): void => {
+    const next = useLeftRailStore.getState().active === panel ? null : panel
+    useLeftRailStore.getState().setActive(next)
+    void window.piwright.setSettings({ leftRailPanel: next }).then((saved) => useSessionsStore.getState().setSettings(saved))
   }
 
   // Git и Files делят одно пространство: открытие одного закрывает другое (фича 24).
@@ -348,7 +359,31 @@ export function App(): React.JSX.Element {
       {statsOpen && <StatsView />}
       {(
         <div className="layout">
-          <SessionsPanel />
+          <div className="left-bar">
+            <button className={leftRail === 'projects' ? 'active' : ''} title={t('Projects')} onClick={() => toggleLeftRail('projects')}>
+              <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+                <path
+                  d="M1.5 4c0-.6.4-1 1-1h3.2l1.5 1.6h6.3c.6 0 1 .4 1 1v6.9c0 .6-.4 1-1 1h-11c-.6 0-1-.4-1-1z"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.4"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </button>
+            <button className={leftRail === 'status' ? 'active' : ''} title={t('Sessions by status')} onClick={() => toggleLeftRail('status')}>
+              <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="3" cy="3.5" r="1.3" fill="currentColor" />
+                <circle cx="3" cy="8" r="1.3" fill="currentColor" />
+                <circle cx="3" cy="12.5" r="1.3" fill="currentColor" />
+                <line x1="6.2" y1="3.5" x2="14" y2="3.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                <line x1="6.2" y1="8" x2="14" y2="8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                <line x1="6.2" y1="12.5" x2="14" y2="12.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
+          {leftRail === 'projects' && <SessionsPanel />}
+          {leftRail === 'status' && <StatusSessionsPanel />}
           <div className="workspace">
             <div className="content-row">
               <div className="chat-column">

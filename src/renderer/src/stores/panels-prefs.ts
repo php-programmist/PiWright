@@ -12,6 +12,7 @@ import { useTerminalStore } from './terminal'
 import { useGitLogStore } from './gitlog'
 import { useKanbanStore } from './kanban'
 import { useDbStore } from './db'
+import { useLeftRailStore } from './left-rail'
 
 let persistChain: Promise<void> = Promise.resolve()
 
@@ -27,6 +28,7 @@ export function persistPanel(panel: PanelName, patch: PanelPrefs): void {
 }
 
 export function hydratePanels(settings: Settings): void {
+  if (settings.leftRailPanel !== undefined) useLeftRailStore.setState({ active: settings.leftRailPanel })
   const { git, files, terminal, gitlog, kanban, sessions, db } = settings.panels
   if (git !== undefined) useGitStore.setState({ ...(git.open !== undefined ? { open: git.open } : {}), ...(git.width !== undefined ? { width: git.width } : {}), ...(git.groupByRepo !== undefined ? { groupByRepo: git.groupByRepo } : {}) })
   if (files !== undefined) useFilesStore.setState({ ...(files.open !== undefined ? { open: files.open } : {}), ...(files.width !== undefined ? { width: files.width } : {}) })

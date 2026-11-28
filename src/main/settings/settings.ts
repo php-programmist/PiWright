@@ -13,12 +13,12 @@ import { mergeProjectTabs } from '../../shared/project-tabs'
 import { mergePinnedBranches } from '../../shared/pinned-branches'
 import { isValidStaticPin } from '../remote/auth'
 import { defaultSoundPaths } from '../sounds/defaults'
-import { SSH_AUTH_TYPES, SSH_ID_RE, mergeDbConnections, mergeExpandedProjects, mergeTerminalTabs, sanitizeSshString } from './settings-sanitize'
+import { SSH_AUTH_TYPES, SSH_ID_RE, mergeDbConnections, mergeExpandedProjects, mergeStatusGroupOrder, mergeTerminalTabs, sanitizeSshString } from './settings-sanitize'
 import { ProjectSettingsStore, projectKeyOf, supportsProjectFile, type ProjectSettingsFile } from './project-settings'
 import { KanbanStateStore, type KanbanStateFile } from './kanban-state'
 
 // Санитайзеры, общие с файлами проектов, доступны по старому пути (register.ts, тесты).
-export { DB_CONNECTIONS_MAX, TERMINAL_TABS_MAX, mergeDbConnections, mergeExpandedProjects, mergeTerminalTabs } from './settings-sanitize'
+export { DB_CONNECTIONS_MAX, TERMINAL_TABS_MAX, mergeDbConnections, mergeExpandedProjects, mergeStatusGroupOrder, mergeTerminalTabs } from './settings-sanitize'
 
 /** Дефолтные звуки: системные wav Windows или свои wav из ресурсов (см. sounds/defaults.ts);
  *  пустая строка = выключено. */
@@ -51,6 +51,9 @@ export const DEFAULT_SETTINGS: Settings = {
   expandedProjects: {},
   kanbanBoardsExpanded: {},
   kanbanColumnsCollapsed: {},
+  leftRailPanel: 'projects',
+  statusGroupOrder: [],
+  statusGroupsCollapsed: {},
   kanbanCardAttention: {},
   terminalTabs: {},
   projectTabs: {},
@@ -344,6 +347,12 @@ export class SettingsService {
       merged.expandedProjects = mergeExpandedProjects((raw as Partial<Settings>)['expandedProjects'])
       merged.kanbanBoardsExpanded = mergeExpandedProjects((raw as Partial<Settings>)['kanbanBoardsExpanded'])
       merged.kanbanColumnsCollapsed = mergeExpandedProjects((raw as Partial<Settings>)['kanbanColumnsCollapsed'])
+      {
+        const lrp = (raw as Partial<Settings>).leftRailPanel
+        merged.leftRailPanel = lrp === 'projects' || lrp === 'status' || lrp === null ? lrp : 'projects'
+      }
+      merged.statusGroupOrder = mergeStatusGroupOrder((raw as Partial<Settings>).statusGroupOrder)
+      merged.statusGroupsCollapsed = mergeExpandedProjects((raw as Partial<Settings>)['statusGroupsCollapsed'])
       merged.kanbanCardAttention = mergeKanbanCardAttention((raw as Partial<Settings>)['kanbanCardAttention'])
       merged.terminalTabs = mergeTerminalTabs((raw as Partial<Settings>)['terminalTabs'])
       merged.projectTabs = mergeProjectTabs((raw as Partial<Settings>)['projectTabs'])
@@ -466,6 +475,8 @@ export class SettingsService {
     merged.expandedProjects = { ...this.global.expandedProjects }
     merged.kanbanBoardsExpanded = { ...this.global.kanbanBoardsExpanded }
     merged.kanbanColumnsCollapsed = { ...this.global.kanbanColumnsCollapsed }
+    merged.statusGroupOrder = [...this.global.statusGroupOrder]
+    merged.statusGroupsCollapsed = { ...this.global.statusGroupsCollapsed }
     merged.kanbanCardAttention = { ...this.global.kanbanCardAttention }
     merged.terminalTabs = { ...this.global.terminalTabs }
     merged.projectTabs = { ...this.global.projectTabs }
