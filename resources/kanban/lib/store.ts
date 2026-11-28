@@ -12,7 +12,7 @@ import {
 } from './core'
 
 export function boardsDir(root: string): string {
-  return join(root, '.pi', 'kanban')
+  return join(root, '.piwright', 'kanban')
 }
 
 export function boardFile(dir: string, boardId: string): string {

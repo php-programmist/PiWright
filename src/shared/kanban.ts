@@ -107,7 +107,7 @@ export function sanitizeKanbanTitle(value: unknown): string | null {
   return sanitizeKanbanText(value, KANBAN_TITLE_MAX)
 }
 
-/** Путь картинки внутри .pi/kanban: относительный, без «..», не пустой. */
+/** Путь картинки внутри .piwright/kanban: относительный, без «..», не пустой. */
 export function isValidKanbanImagePath(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 500) return false
   if (value.includes('\\') || value.startsWith('/')) return false
@@ -337,7 +337,7 @@ export interface CardUpdateInput {
   id: string
   title?: string
   description?: string
-  /** Полная замена списка картинок (пути внутри .pi/kanban); undefined — не трогать. */
+  /** Полная замена списка картинок (пути внутри .piwright/kanban); undefined — не трогать. */
   images?: string[]
   now?: string
 }
@@ -435,7 +435,7 @@ export interface CommentUpdateInput {
   cardId: string
   commentId: string
   text: string
-  /** Полная замена списка картинок (пути внутри .pi/kanban); undefined — не трогать. */
+  /** Полная замена списка картинок (пути внутри .piwright/kanban); undefined — не трогать. */
   images?: string[]
   now?: string
 }

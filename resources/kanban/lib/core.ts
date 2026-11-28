@@ -107,7 +107,7 @@ export function sanitizeKanbanTitle(value: unknown): string | null {
   return sanitizeKanbanText(value, KANBAN_TITLE_MAX)
 }
 
-/** Путь картинки внутри .pi/kanban: относительный, без «..», не пустой. */
+/** Путь картинки внутри .piwright/kanban: относительный, без «..», не пустой. */
 export function isValidKanbanImagePath(value: unknown): value is string {
   if (typeof value !== 'string' || value.length === 0 || value.length > 500) return false
   if (value.includes('\\') || value.startsWith('/')) return false

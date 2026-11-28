@@ -1,4 +1,4 @@
-/** KanbanService: доски проекта в `<gitCommonRoot>/.pi/kanban/` (spec/kanban-plan.md §1, §3).
+/** KanbanService: доски проекта в `<gitCommonRoot>/.piwright/kanban/` (spec/kanban-plan.md §1, §3).
  *  Корень резолвится через git-бэкенд проекта (native spawn / wsl.exe / ssh exec), fs — через
  *  ProjectFs (для WSL — по UNC, для ssh — SFTP). Все мутации — CAS через casMutate из shared/kanban.ts. */
 import { randomBytes } from 'node:crypto'
@@ -55,7 +55,7 @@ import { getSshService } from '../ssh/ssh-service'
 import { getProjectFs, type ProjectFs } from '../fs/project-fs'
 import { errorMessage } from '../../shared/errors'
 
-const GITIGNORE_ENTRY = '.pi/kanban/attachments/'
+const GITIGNORE_ENTRY = '.piwright/kanban/attachments/'
 const GIT_TIMEOUT_MS = 10_000
 const KANBAN_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024
 
@@ -158,8 +158,36 @@ async function ensureGitignore(pfs: ProjectFs, root: string): Promise<void> {
 
 export class KanbanService {
   private readonly rootCache = new Map<string, string>()
+  private readonly migratedRoots = new Set<string>()
 
   constructor(private readonly getSettings: () => Settings) {}
+
+  /** Разовая миграция: `.pi/kanban` → `.piwright/kanban` (rename каталога). Если обе есть —
+   *  старая не трогается (не затирать данные); `.pi` подчищается, только если опустела.
+   *  Ошибка миграции не кэшируется — повтор на следующем обращении. */
+  private async migrateBoardDir(pfs: ProjectFs, root: string): Promise<void> {
+    const key = `${pfs.backend}\0${root}`
+    if (this.migratedRoots.has(key)) return
+    const from = pfs.join(root, '.pi', 'kanban')
+    const to = this.kanbanDir(pfs, root)
+    if (!(await pfs.exists(from))) {
+      this.migratedRoots.add(key)
+      return
+    }
+    if (await pfs.exists(to)) {
+      this.migratedRoots.add(key)
+      return
+    }
+    try {
+      await pfs.mkdir(pfs.dirname(to), { recursive: true })
+      await pfs.rename(from, to)
+      this.migratedRoots.add(key)
+      const rest = await pfs.readdir(pfs.join(root, '.pi')).catch(() => [])
+      if (rest.length === 0) await pfs.rm(pfs.join(root, '.pi')).catch(() => {})
+    } catch (err) {
+      console.error(`[kanban] migration .pi/kanban → .piwright/kanban failed: ${errorText(err)}`)
+    }
+  }
 
   private pfs(project: ProjectEntry): ProjectFs {
     return getProjectFs(project, this.getSettings())
@@ -271,7 +299,7 @@ export class KanbanService {
   }
 
   private kanbanDir(pfs: ProjectFs, root: string): string {
-    return pfs.join(root, '.pi', 'kanban')
+    return pfs.join(root, '.piwright', 'kanban')
   }
 
   private boardFile(pfs: ProjectFs, dir: string, boardId: string): string {
@@ -281,7 +309,9 @@ export class KanbanService {
   /** CAS-стор досок проекта. read — null если файла нет; битый JSON — quarantine + null. */
   private async store(project: ProjectEntry): Promise<{ dir: string; pfs: ProjectFs; store: KanbanBoardStore }> {
     const pfs = this.pfs(project)
-    const dir = this.kanbanDir(pfs, await this.resolveKanbanRoot(project))
+    const root = await this.resolveKanbanRoot(project)
+    await this.migrateBoardDir(pfs, root)
+    const dir = this.kanbanDir(pfs, root)
     const store: KanbanBoardStore = {
       read: async (boardId) => {
         const file = this.boardFile(pfs, dir, boardId)
@@ -345,7 +375,9 @@ export class KanbanService {
   async listBoards(project: ProjectEntry): Promise<KanbanBoardsResult> {
     try {
       const pfs = this.pfs(project)
-      const dir = this.kanbanDir(pfs, await this.resolveKanbanRoot(project))
+      const root = await this.resolveKanbanRoot(project)
+      await this.migrateBoardDir(pfs, root)
+      const dir = this.kanbanDir(pfs, root)
       let entries: Awaited<ReturnType<ProjectFs['readdir']>>
       try {
         entries = await pfs.readdir(dir)
@@ -399,7 +431,9 @@ export class KanbanService {
     try {
       const boardName = sanitizeKanbanName(name) ?? 'Default'
       const pfs = this.pfs(project)
-      const dir = this.kanbanDir(pfs, await this.resolveKanbanRoot(project))
+      const root = await this.resolveKanbanRoot(project)
+      await this.migrateBoardDir(pfs, root)
+      const dir = this.kanbanDir(pfs, root)
       await pfs.mkdir(dir, { recursive: true })
       const board = createDefaultBoard(boardName)
       const file = this.boardFile(pfs, dir, board.id)
@@ -420,7 +454,9 @@ export class KanbanService {
     if (!isValidKanbanId(boardId, 'b')) return { ok: false, error: 'Invalid board id' }
     try {
       const pfs = this.pfs(project)
-      const dir = this.kanbanDir(pfs, await this.resolveKanbanRoot(project))
+      const root = await this.resolveKanbanRoot(project)
+      await this.migrateBoardDir(pfs, root)
+      const dir = this.kanbanDir(pfs, root)
       await withBoardLock(pfs, this.boardFile(pfs, dir, boardId), async () => {
         await pfs.rm(this.boardFile(pfs, dir, boardId))
       })
@@ -562,12 +598,13 @@ export class KanbanService {
     return this.mutate(project, boardId, (board) => applyWorkflowSet(board, text))
   }
 
-  /** base64 → `.pi/kanban/attachments/`; путь в карточках — `attachments/<name>`. Запись через
+  /** base64 → `.piwright/kanban/attachments/`; путь в карточках — `attachments/<name>`. Запись через
    *  createExclusive ('wx') — два писателя с одним именем не затирают файл друг друга. */
   async putAttachment(project: ProjectEntry, suggestedName: string, base64: string): Promise<KanbanAttachmentResult> {
     try {
       const pfs = this.pfs(project)
       const root = await this.resolveKanbanRoot(project)
+      await this.migrateBoardDir(pfs, root)
       const dir = pfs.join(this.kanbanDir(pfs, root), 'attachments')
       await pfs.mkdir(dir, { recursive: true })
       const base = sanitizeAttachmentName(suggestedName)
@@ -594,6 +631,7 @@ export class KanbanService {
       if (!isValidKanbanImagePath(path)) return { ok: false, error: 'Invalid attachment path', dataUrl: '' }
       const pfs = this.pfs(project)
       const root = await this.resolveKanbanRoot(project)
+      await this.migrateBoardDir(pfs, root)
       const file = pfs.join(this.kanbanDir(pfs, root), ...path.split('/'))
       const name = pfs.basename(file)
       const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : ''

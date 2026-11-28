@@ -15,6 +15,7 @@ import { isValidStaticPin } from '../remote/auth'
 import { defaultSoundPaths } from '../sounds/defaults'
 import { SSH_AUTH_TYPES, SSH_ID_RE, mergeDbConnections, mergeExpandedProjects, mergeTerminalTabs, sanitizeSshString } from './settings-sanitize'
 import { ProjectSettingsStore, projectKeyOf, supportsProjectFile, type ProjectSettingsFile } from './project-settings'
+import { KanbanStateStore, type KanbanStateFile } from './kanban-state'
 
 // Санитайзеры, общие с файлами проектов, доступны по старому пути (register.ts, тесты).
 export { DB_CONNECTIONS_MAX, TERMINAL_TABS_MAX, mergeDbConnections, mergeExpandedProjects, mergeTerminalTabs } from './settings-sanitize'
@@ -287,16 +288,20 @@ function migrateLegacy(raw: Record<string, unknown>, base: Settings): Settings {
 }
 
 /** Per-project map'ы настроек: поле Settings → поле плоского файла проекта.
- *  prefixed — ключи map'а вида `projectKey\u0000хвост` (остальные — ровно projectKey). */
+ *  prefixed — ключи map'а вида `projectKey\u0000хвост` (остальные — ровно projectKey).
+ *  Канбан-стейт (3 поля ниже) роутится отдельно — в `.piwright/kanban/settings.json`. */
 const PROJECT_SETTING_SPECS = [
   { settings: 'expandedProjects', flat: 'expanded', prefixed: false },
-  { settings: 'kanbanBoardsExpanded', flat: 'kanbanBoardsExpanded', prefixed: true },
-  { settings: 'kanbanColumnsCollapsed', flat: 'kanbanColumnsCollapsed', prefixed: true },
-  { settings: 'kanbanCardAttention', flat: 'kanbanCardAttention', prefixed: false },
   { settings: 'terminalTabs', flat: 'terminalTabs', prefixed: false },
   { settings: 'projectTabs', flat: 'projectTabs', prefixed: false },
   { settings: 'pinnedBranches', flat: 'pinnedBranches', prefixed: false },
   { settings: 'projectDbConnections', flat: 'dbConnections', prefixed: false }
+] as const
+
+const KANBAN_SETTING_SPECS = [
+  { settings: 'kanbanBoardsExpanded', flat: 'kanbanBoardsExpanded', prefixed: true },
+  { settings: 'kanbanColumnsCollapsed', flat: 'kanbanColumnsCollapsed', prefixed: true },
+  { settings: 'kanbanCardAttention', flat: 'kanbanCardAttention', prefixed: false }
 ] as const
 
 type FileProject = { key: string; project: ProjectEntry }
@@ -313,10 +318,12 @@ export class SettingsService {
   private global: Settings
   private merged: Settings
   private readonly projectStore = new ProjectSettingsStore()
+  private readonly kanbanStore = new KanbanStateStore()
 
   constructor(private readonly filePath: string) {
     this.global = this.readGlobal()
     this.migratePerProject()
+    this.migrateKanbanState()
     this.merged = this.buildMerged()
   }
 
@@ -363,7 +370,12 @@ export class SettingsService {
 
   set(patch: Partial<Settings>): Settings {
     let next: Settings = { ...this.global, ...patch }
-    next = this.splitProjectMaps(next, patch)
+    next = this.routeMaps(next, patch, PROJECT_SETTING_SPECS, (key, dir, slice) => {
+      this.projectStore.write(key, dir, slice as ProjectSettingsFile)
+    })
+    next = this.routeMaps(next, patch, KANBAN_SETTING_SPECS, (key, dir, slice) => {
+      this.kanbanStore.write(key, dir, slice as KanbanStateFile)
+    })
     this.global = next
     this.writeGlobalFile()
     this.merged = this.buildMerged()
@@ -383,11 +395,16 @@ export class SettingsService {
   /** Роутит per-project map'ы из patch в файлы проектов (patch содержит полную map —
    *  renderer шлёт зеркало целиком): срез известного native/wsl-проекта — в его файл
  *  (отсутствие записей = очистка поля), остальные ключи — в глобальный файл. */
-  private splitProjectMaps(next: Settings, patch: Partial<Settings>): Settings {
+  private routeMaps(
+    next: Settings,
+    patch: Partial<Settings>,
+    specs: readonly { settings: keyof Settings; flat: string; prefixed: boolean }[],
+    writeSlice: (key: string, dir: string, slice: Record<string, unknown>) => void
+  ): Settings {
     const projects = fileProjectsOf(next.projects)
     if (projects.length === 0) return next
     const result: Settings = { ...next }
-    for (const spec of PROJECT_SETTING_SPECS) {
+    for (const spec of specs) {
       const map = patch[spec.settings]
       if (map === undefined || map === null || typeof map !== 'object' || Array.isArray(map)) continue
       const globalPart: Record<string, unknown> = {}
@@ -422,7 +439,7 @@ export class SettingsService {
         const project = projects.find((p) => p.key === key)?.project
         if (project === undefined) continue
         try {
-          this.projectStore.write(key, project.dir, slice as ProjectSettingsFile)
+          writeSlice(key, project.dir, slice)
         } catch {
           // Каталог недоступен — данные остаются в глобальной map (overlay их покажет).
           const value = (slice as Record<string, unknown>)[spec.flat]
@@ -454,13 +471,14 @@ export class SettingsService {
     for (const { key, project } of fileProjectsOf(this.global.projects)) {
       const ps = this.projectStore.read(key, project.dir)
       if (ps.expanded !== undefined) merged.expandedProjects[key] = ps.expanded
-      for (const [boardId, flag] of Object.entries(ps.kanbanBoardsExpanded ?? {})) {
+      const ks = this.kanbanStore.read(key, project.dir)
+      for (const [boardId, flag] of Object.entries(ks.kanbanBoardsExpanded ?? {})) {
         merged.kanbanBoardsExpanded[`${key}\u0000${boardId}`] = flag
       }
-      for (const [columnKey, flag] of Object.entries(ps.kanbanColumnsCollapsed ?? {})) {
+      for (const [columnKey, flag] of Object.entries(ks.kanbanColumnsCollapsed ?? {})) {
         merged.kanbanColumnsCollapsed[`${key}\u0000${columnKey}`] = flag
       }
-      if (ps.kanbanCardAttention !== undefined) merged.kanbanCardAttention[key] = ps.kanbanCardAttention
+      if (ks.kanbanCardAttention !== undefined) merged.kanbanCardAttention[key] = ks.kanbanCardAttention
       if (ps.terminalTabs !== undefined) merged.terminalTabs[key] = ps.terminalTabs
       if (ps.projectTabs !== undefined) merged.projectTabs[key] = ps.projectTabs
       if (ps.pinnedBranches !== undefined) merged.pinnedBranches[key] = ps.pinnedBranches
@@ -510,6 +528,72 @@ export class SettingsService {
         const map = this.global[spec.settings] as Record<string, unknown>
         for (const k of keys) delete map[k]
         dirty = true
+      }
+    }
+    if (dirty) this.writeGlobalFile()
+  }
+
+  /** Мигратор канбан-стейта: переносит kanbanBoardsExpanded/kanbanColumnsCollapsed/
+   *  kanbanCardAttention из глобального файла и файла настроек проекта в отдельный
+   *  `.piwright/kanban/settings.json` (файл проекта перекрывает глобал). Если в файле
+   *  канбан-стейта поле уже есть — источник просто удаляется (файл перекрывает).
+   *  При неудачной записи канбан-стейта глобальные записи остаются в глобале. */
+  private migrateKanbanState(): void {
+    let dirty = false
+    for (const { key, project } of fileProjectsOf(this.global.projects)) {
+      if (!existsSync(project.dir)) continue
+      const ps = this.projectStore.read(key, project.dir)
+      const state = this.kanbanStore.read(key, project.dir)
+      const adopted: KanbanStateFile = {}
+      const projectPatch: ProjectSettingsFile = {}
+      let adoptedAny = false
+      let projectDirty = false
+      for (const spec of KANBAN_SETTING_SPECS) {
+        const map = this.global[spec.settings] as Record<string, unknown>
+        const keys = Object.keys(map).filter((k) => (spec.prefixed ? k.startsWith(`${key}\u0000`) : k === key))
+        const hasFileField = spec.prefixed
+          ? Object.keys((ps[spec.flat] as Record<string, unknown> | undefined) ?? {}).length > 0
+          : ps[spec.flat] !== undefined
+        const hasStateField = spec.prefixed
+          ? Object.keys((state[spec.flat] as Record<string, unknown> | undefined) ?? {}).length > 0
+          : state[spec.flat] !== undefined
+        if ((keys.length > 0 || hasFileField) && !hasStateField) {
+          if (spec.prefixed) {
+            const flat: Record<string, unknown> = {}
+            for (const k of keys) flat[k.slice(key.length + 1)] = map[k]
+            if (hasFileField) Object.assign(flat, ps[spec.flat] as Record<string, unknown>)
+            adopted[spec.flat] = flat as never
+          } else if (hasFileField) {
+            adopted[spec.flat] = ps[spec.flat] as never
+          } else {
+            adopted[spec.flat] = map[key] as never
+          }
+          adoptedAny = true
+        }
+        if (hasFileField) {
+          projectPatch[spec.flat] = null as never
+          projectDirty = true
+        }
+      }
+      if (adoptedAny) {
+        try {
+          this.kanbanStore.write(key, project.dir, adopted)
+        } catch {
+          continue
+        }
+      }
+      if (projectDirty) {
+        try {
+          this.projectStore.write(key, project.dir, projectPatch)
+        } catch {
+          // файл проекта недоступен — поля остаются в нём до следующего старта
+        }
+      }
+      for (const spec of KANBAN_SETTING_SPECS) {
+        const map = this.global[spec.settings] as Record<string, unknown>
+        const keys = Object.keys(map).filter((k) => (spec.prefixed ? k.startsWith(`${key}\u0000`) : k === key))
+        for (const k of keys) delete map[k]
+        if (keys.length > 0) dirty = true
       }
     }
     if (dirty) this.writeGlobalFile()

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SettingsService, DEFAULT_SETTINGS } from '../src/main/settings/settings'
 import { projectKeyOf, projectSettingsPath } from '../src/main/settings/project-settings'
+import { kanbanStatePath } from '../src/main/settings/kanban-state'
 
 const DB_ENTRY = {
   id: 'c1',
@@ -51,13 +52,16 @@ describe('ProjectSettingsStore + мигратор', () => {
     const flat = readJson(projectSettingsPath(projDir)) as Record<string, unknown>
     expect(flat['version']).toBe(1)
     expect(flat['expanded']).toBe(true)
-    expect(flat['kanbanBoardsExpanded']).toEqual({ b1: true })
-    expect(flat['kanbanColumnsCollapsed']).toEqual({ 'b1\u0000c1': true })
-    expect(flat['kanbanCardAttention']).toEqual({ sessions: ['s1'], dismissed: ['b1\u0000card1'] })
     expect(flat['terminalTabs']).toEqual({ tabs: [{ profileId: 'powershell', label: 'main' }], activeIndex: 0 })
     expect(flat['projectTabs']).toEqual({ tabs: [{ kind: 'file', path: 'a.ts' }], activeIndex: 0 })
     expect(flat['pinnedBranches']).toEqual(['main', 'dev'])
     expect(flat['dbConnections']).toEqual([DB_ENTRY])
+
+    const kanban = readJson(kanbanStatePath(projDir)) as Record<string, unknown>
+    expect(kanban['version']).toBe(1)
+    expect(kanban['kanbanBoardsExpanded']).toEqual({ b1: true })
+    expect(kanban['kanbanColumnsCollapsed']).toEqual({ 'b1\u0000c1': true })
+    expect(kanban['kanbanCardAttention']).toEqual({ sessions: ['s1'], dismissed: ['b1\u0000card1'] })
 
     const global = readJson(file)
     expect(global['expandedProjects']).toEqual({})
@@ -85,12 +89,16 @@ describe('ProjectSettingsStore + мигратор', () => {
     const pk = projectKeyOf({ kind: 'ssh', dir: '/home/u/proj', serverId: 'srv' })
     writeFileSync(file, JSON.stringify({
       projects: [{ kind: 'ssh', dir: '/home/u/proj', serverId: 'srv' }],
-      projectDbConnections: { [pk]: [DB_ENTRY] }
+      projectDbConnections: { [pk]: [DB_ENTRY] },
+      kanbanCardAttention: { [pk]: { sessions: ['s1'], dismissed: [] } }
     }), 'utf8')
 
     const service = new SettingsService(file)
     expect(service.get().projectDbConnections[pk]).toEqual([DB_ENTRY])
-    expect(readJson(file)['projectDbConnections']).toEqual({ [pk]: [DB_ENTRY] })
+    expect(service.get().kanbanCardAttention[pk]).toEqual({ sessions: ['s1'], dismissed: [] })
+    const global = readJson(file)
+    expect(global['projectDbConnections']).toEqual({ [pk]: [DB_ENTRY] })
+    expect(global['kanbanCardAttention']).toEqual({ [pk]: { sessions: ['s1'], dismissed: [] } })
 
     rmSync(settingsDir, { recursive: true, force: true })
   })
@@ -203,6 +211,65 @@ describe('ProjectSettingsStore + мигратор', () => {
     expect(restarted.get().expandedProjects[pk]).toBe(true)
     expect(restarted.get().projectTabs[pk]).toEqual({ tabs: [{ kind: 'file', path: 'c.ts' }] })
     expect(restarted.get()).not.toEqual({ ...DEFAULT_SETTINGS })
+
+    rmSync(projDir, { recursive: true, force: true })
+    rmSync(settingsDir, { recursive: true, force: true })
+  })
+
+  it('set() роутит канбан-стейт в .piwright/kanban/settings.json, очистка удаляет поле', () => {
+    const settingsDir = tempSettingsDir()
+    const projDir = tempProject()
+    const file = join(settingsDir, 'settings.json')
+    const service = new SettingsService(file)
+    service.set({ projects: [{ kind: 'native', dir: projDir }] })
+    const pk = projectKeyOf({ kind: 'native', dir: projDir })
+
+    service.set({
+      kanbanBoardsExpanded: { [`${pk}\u0000b1`]: true },
+      kanbanColumnsCollapsed: { [`${pk}\u0000b1\u0000col`]: true },
+      kanbanCardAttention: { [pk]: { sessions: ['s1'], dismissed: [] } }
+    })
+    const kanban = readJson(kanbanStatePath(projDir)) as Record<string, unknown>
+    expect(kanban['kanbanBoardsExpanded']).toEqual({ b1: true })
+    expect(kanban['kanbanColumnsCollapsed']).toEqual({ 'b1\u0000col': true })
+    expect(kanban['kanbanCardAttention']).toEqual({ sessions: ['s1'], dismissed: [] })
+    expect(readJson(file)['kanbanBoardsExpanded']).toEqual({})
+    expect(service.get().kanbanBoardsExpanded[`${pk}\u0000b1`]).toBe(true)
+    expect(service.get().kanbanCardAttention[pk]).toEqual({ sessions: ['s1'], dismissed: [] })
+
+    service.set({ kanbanBoardsExpanded: {}, kanbanColumnsCollapsed: {}, kanbanCardAttention: {} })
+    expect(readJson(kanbanStatePath(projDir))['kanbanBoardsExpanded']).toBeUndefined()
+    expect(service.get().kanbanBoardsExpanded).toEqual({})
+
+    rmSync(projDir, { recursive: true, force: true })
+    rmSync(settingsDir, { recursive: true, force: true })
+  })
+
+  it('миграция: канбан-стейт из файла настроек проекта и глобала уходит в kanban/settings.json', () => {
+    const settingsDir = tempSettingsDir()
+    const projDir = tempProject()
+    const file = join(settingsDir, 'settings.json')
+    const pk = projectKeyOf({ kind: 'native', dir: projDir })
+    mkdirSync(join(projDir, '.piwright'), { recursive: true })
+    writeFileSync(projectSettingsPath(projDir), JSON.stringify({
+      kanbanBoardsExpanded: { fileBoard: true }
+    }), 'utf8')
+    writeFileSync(file, JSON.stringify({
+      projects: [{ kind: 'native', dir: projDir }],
+      kanbanBoardsExpanded: { [`${pk}\u0000globalBoard`]: true },
+      kanbanCardAttention: { [pk]: { sessions: ['s9'], dismissed: [] } }
+    }), 'utf8')
+
+    const service = new SettingsService(file)
+
+    const kanban = readJson(kanbanStatePath(projDir)) as Record<string, unknown>
+    expect(kanban['kanbanBoardsExpanded']).toEqual({ fileBoard: true, globalBoard: true })
+    expect(kanban['kanbanCardAttention']).toEqual({ sessions: ['s9'], dismissed: [] })
+    const flat = readJson(projectSettingsPath(projDir))
+    expect(flat['kanbanBoardsExpanded']).toBeUndefined()
+    expect(readJson(file)['kanbanBoardsExpanded']).toEqual({})
+    expect(readJson(file)['kanbanCardAttention']).toEqual({})
+    expect(service.get().kanbanBoardsExpanded[`${pk}\u0000globalBoard`]).toBe(true)
 
     rmSync(projDir, { recursive: true, force: true })
     rmSync(settingsDir, { recursive: true, force: true })

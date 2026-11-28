@@ -67,7 +67,7 @@ const inViewport = (box, vw, vh) =>
     const kanban = await hintText(p, 1)
     ok(kanban.text.includes('инструменты канбан-доски'), 'RU: тултип канбана открылся, «тулы» заменены')
     ok(!kanban.text.includes('туы'), 'RU: опечатка «туы» исчезла')
-    ok(kanban.text.includes('.pi/kanban'), 'RU: путь хранения досок на месте')
+    ok(kanban.text.includes('.piwright/kanban'), 'RU: путь хранения досок на месте')
     ok(inViewport(kanban.box, vw, vh), 'RU: тултип канбана в вьюпорте')
 
     await p.locator('label:has-text("Включить петли") input[type=checkbox]').setChecked(true)

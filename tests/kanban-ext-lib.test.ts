@@ -39,6 +39,20 @@ describe('resolveKanbanRoot', () => {
     mkdirSync(sub, { recursive: true })
     expect(await resolveKanbanRoot(sub)).toBe(dir)
   })
+
+  it('migrates legacy .pi/kanban to .piwright/kanban on root resolve', async () => {
+    const dir = tmpDir('piwright-kanban-migr-')
+    const legacy = join(dir, '.pi', 'kanban')
+    mkdirSync(legacy, { recursive: true })
+    const custom = { version: 1, id: 'b-00000009', name: 'Old', rev: 0, workflow: '', columns: [{ id: 'col-00000001', name: 'Backlog' }], cards: [] }
+    writeFileSync(join(legacy, 'b-00000009.json'), JSON.stringify(custom), 'utf8')
+
+    expect(await resolveKanbanRoot(dir)).toBe(dir)
+    expect(existsSync(legacy)).toBe(false)
+    expect(existsSync(join(dir, '.pi'))).toBe(false)
+    const board = await readBoard(join(dir, '.piwright', 'kanban'), 'b-00000009')
+    expect(board?.name).toBe('Old')
+  })
 })
 
 describe('ensureDefaultBoard', () => {
@@ -49,7 +63,7 @@ describe('ensureDefaultBoard', () => {
     expect(board.rev).toBe(0)
     expect(board.columns.map((c) => c.name)).toEqual(['Backlog', 'Todo', 'In Progress', 'Review', 'Done'])
     expect(board.workflow).toContain('kanban_move to Review')
-    const stored = await readBoard(join(root, '.pi', 'kanban'), board.id)
+    const stored = await readBoard(join(root, '.piwright', 'kanban'), board.id)
     expect(stored).not.toBeNull()
     expect(stored?.id).toBe(board.id)
   })
@@ -65,7 +79,7 @@ describe('ensureDefaultBoard', () => {
     const root = tmpDir('piwright-kanban-lazy-')
     await ensureDefaultBoard(root)
     const custom = { version: 1, id: 'b-00000000', name: 'A', rev: 3, workflow: '', columns: [{ id: 'col-00000000', name: 'Backlog' }], cards: [] }
-    writeFileSync(join(root, '.pi', 'kanban', 'b-00000000.json'), JSON.stringify(custom), 'utf8')
+    writeFileSync(join(root, '.piwright', 'kanban', 'b-00000000.json'), JSON.stringify(custom), 'utf8')
     const board = await ensureDefaultBoard(root)
     expect(board.id).toBe('b-00000000')
     expect(board.name).toBe('A')
@@ -73,7 +87,7 @@ describe('ensureDefaultBoard', () => {
 
   it('picks the default board by name, not by file id (same order as the UI list)', async () => {
     const root = tmpDir('piwright-kanban-order-')
-    const dir = join(root, '.pi', 'kanban')
+    const dir = join(root, '.piwright', 'kanban')
     mkdirSync(dir, { recursive: true })
     const mk = (id: string, name: string): string =>
       JSON.stringify({ version: 1, id, name, rev: 1, workflow: '', columns: [{ id: 'col-00000001', name: 'Backlog' }], cards: [] })
@@ -85,7 +99,7 @@ describe('ensureDefaultBoard', () => {
 
   it('throws instead of creating a duplicate when only quarantined boards remain', async () => {
     const root = tmpDir('piwright-kanban-quarant-')
-    const dir = join(root, '.pi', 'kanban')
+    const dir = join(root, '.piwright', 'kanban')
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'b-0000000a.json'), '{broken', 'utf8')
     expect(await readBoard(dir, 'b-0000000a')).toBeNull()
@@ -98,7 +112,7 @@ describe('ensureDefaultBoard', () => {
 
   it('leftover tmp from a killed writer does not break reads or default selection', async () => {
     const root = tmpDir('piwright-kanban-tmp-')
-    const dir = join(root, '.pi', 'kanban')
+    const dir = join(root, '.piwright', 'kanban')
     const board = await ensureDefaultBoard(root)
     writeFileSync(join(dir, `${board.id}.json.4242.deadbeef.tmp`), '{half-written', 'utf8')
     expect(await readBoard(dir, board.id)).not.toBeNull()
@@ -109,7 +123,7 @@ describe('ensureDefaultBoard', () => {
 describe('readBoard', () => {
   it('returns null for a missing file and for corrupted JSON', async () => {
     const root = tmpDir('piwright-kanban-read-')
-    const dir = join(root, '.pi', 'kanban')
+    const dir = join(root, '.piwright', 'kanban')
     mkdirSync(dir, { recursive: true })
     expect(await readBoard(dir, 'b-00000000')).toBeNull()
     writeFileSync(join(dir, 'b-00000000.json'), '{not json', 'utf8')
@@ -118,7 +132,7 @@ describe('readBoard', () => {
 
   it('quarantines a structurally invalid board instead of losing it silently', async () => {
     const root = tmpDir('piwright-kanban-read-')
-    const dir = join(root, '.pi', 'kanban')
+    const dir = join(root, '.piwright', 'kanban')
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'b-00000001.json'), JSON.stringify({ version: 2, id: 'b-00000001' }), 'utf8')
     expect(await readBoard(dir, 'b-00000001')).toBeNull()

@@ -82,7 +82,7 @@ function sanitizeAttachmentFileName(path: string): string {
   return base.length > 0 ? base : 'image.bin'
 }
 
-/** Копия файлов картинок в `.pi/kanban/attachments/`; пути в карточке — `attachments/<name>`.
+/** Копия файлов картинок в `.piwright/kanban/attachments/`; пути в карточке — `attachments/<name>`.
  *  Запись через 'wx' (атомарный create) — два агента с одним именем не затирают файл друг друга. */
 async function copyAttachments(
   root: string,

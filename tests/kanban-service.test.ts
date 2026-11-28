@@ -6,7 +6,7 @@ import { join, win32 } from 'node:path'
 import { tmpdir } from 'node:os'
 import { KanbanService } from '../src/main/kanban/kanban-service'
 import { DEFAULT_SETTINGS } from '../src/main/settings/settings'
-import { parseKanbanBoard } from '../src/shared/kanban'
+import { createDefaultBoard, parseKanbanBoard } from '../src/shared/kanban'
 import type { ProjectEntry } from '../src/shared/ipc-contracts'
 
 const dirs: string[] = []
@@ -154,7 +154,7 @@ describe('CRUD через сервис', () => {
     expect((await service.commentDelete(project, boardId, cardId, commentId)).ok).toBe(false)
 
     const agentCommentId = 'm-deadbeef'
-    const boardFile = join(project.dir, '.pi', 'kanban', `${boardId}.json`)
+    const boardFile = join(project.dir, '.piwright', 'kanban', `${boardId}.json`)
     const raw = JSON.parse(await fs.readFile(boardFile, 'utf8'))
     raw.cards[0].comments.push({ id: agentCommentId, author: 'agent', text: 'agent says', images: [], at: raw.cards[0].createdAt })
     await fs.writeFile(boardFile, JSON.stringify(raw), 'utf8')
@@ -197,7 +197,7 @@ describe('CRUD через сервис', () => {
 describe('CAS', () => {
   it('внешняя запись между чтением и мутацией — retry поверх свежих данных', async () => {
     const project = native(tmpDir('cas'))
-    const dir = win32.join(await service.resolveKanbanRoot(project), '.pi', 'kanban')
+    const dir = win32.join(await service.resolveKanbanRoot(project), '.piwright', 'kanban')
     const board = (await service.createBoard(project, 'B')).board!
     const boardId = board.id
     const file = win32.join(dir, `${boardId}.json`)
@@ -222,7 +222,7 @@ describe('CAS', () => {
 
   it('параллельные мутации: все применены, rev сходится, мусорных tmp/lock нет', async () => {
     const project = native(tmpDir('cas-parallel'))
-    const dir = win32.join(await service.resolveKanbanRoot(project), '.pi', 'kanban')
+    const dir = win32.join(await service.resolveKanbanRoot(project), '.piwright', 'kanban')
     const board = (await service.createBoard(project, 'B')).board!
     const boardId = board.id
     const file = win32.join(dir, `${boardId}.json`)
@@ -252,11 +252,11 @@ describe('putAttachment', () => {
     expect(result.path).toBe(`attachments/${result.name}`)
 
     const root = await service.resolveKanbanRoot(project)
-    const written = await fs.readFile(win32.join(root, '.pi', 'kanban', 'attachments', result.name))
+    const written = await fs.readFile(win32.join(root, '.piwright', 'kanban', 'attachments', result.name))
     expect(written.toString()).toBe('png-bytes')
 
     const gitignore = await fs.readFile(win32.join(root, '.gitignore'), 'utf8')
-    expect(gitignore).toContain('.pi/kanban/attachments/')
+    expect(gitignore).toContain('.piwright/kanban/attachments/')
 
     const again = await service.putAttachment(project, 'shot.png', Buffer.from('x').toString('base64'))
     expect(again.name).not.toBe(result.name)
@@ -275,7 +275,7 @@ describe('stale rev и quarantine', () => {
     expect(rejected.ok).toBe(false)
     expect(rejected.error).toContain('Board has changed')
     expect(rejected.error).toContain('refresh the board')
-    let onDisk = readBoardFile(join(project.dir, '.pi', 'kanban', `${boardId}.json`))!
+    let onDisk = readBoardFile(join(project.dir, '.piwright', 'kanban', `${boardId}.json`))!
     expect(onDisk.cards[0].description).toBe('agent text')
 
     const commentId = (await service.cardComment(project, boardId, { cardId, text: 'note' })).board!.cards[0].comments[0].id
@@ -283,7 +283,7 @@ describe('stale rev и quarantine', () => {
     const rejectedComment = await service.commentUpdate(project, boardId, { cardId, commentId, text: 'hack', rev: staleComment })
     expect(rejectedComment.ok).toBe(false)
     expect(rejectedComment.error).toContain('Board has changed')
-    onDisk = readBoardFile(join(project.dir, '.pi', 'kanban', `${boardId}.json`))!
+    onDisk = readBoardFile(join(project.dir, '.piwright', 'kanban', `${boardId}.json`))!
     expect(onDisk.cards[0].comments[0].text).toBe('note')
 
     const fresh = (await service.getBoard(project, boardId)).board!.rev
@@ -294,16 +294,16 @@ describe('stale rev и quarantine', () => {
   it('битый файл доски: quarantine, getBoard с явной ошибкой, listBoards его скрывает', async () => {
     const project = native(tmpDir('corrupt'))
     const boardId = (await service.createBoard(project, 'B')).board!.id
-    const file = join(project.dir, '.pi', 'kanban', `${boardId}.json`)
+    const file = join(project.dir, '.piwright', 'kanban', `${boardId}.json`)
     await fs.writeFile(file, '{broken json', 'utf8')
 
     const got = await service.getBoard(project, boardId)
     expect(got.ok).toBe(false)
     expect(got.error).toContain('corrupted, quarantined')
     expect(existsSync(file)).toBe(false)
-    const quarantined = (await fs.readdir(join(project.dir, '.pi', 'kanban'))).filter((name) => name.includes('.corrupt-'))
+    const quarantined = (await fs.readdir(join(project.dir, '.piwright', 'kanban'))).filter((name) => name.includes('.corrupt-'))
     expect(quarantined).toHaveLength(1)
-    expect((await fs.readFile(join(project.dir, '.pi', 'kanban', quarantined[0]))).toString()).toBe('{broken json')
+    expect((await fs.readFile(join(project.dir, '.piwright', 'kanban', quarantined[0]))).toString()).toBe('{broken json')
 
     const listed = await service.listBoards(project)
     expect(listed.ok).toBe(true)
@@ -317,6 +317,53 @@ describe('stale rev и quarantine', () => {
     )
     expect(results.every((r) => r.ok)).toBe(true)
     expect(new Set(results.map((r) => r.name)).size).toBe(6)
+  })
+})
+
+describe('миграция .pi/kanban → .piwright/kanban', () => {
+  it('rename каталога при первом обращении, опустевшая .pi удаляется', async () => {
+    const project = native(tmpDir('migrate'))
+    const legacy = join(project.dir, '.pi', 'kanban')
+    await fs.mkdir(legacy, { recursive: true })
+    const board = createDefaultBoard('Old')
+    await fs.writeFile(join(legacy, `${board.id}.json`), JSON.stringify(board), 'utf8')
+
+    const listed = await service.listBoards(project)
+    expect(listed.ok).toBe(true)
+    expect(listed.boards).toHaveLength(1)
+    expect(listed.boards[0].id).toBe(board.id)
+    expect(existsSync(legacy)).toBe(false)
+    expect(existsSync(join(project.dir, '.pi'))).toBe(false)
+    expect(existsSync(join(project.dir, '.piwright', 'kanban', `${board.id}.json`))).toBe(true)
+  })
+
+  it('.pi с другим содержимым не удаляется', async () => {
+    const project = native(tmpDir('migrate-keep'))
+    const legacy = join(project.dir, '.pi', 'kanban')
+    await fs.mkdir(legacy, { recursive: true })
+    await fs.writeFile(join(project.dir, '.pi', 'keep.txt'), 'x', 'utf8')
+    const board = createDefaultBoard('B')
+    await fs.writeFile(join(legacy, `${board.id}.json`), JSON.stringify(board), 'utf8')
+
+    expect((await service.listBoards(project)).boards).toHaveLength(1)
+    expect(existsSync(join(project.dir, '.pi', 'keep.txt'))).toBe(true)
+    expect(existsSync(legacy)).toBe(false)
+  })
+
+  it('обе папки есть — старая не трогается, читается новая', async () => {
+    const project = native(tmpDir('migrate-both'))
+    const legacy = join(project.dir, '.pi', 'kanban')
+    await fs.mkdir(legacy, { recursive: true })
+    const oldBoard = createDefaultBoard('Old')
+    await fs.writeFile(join(legacy, `${oldBoard.id}.json`), JSON.stringify(oldBoard), 'utf8')
+    const newBoard = createDefaultBoard('New')
+    const fresh = join(project.dir, '.piwright', 'kanban')
+    await fs.mkdir(fresh, { recursive: true })
+    await fs.writeFile(join(fresh, `${newBoard.id}.json`), JSON.stringify(newBoard), 'utf8')
+
+    const listed = await service.listBoards(project)
+    expect(listed.boards.map((b) => b.id)).toEqual([newBoard.id])
+    expect(existsSync(join(legacy, `${oldBoard.id}.json`))).toBe(true)
   })
 })
 

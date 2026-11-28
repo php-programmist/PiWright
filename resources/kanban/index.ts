@@ -16,7 +16,7 @@ import {
 } from './lib/tools'
 
 /** Расширение канбана PiWright: туы канбан-доски для агента. Хранение — lib/ (core/root/store/tools):
- *  доски в `<gitCommonRoot>/.pi/kanban/<boardId>.json`, формат и CAS-протокол — spec/kanban-plan.md §1–§2. */
+ *  доски в `<gitCommonRoot>/.piwright/kanban/<boardId>.json`, формат и CAS-протокол — spec/kanban-plan.md §1–§2. */
 
 const BOARD_PARAM = Type.Optional(
   Type.String({ description: 'Board id (b-xxxxxxxx) or board name; the default board when omitted.' })
@@ -52,7 +52,7 @@ export default function (pi: ExtensionAPI): void {
     promptSnippet: 'kanban_pick_task: atomically claim the next kanban task (Todo → In Progress)',
     promptGuidelines: [
       'When taking a kanban task: call kanban_pick_task first, then rename_session to the task title; when done, kanban_move the card to Review and add two comments (session link + commit hashes, then a completion report).',
-      'Card images are returned as image blocks in the same result — study them before implementing. The attachments/ paths are relative to <repoRoot>/.pi/kanban, so use the absolute path printed next to each file to read it directly.'
+      'Card images are returned as image blocks in the same result — study them before implementing. The attachments/ paths are relative to <repoRoot>/.piwright/kanban, so use the absolute path printed next to each file to read it directly.'
     ],
     parameters: Type.Object({ board: BOARD_PARAM }),
     executionMode: 'sequential',
@@ -97,7 +97,7 @@ export default function (pi: ExtensionAPI): void {
     description: 'Return one kanban card in full: description, images, comments with session and commit references.',
     promptSnippet: 'kanban_get_card: full kanban card by id',
     promptGuidelines: [
-      'Card images are returned as image blocks in the same result — study them before acting. The attachments/ paths are relative to <repoRoot>/.pi/kanban, so use the absolute path printed next to each file to read it directly.'
+      'Card images are returned as image blocks in the same result — study them before acting. The attachments/ paths are relative to <repoRoot>/.piwright/kanban, so use the absolute path printed next to each file to read it directly.'
     ],
     parameters: Type.Object({
       board: BOARD_PARAM,

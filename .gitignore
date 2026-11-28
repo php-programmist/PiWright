@@ -43,6 +43,6 @@ Desktop.ini
 AGENTS.md
 .pi
 .pi/attachments/
-.pi/kanban/attachments/
+.piwright/kanban/attachments/
 
 tests/manual/out-*.png

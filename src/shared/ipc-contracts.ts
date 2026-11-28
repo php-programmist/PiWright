@@ -644,7 +644,7 @@ export interface KanbanCommentInput {
   images?: string[]
 }
 
-/** base64 → `.pi/kanban/attachments/`; path — относительный путь внутри `.pi/kanban`. */
+/** base64 → `.piwright/kanban/attachments/`; path — относительный путь внутри `.piwright/kanban`. */
 export interface KanbanAttachmentResult extends GitOpResult {
   name: string
   path: string

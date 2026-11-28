@@ -17,6 +17,7 @@ export interface ProjectSettingsFile {
   expanded?: boolean
   projectTabs?: ProjectTabsSnapshot
   terminalTabs?: TerminalTabsSnapshot
+  /** Legacy: мигрируются в `.piwright/kanban/settings.json` (kanban-state.ts), новые записи не пишутся. */
   kanbanBoardsExpanded?: Record<string, boolean>
   kanbanColumnsCollapsed?: Record<string, boolean>
   kanbanCardAttention?: { sessions: string[]; dismissed: string[] }
