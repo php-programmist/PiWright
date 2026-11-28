@@ -30,7 +30,10 @@ export function TaskView({ tab }: { tab: ProjectTab }): React.JSX.Element {
 
   const reload = useCallback((): void => {
     void window.piwright.kanbanBoardGet(tab.project, boardId).then((result) => {
-      if (result.ok && result.board !== null) setBoard(result.board)
+      if (result.ok && result.board !== null) {
+        setBoard(result.board)
+        setError(null)
+      }
     })
   }, [tab.project, boardId])
 
@@ -62,14 +65,14 @@ export function TaskView({ tab }: { tab: ProjectTab }): React.JSX.Element {
     useTabsStore.getState().closeTab(tab.project, tabId(tab))
   }
 
-  if (error !== null) return <div className="task-view"><div className="panel-hint">{error}</div></div>
-  if (board === null) return <div className="task-view"><div className="panel-hint">{t('Board not found')}</div></div>
+  if (board === null) return <div className="task-view"><div className="panel-hint">{error ?? t('Board not found')}</div></div>
   if (board.cards.find((item) => item.id === taskId) === undefined) {
     return <div className="task-view"><div className="panel-hint">{t('Task not found')}</div></div>
   }
 
   return (
     <div className="task-view">
+      {error !== null && <div className="board-error-banner">{error}</div>}
       <CardPanel
         project={tab.project}
         board={board}

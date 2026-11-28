@@ -652,6 +652,11 @@ export class KanbanStaleRevError extends Error {
   }
 }
 
+/** Текст ошибки — отклонённая по устаревшему rev мутация (renderer распознаёт для авто-повтора). */
+export function isStaleRevErrorText(text: string | null | undefined): boolean {
+  return typeof text === 'string' && text.startsWith('Board has changed')
+}
+
 export const KANBAN_CAS_MAX_ATTEMPTS = 10
 
 function casDelay(attempt: number): Promise<void> {

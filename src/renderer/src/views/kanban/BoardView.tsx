@@ -136,7 +136,10 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
 
   const reload = useCallback((): void => {
     void window.piwright.kanbanBoardGet(tab.project, boardId ?? '').then((result) => {
-      if (result.ok && result.board !== null) setBoard(result.board)
+      if (result.ok && result.board !== null) {
+        setBoard(result.board)
+        setError(null)
+      }
     })
   }, [tab.project, boardId])
 
@@ -163,8 +166,7 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
     }
   }
 
-  if (error !== null) return <div className="board-view"><div className="panel-hint">{error}</div></div>
-  if (board === null) return <div className="board-view"><div className="panel-hint">{t('Board not found')}</div></div>
+  if (board === null) return <div className="board-view"><div className="panel-hint">{error ?? t('Board not found')}</div></div>
 
   const cardById = (id: string): KanbanCard | undefined => board.cards.find((card) => card.id === id)
 
@@ -432,6 +434,7 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
           +
         </button>
       </div>
+      {error !== null && <div className="board-error-banner">{error}</div>}
       <div className="board-columns">
         {board.columns.map((column, index) => {
           const cards = board.cards.filter((card) => card.columnId === column.id).sort((a, b) => a.order - b.order)

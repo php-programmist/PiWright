@@ -5878,6 +5878,14 @@ pre.code-block {
   font-size: 11px;
 }
 
+.board-error-banner {
+  padding: 6px 12px;
+  font-size: 12px;
+  background: var(--error-bg);
+  color: var(--error-text);
+  border-bottom: 1px solid var(--border);
+}
+
 .board-columns {
   flex: 1;
   min-height: 0;

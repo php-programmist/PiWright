@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import type { KanbanBoard, KanbanCommitRef } from '../../../../shared/kanban'
+import type { KanbanBoard, KanbanCard, KanbanCommitRef } from '../../../../shared/kanban'
+import { isStaleRevErrorText } from '../../../../shared/kanban'
 import type { KanbanMutationResult, ProjectEntry } from '../../../../shared/ipc-contracts'
 import { base64FromBytes } from '../../../../shared/attachments'
 import { useGitLogStore } from '../../stores/gitlog'
@@ -132,19 +133,41 @@ export function CardPanel({
     return () => window.removeEventListener('keydown', onKey)
   }, [onRequestClose])
 
+  /** Мутация карточки с авто-повтором при устаревшем rev: пока агент пишет в доску,
+   *  перечитываем доску и повторяем дельту против свежей карточки (до 4 попыток).
+   *  null — карточка исчезла или изменений нет, apply не нужен. */
+  const runCardOp = async (
+    op: (board: KanbanBoard, card: KanbanCard) => Promise<KanbanMutationResult | null>,
+  ): Promise<KanbanMutationResult | null> => {
+    let result: KanbanMutationResult | null = null
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const { card, board } = detailsRef.current
+      if (card === undefined) return null
+      result = await op(board, card)
+      if (result === null || result.ok || !isStaleRevErrorText(result.error)) return result
+      const fresh = await window.piwright.kanbanBoardGet(project, board.id)
+      if (!fresh.ok || fresh.board === null) return result
+      const freshCard = fresh.board.cards.find((item) => item.id === cardId)
+      if (freshCard === undefined) return result
+      detailsRef.current = { ...detailsRef.current, card: freshCard, board: fresh.board }
+    }
+    return result
+  }
+
   /** Сохранение по актуальным значениям из detailsRef — можно вызывать из таймера и при размонтировании. */
   const saveDetailsNow = async (): Promise<void> => {
-    const { title, description, card, board } = detailsRef.current
-    if (card === undefined) return
-    const nextTitle = title.trim()
-    if (nextTitle === card.title && description === card.description) return
-    const result = await window.piwright.kanbanCardUpdate(project, board.id, {
-      id: card.id,
-      ...(nextTitle.length > 0 && nextTitle !== card.title ? { title: nextTitle } : {}),
-      ...(description !== card.description ? { description } : {}),
-      rev: board.rev,
+    const result = await runCardOp(async (board, card) => {
+      const nextTitle = detailsRef.current.title.trim()
+      const description = detailsRef.current.description
+      if (nextTitle === card.title && description === card.description) return null
+      return window.piwright.kanbanCardUpdate(project, board.id, {
+        id: card.id,
+        ...(nextTitle.length > 0 && nextTitle !== card.title ? { title: nextTitle } : {}),
+        ...(description !== card.description ? { description } : {}),
+        rev: board.rev,
+      })
     })
-    apply(result)
+    if (result !== null) apply(result)
   }
 
   const cancelDetailsSave = (): void => {
@@ -199,14 +222,21 @@ export function CardPanel({
   const addCardImages = (files: File[]): void => {
     void uploadFiles(files).then((uploaded) => {
       if (uploaded.length === 0) return
-      void window.piwright
-        .kanbanCardUpdate(project, board.id, { id: card.id, images: [...card.images, ...uploaded.map((item) => item.path)], rev: board.rev })
-        .then(apply)
+      const paths = uploaded.map((item) => item.path)
+      void runCardOp(async (board, card) =>
+        window.piwright.kanbanCardUpdate(project, board.id, { id: card.id, images: [...card.images, ...paths], rev: board.rev }),
+      ).then((result) => {
+        if (result !== null) apply(result)
+      })
     })
   }
 
   const removeCardImage = (path: string): void => {
-    void window.piwright.kanbanCardUpdate(project, board.id, { id: card.id, images: card.images.filter((item) => item !== path), rev: board.rev }).then(apply)
+    void runCardOp(async (board, card) =>
+      window.piwright.kanbanCardUpdate(project, board.id, { id: card.id, images: card.images.filter((item) => item !== path), rev: board.rev }),
+    ).then((result) => {
+      if (result !== null) apply(result)
+    })
   }
 
   const addCommentImages = (files: File[]): void => {
@@ -254,14 +284,17 @@ export function CardPanel({
     if (editingCommentId === null) return
     const text = editCommentText.trim()
     if (text.length === 0) return
-    const result = await window.piwright.kanbanCommentUpdate(project, board.id, {
-      cardId: card.id,
-      commentId: editingCommentId,
-      text,
-      rev: board.rev,
-    })
+    const commentId = editingCommentId
+    const result = await runCardOp((board, card) =>
+      window.piwright.kanbanCommentUpdate(project, board.id, {
+        cardId: card.id,
+        commentId,
+        text,
+        rev: board.rev,
+      }),
+    )
     cancelEditComment()
-    apply(result)
+    if (result !== null) apply(result)
   }
 
   const removeComment = async (commentId: string): Promise<void> => {
