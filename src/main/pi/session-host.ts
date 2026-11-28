@@ -871,15 +871,25 @@ export class SessionHost {
     }
   }
 
-  /** Сменить модель на живой сессии; до подъёма процесса — применится сразу после хендшейка. */
+  /** Сменить модель на живой сессии; до подъёма процесса — применится сразу после хендшейка.
+   *  До подъёма процесса уровень тоже сразу берётся запомненный за новой моделью — иначе
+   *  в контроле остаётся уровень предыдущей модели (restore из map здесь, а не после старта). */
   async setModel(key: string): Promise<PromptResult> {
     const conn = this.conn
     if (conn === null || !conn.running) {
       this.desiredModel = key
+      const remembered = this.getSettings().thinkingLevelByModel?.[key]
+      this.desiredThinkingLevel = typeof remembered === 'string' && remembered.length > 0 ? remembered : null
       this.status(this.lastState)
       return { ok: true, error: null }
     }
-    return this.applyModelKey(key)
+    const result = await this.applyModelKey(key)
+    if (result.ok && this.handshake !== null) {
+      // desiredThinkingLevel не отстаёт от живого состояния: после рестарта процесса хендшейк
+      // не должен применять уровень, выбранный для предыдущей модели.
+      this.desiredThinkingLevel = this.handshake.thinkingLevel
+    }
+    return result
   }
 
   /** set_model + обновить handshake/контекстное окно + перечитать уровни thinking. */
