@@ -850,7 +850,10 @@ function WorkflowsModal({
     })
   }
 
+  const [adding, setAdding] = useState(false)
+
   const items = board.columns.filter((column) => workflowOf(column.id) !== undefined || editColumnId === column.id)
+  const candidates = board.columns.filter((column) => workflowOf(column.id) === undefined && editColumnId !== column.id)
 
   return (
     <div
@@ -868,7 +871,7 @@ function WorkflowsModal({
         </header>
         <div className="board-modal-body">
           {items.length === 0 ? (
-            <div className="board-workflow-empty">{t('No workflows yet. Add one from a column context menu.')}</div>
+            <div className="board-workflow-empty">{t('No workflows yet.')}</div>
           ) : (
             items.map((column) => {
               const workflow = workflowOf(column.id)
@@ -928,6 +931,40 @@ function WorkflowsModal({
                 </div>
               )
             })
+          )}
+          {adding ? (
+            <div className="board-workflow-add">
+              <select
+                autoFocus
+                value=""
+                onChange={(e) => {
+                  setAdding(false)
+                  if (e.target.value === '') return
+                  setEditColumnId(e.target.value)
+                  setDraft('')
+                }}
+              >
+                <option value="">{t('Column')}</option>
+                {candidates.map((column) => (
+                  <option key={column.id} value={column.id}>
+                    {column.name}
+                  </option>
+                ))}
+              </select>
+              <button onClick={() => setAdding(false)}>{t('Cancel')}</button>
+            </div>
+          ) : (
+            candidates.length > 0 && (
+              <button
+                className="board-workflow-add-btn"
+                onClick={() => {
+                  setEditColumnId(null)
+                  setAdding(true)
+                }}
+              >
+                {t('Add workflow')}
+              </button>
+            )
           )}
         </div>
       </div>

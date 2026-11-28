@@ -6348,9 +6348,24 @@ pre.code-block {
 }
 
 .board-workflow-foot {
+  display: flex;
   flex-direction: row;
   justify-content: flex-end;
   gap: 8px;
+  margin-top: 4px;
+}
+
+.board-workflow-add {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.board-workflow-add-btn {
+  margin-top: 4px;
+  align-self: flex-start;
 }
 
 .board-feed {

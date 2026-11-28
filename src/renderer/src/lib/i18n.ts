@@ -424,7 +424,7 @@ const RU: Record<string, string> = {
   'Workflows': 'Воркфлоу',
   'Add workflow': 'Добавить workflow',
   'Delete workflow': 'Удалить workflow',
-  'No workflows yet. Add one from a column context menu.': 'Воркфлоу пока нет — добавьте через меню колонки.',
+  'No workflows yet.': 'Воркфлоу пока нет.',
   'Column name': 'Название колонки',
   'Rename column': 'Переименовать колонку (двойной клик)',
   'Delete column "{name}"? Cards move to Backlog.': 'Удалить колонку «{name}»? Карточки переедут в Backlog.',
