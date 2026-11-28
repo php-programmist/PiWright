@@ -230,7 +230,10 @@ export class RemoteBridge {
     }
     this.startError = null
     this.retryDelayMs = 0
-    this.rpcWs?.closeConnections()
+    // Соединения rpcWs закрываем только когда мост владел сервером: rpcWs общий (headless
+    // отдаёт через него веб-UI на своём порту) — при незапущенном мосте чужие соединения
+    // трогать нельзя, иначе любой settings:set роняет веб-сессии (порт занят → ретраи).
+    if (this.server !== null) this.rpcWs?.closeConnections()
     this.server?.stop()
     this.server = null
   }

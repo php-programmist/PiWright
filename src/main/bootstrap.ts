@@ -83,7 +83,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
   const router = new RpcRouter()
   const events = new EventBroadcaster()
   const settings = new SettingsService(join(host.userDataPath, 'settings.json'))
-  const secretCodec = host.secretCodec ?? createSecretCodec()
+  const secretCodec = host.secretCodec ?? createSecretCodec(undefined, join(host.userDataPath, 'secrets.key'))
   initSshService(
     host.userDataPath,
     (value) => secretCodec.encrypt(value),

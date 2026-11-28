@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { connectWsRpc } from '../src/renderer/src/api/ws-rpc'
+import { RPC_MAX_MESSAGE_BYTES } from '../src/shared/rpc-transport'
 import type { WsLike } from '../src/renderer/src/api/ws-rpc'
 
 /** Фейковый браузерный WebSocket: тест управляет доставкой кадров вручную. */
@@ -104,6 +105,17 @@ describe('connectWsRpc', () => {
     socket.closeFromServer()
     await expect(call).rejects.toThrow('RPC connection is closed')
     await expect(transport.invoke('settings:get')).rejects.toThrow('RPC connection is closed')
+    close()
+  })
+
+  it('rejects oversize invokes locally without touching the socket', async () => {
+    const socket = fakeSocket()
+    const pending = connectWsRpc('ws://x/rpc', () => socket)
+    socket.serverSend(hello())
+    const { transport, close } = await pending
+    const big = 'x'.repeat(RPC_MAX_MESSAGE_BYTES + 1)
+    await expect(transport.invoke('attachments:put', big)).rejects.toThrow('Request is too large')
+    expect(socket.outgoing).toEqual([])
     close()
   })
 

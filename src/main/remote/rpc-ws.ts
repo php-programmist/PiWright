@@ -10,13 +10,20 @@ import type {
   RpcPlatform,
   RpcResultFrame
 } from '../../shared/rpc-transport'
+import { RPC_MAX_MESSAGE_BYTES } from '../../shared/rpc-transport'
+import {
+  FILES_REVEAL_CHANNEL,
+  MCP_REVEAL_CHANNEL,
+  MODELS_REVEAL_CHANNEL,
+  PROJECTS_REVEAL_CHANNEL,
+  SETTINGS_REVEAL_CHANNEL,
+  SHELL_OPEN_EXTERNAL_CHANNEL,
+  SKILLS_REVEAL_CHANNEL
+} from '../../shared/ipc-contracts'
 import type { EventBroadcaster } from '../ipc/events'
 import type { RpcRouter } from '../ipc/router'
 import { WsConnection } from './ws'
 import { errorMessage } from '../../shared/errors'
-
-/** Лимит кадра запроса: вложения канбан/промптов уходят base64 (2 МиБ ws.ts мало). */
-export const RPC_MAX_MESSAGE_BYTES = 64 * 1024 * 1024
 
 export type RpcUpgradeHandler = (req: IncomingMessage, socket: Socket) => void
 
@@ -33,6 +40,23 @@ export interface RpcWsAttachment {
   closeConnections(): void
   /** Снять event-sink и закрыть соединения (остановка приложения). */
   dispose(): void
+}
+
+/** Каналы, открывающие файловый менеджер/браузер на машине хоста: удалённому (не loopback)
+ *  WS-клиенту запрещены — гейтинг в UI (canReveal) не защита, а удобство. */
+const LOCAL_ONLY_CHANNELS: ReadonlySet<string> = new Set([
+  FILES_REVEAL_CHANNEL,
+  MCP_REVEAL_CHANNEL,
+  MODELS_REVEAL_CHANNEL,
+  PROJECTS_REVEAL_CHANNEL,
+  SETTINGS_REVEAL_CHANNEL,
+  SHELL_OPEN_EXTERNAL_CHANNEL,
+  SKILLS_REVEAL_CHANNEL
+])
+
+function isLoopbackPeer(remoteAddress: string | undefined): boolean {
+  if (remoteAddress === undefined) return false
+  return remoteAddress === '::1' || remoteAddress.startsWith('127.') || remoteAddress === '::ffff:127.0.0.1'
 }
 
 export function attachRpcWs(options: RpcWsOptions): RpcWsAttachment {
@@ -52,11 +76,12 @@ export function attachRpcWs(options: RpcWsOptions): RpcWsAttachment {
   const hello: RpcHelloFrame = { t: 'hello', platform: options.platform, version: options.appVersion }
 
   const upgrade: RpcUpgradeHandler = (_req, socket) => {
+    const local = isLoopbackPeer(socket.remoteAddress)
     const connection = new WsConnection(
       nextSeq++,
       socket,
       (text) => {
-        void handleText(connection, text)
+        void handleText(connection, text, local)
       },
       () => connections.delete(connection),
       RPC_MAX_MESSAGE_BYTES
@@ -65,7 +90,7 @@ export function attachRpcWs(options: RpcWsOptions): RpcWsAttachment {
     connection.send(JSON.stringify(hello))
   }
 
-  async function handleText(connection: WsConnection, text: string): Promise<void> {
+  async function handleText(connection: WsConnection, text: string, local: boolean): Promise<void> {
     let parsed: unknown
     try {
       parsed = JSON.parse(text)
@@ -82,6 +107,10 @@ export function attachRpcWs(options: RpcWsOptions): RpcWsAttachment {
       return
     }
     const args = Array.isArray(frame['args']) ? frame['args'] : []
+    if (!local && LOCAL_ONLY_CHANNELS.has(channel)) {
+      sendFrame(connection, { t: 'result', id, ok: false, error: 'Channel is available only on the host machine' })
+      return
+    }
     try {
       const value = await options.router.invoke(channel, args)
       sendFrame(connection, { t: 'result', id, ok: true, value: value ?? null })

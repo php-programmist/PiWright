@@ -7,6 +7,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createFileSecretCodec } from '../src/main/secrets/file-codec'
+import { createSecretCodec, type SafeStorageLike } from '../src/main/secrets/secret-codec'
 import { hostBrowseRoot, listHostDir, parentOf } from '../src/main/files/host-dirs'
 import { KanbanThemeService } from '../src/main/kanban/kanban-theme-service'
 import { saveSoundFile } from '../src/main/sounds/sounds'
@@ -66,6 +67,29 @@ describe('file secret codec (headless)', () => {
       const stat = await fs.stat(keyFile)
       expect(stat.mode & 0o077).toBe(0)
     }
+  })
+})
+
+describe('secret codec interop (desktop ↔ headless)', () => {
+  const safeStub: SafeStorageLike = {
+    isEncryptionAvailable: () => true,
+    encryptString: (value) => Buffer.from(`DPAPI:${value}`, 'utf8'),
+    decryptString: () => {
+      throw new Error('not a safeStorage blob')
+    }
+  }
+
+  it('desktop codec decrypts enc1 blobs written by the headless codec with the same key file', () => {
+    const keyFile = join(root, 'secrets.key')
+    const blob = createFileSecretCodec(keyFile).encrypt('shared-secret')
+    expect(createSecretCodec(safeStub, keyFile).decrypt(blob)).toBe('shared-secret')
+  })
+
+  it('desktop codec fails with a clear error when the enc1 key file is missing or not configured', () => {
+    const keyFile = join(root, 'secrets.key')
+    const blob = createFileSecretCodec(keyFile).encrypt('shared-secret')
+    expect(() => createSecretCodec(safeStub, join(root, 'missing.key')).decrypt(blob)).toThrow(/key file is missing/)
+    expect(() => createSecretCodec(safeStub).decrypt(blob)).toThrow(/no key file configured/)
   })
 })
 

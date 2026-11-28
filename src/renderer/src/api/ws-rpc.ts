@@ -7,6 +7,7 @@ import type {
   RpcServerFrame,
   RpcTransport
 } from '../../../shared/rpc-transport'
+import { RPC_MAX_MESSAGE_BYTES } from '../../../shared/rpc-transport'
 
 /** Минимальный интерфейс сокета (структурно — браузерный WebSocket). */
 export interface WsLike {
@@ -54,6 +55,7 @@ export function connectWsRpc(
     let nextId = 1
     let settled = false
     let closed = false
+    const encoder = new TextEncoder()
 
     const fail = (err: Error): void => {
       if (settled) return
@@ -131,9 +133,22 @@ export function connectWsRpc(
           }
           const id = nextId++
           const request: RpcClientFrame = { t: 'invoke', id, channel, args }
+          let text: string
+          try {
+            text = JSON.stringify(request)
+          } catch (err) {
+            rejectInvoke(err instanceof Error ? err : new Error(String(err)))
+            return
+          }
+          // Пре-чек размера: сервер закрывает сокет на кадре сверх лимита — отклоняем запрос
+          // локально, чтобы большая вложка не роняла всю сессию.
+          if (encoder.encode(text).length > RPC_MAX_MESSAGE_BYTES) {
+            rejectInvoke(new Error('Request is too large (limit is 64 MiB)'))
+            return
+          }
           pending.set(id, { resolve: resolveInvoke, reject: rejectInvoke })
           try {
-            socket.send(JSON.stringify(request))
+            socket.send(text)
           } catch (err) {
             pending.delete(id)
             rejectInvoke(err instanceof Error ? err : new Error(String(err)))

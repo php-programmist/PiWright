@@ -554,6 +554,7 @@ function NotificationsTab({
   const browseSound = async (key: keyof NotificationSounds): Promise<void> => {
     const res = await window.piwright.soundsChoose()
     if (res.ok && res.path.length > 0) updateSounds({ [key]: res.path })
+    else if (!res.ok && res.error !== null) window.alert(res.error)
   }
 
   const saveToken = async (): Promise<void> => {

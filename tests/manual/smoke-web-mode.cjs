@@ -135,6 +135,18 @@ async function main() {
     }, [projectRoot, Buffer.from('hello', 'utf8').toString('base64')])
     check('attachment put over WS', attachResult.ok === true)
 
+    // 4b. Oversize: серверный cap вложений — аккуратный отказ, соединение живо
+    const oversize = Buffer.alloc(33 * 1024 * 1024).toString('base64')
+    const oversizeResult = await page.evaluate(async ([dir, b64]) => {
+      const settings = await window.piwright.getSettings()
+      const project = settings.projects.find((p) => p.dir === dir)
+      if (project === undefined) return { ok: false, error: 'project not found' }
+      return window.piwright.putAttachment(project, 'big.bin', b64)
+    }, [projectRoot, oversize])
+    check('oversize attachment rejected gracefully', oversizeResult.ok === false && /too large/.test(String(oversizeResult.error)))
+    const afterOversize = await page.evaluate(() => window.piwright.getSettings().then((s) => s.projects.length))
+    check('connection alive after oversize', afterOversize >= 1)
+
     // 5. Ссылки: веб-оверрайд открывает window.open, не нативный shell
     const externalResult = await page.evaluate(() => window.piwright.shellOpenExternal('https://example.com/'))
     check('open external via window.open', externalResult.ok === true)
@@ -154,6 +166,14 @@ async function main() {
       await page2.waitForSelector('.settings-head', { timeout: 10000 })
       await page2.waitForTimeout(500)
       check('reveal hidden from LAN host', (await page2.locator('.settings-head button:has-text("Open configuration file")').count()) === 0)
+      // Серверный гейтинг: reveal-канал с LAN отклонён, соединение после отказа живо
+      const lanReveal = await page2.evaluate(() => window.piwright.revealSettings().then(
+        (r) => ({ ok: r.ok, error: r.error }),
+        (err) => ({ ok: false, error: String(err) })
+      ))
+      check('reveal channel rejected from LAN', lanReveal.ok === false && /host machine|only on the host/i.test(String(lanReveal.error)))
+      const lanAlive = await page2.evaluate(() => window.piwright.getSettings().then((s) => typeof s === 'object'))
+      check('connection alive after LAN rejection', lanAlive === true)
       // На localhost та же кнопка видна
       await page.click('button[title="Settings"]')
       await page.waitForSelector('.settings-head', { timeout: 10000 })

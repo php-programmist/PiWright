@@ -2,6 +2,7 @@
  *  <input type=file> + upload по существующим каналам, Blob-download, window.open.
  *  Оборачивается только WS-транспорт (ensure-piwright); компоненты остаются транспорт-слепыми. */
 import { base64FromBytes } from '../../../shared/attachments'
+import { errorMessage } from '../../../shared/errors'
 import type { AttachmentResult, GitOpResult, KanbanThemeImportResult, PiWrightApi } from '../../../shared/ipc-contracts'
 
 function pickFile(accept: string): Promise<File | null> {
@@ -27,18 +28,28 @@ function downloadText(name: string, text: string, mime = 'application/json'): vo
 const cancelledAttachment: AttachmentResult = { ok: false, error: 'cancelled', name: '', isImage: false, ref: '', dataUrl: '' }
 const cancelledThemes: KanbanThemeImportResult = { ok: false, error: 'cancelled', themes: [], imported: 0, skipped: 0 }
 
+/** Отказ транспорта (кадр сверх лимита, разрыв соединения) — обычный ошибочный результат,
+ *  а не необработанное исключение в компоненте. */
+async function asResult<T>(run: () => Promise<T>, cancelled: T): Promise<T> {
+  try {
+    return await run()
+  } catch (err) {
+    return { ...cancelled, ok: false, error: errorMessage(err) }
+  }
+}
+
 export function withWebOverrides(api: PiWrightApi): PiWrightApi {
   return {
     ...api,
     async chooseAttachment(project) {
       const file = await pickFile('')
       if (file === null) return cancelledAttachment
-      return api.putAttachment(project, file.name, base64FromBytes(new Uint8Array(await file.arrayBuffer())))
+      return asResult(async () => api.putAttachment(project, file.name, base64FromBytes(new Uint8Array(await file.arrayBuffer()))), cancelledAttachment)
     },
     async kanbanThemeImport() {
       const file = await pickFile('.json,application/json')
       if (file === null) return cancelledThemes
-      return api.kanbanThemeImportData(await file.text())
+      return asResult(async () => api.kanbanThemeImportData(await file.text()), cancelledThemes)
     },
     async kanbanThemeExport(id) {
       const result = await api.kanbanThemeExportData(id)
@@ -49,7 +60,7 @@ export function withWebOverrides(api: PiWrightApi): PiWrightApi {
     async soundsChoose() {
       const file = await pickFile('.wav,.aif,.aiff,.au,audio/wav,audio/aiff,audio/basic')
       if (file === null) return { ok: false, error: null, path: '' }
-      return api.soundsUpload(file.name, base64FromBytes(new Uint8Array(await file.arrayBuffer())))
+      return asResult(async () => api.soundsUpload(file.name, base64FromBytes(new Uint8Array(await file.arrayBuffer()))), { ok: false, error: null, path: '' })
     },
     async shellOpenExternal(url): Promise<GitOpResult> {
       if (typeof url !== 'string' || !/^(https?:\/\/|mailto:)/i.test(url.trim())) return { ok: false, error: 'Invalid url' }

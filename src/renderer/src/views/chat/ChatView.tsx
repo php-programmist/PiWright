@@ -19,6 +19,7 @@ import { useSessionsStore } from '../../stores/sessions'
 import { useTabsStore, parentTabKey } from '../../stores/tabs'
 import { cacheHitOf } from '../../../../shared/agent-events'
 import { base64FromBytes, isImageFilePath, removeAttachmentRef, splitAttachmentRefs } from '../../../../shared/attachments'
+import { errorMessage } from '../../../../shared/errors'
 import { PLAN_WIDGET_KEY, TODO_WIDGET_KEY, parseTodoLines } from '../../../../shared/todo'
 import { useT } from '../../lib/i18n'
 import { stopSession } from '../../lib/worktree-cleanup'
@@ -782,7 +783,12 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
   }
 
   const addAttachment = (res: AttachmentResult): void => {
-    if (!res.ok) return
+    if (!res.ok) {
+      if (res.error !== null && res.error !== 'cancelled') {
+        applyEvent({ hostId: activeHostId, event: { type: 'turn_error', message: res.error } })
+      }
+      return
+    }
     if (res.isImage) {
       setPendingImages((v) => [...v, { name: res.name, ref: res.ref, dataUrl: res.dataUrl }])
     }
@@ -796,9 +802,13 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
 
   const saveAttachmentFile = async (file: File): Promise<void> => {
     if (project === null) return
-    const bytes = new Uint8Array(await file.arrayBuffer())
-    const res = await window.piwright.putAttachment(project, file.name.length > 0 ? file.name : 'pasted.png', base64FromBytes(bytes))
-    addAttachment(res)
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer())
+      const res = await window.piwright.putAttachment(project, file.name.length > 0 ? file.name : 'pasted.png', base64FromBytes(bytes))
+      addAttachment(res)
+    } catch (err) {
+      addAttachment({ ok: false, error: errorMessage(err), name: '', isImage: false, ref: '', dataUrl: '' })
+    }
   }
 
   const removeImage = (img: PendingImage): void => {

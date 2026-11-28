@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { attachmentRef, base64FromBytes, imageMimeTypeForExtension, isImageFilePath, removeAttachmentRef, sanitizeAttachmentName, splitAttachmentRefs } from '../src/shared/attachments'
-import { putAttachment, readAttachmentImages } from '../src/main/attachments/attachments'
+import { MAX_ATTACHMENT_BYTES, putAttachment, readAttachmentImages } from '../src/main/attachments/attachments'
 
 const SETTINGS = { ...DEFAULT_SETTINGS }
 import { DEFAULT_SETTINGS } from '../src/main/settings/settings'
@@ -129,6 +129,12 @@ describe('putAttachment', () => {
     const gitignore = await fs.readFile(join(projectDir, '.gitignore'), 'utf8')
     expect(gitignore).toContain('.pi/attachments/')
     await expect(fs.readFile(join(wtDir, '.gitignore'), 'utf8')).rejects.toThrow()
+  })
+  it('rejects payloads over the size cap', async () => {
+    const big = Buffer.alloc(MAX_ATTACHMENT_BYTES + 1).toString('base64')
+    const res = await putAttachment(project(), SETTINGS, 'big.bin', big)
+    expect(res.ok).toBe(false)
+    expect(res.error).toMatch(/too large/)
   })
 })
 

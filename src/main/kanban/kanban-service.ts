@@ -53,6 +53,7 @@ import { buildBashCommand, buildWslSpawnArgs } from '../pi/backends/shell'
 import { listWslDistros, wslPathFor } from '../pi/backends/wsl'
 import { getSshService } from '../ssh/ssh-service'
 import { getProjectFs, type ProjectFs } from '../fs/project-fs'
+import { MAX_ATTACHMENT_BYTES } from '../attachments/attachments'
 import { errorMessage } from '../../shared/errors'
 
 const GITIGNORE_ENTRY = '.piwright/kanban/attachments/'
@@ -611,6 +612,9 @@ export class KanbanService {
       const ext = base.includes('.') ? base.slice(base.lastIndexOf('.')) : ''
       const stem = ext.length > 0 ? base.slice(0, -ext.length) : base
       const bytes = Buffer.from(base64, 'base64')
+      if (bytes.length > MAX_ATTACHMENT_BYTES) {
+        return { ok: false, error: 'Attachment is too large (limit is 32 MiB)', name: '', path: '' }
+      }
       let name = base
       for (let i = 1; i < 1000; i += 1) {
         if (await pfs.createExclusive(pfs.join(dir, name), bytes)) {

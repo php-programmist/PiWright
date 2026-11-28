@@ -6,14 +6,15 @@ import { attachRpcWs } from '../src/main/remote/rpc-ws'
 import { WsConnection } from '../src/main/remote/ws'
 import { EventBroadcaster } from '../src/main/ipc/events'
 import { RpcRouter } from '../src/main/ipc/router'
+import { FILES_REVEAL_CHANNEL } from '../src/shared/ipc-contracts'
 import type { RpcServerFrame } from '../src/shared/rpc-transport'
 
 /** Фейковый net.Socket: собирает исходящие кадры, входящие — через push(bytes). */
-function fakeSocket(): Socket & { written: Buffer[]; push(bytes: Buffer): void; closeFromPeer(): void } {
+function fakeSocket(peer = '127.0.0.1'): Socket & { written: Buffer[]; push(bytes: Buffer): void; closeFromPeer(): void } {
   const written: Buffer[] = []
   const handlers = new Map<string, Array<(...args: unknown[]) => void>>()
   const socket = {
-    remoteAddress: '127.0.0.1',
+    remoteAddress: peer,
     written,
     on(event: string, cb: (...args: unknown[]) => void): void {
       const list = handlers.get(event) ?? []
@@ -224,6 +225,33 @@ describe('attachRpcWs', () => {
     rpc.dispose()
     events.emit('pi:status', {})
     expect(decodeServerFrames(socket.written).every((f) => f.t === 'hello')).toBe(true)
+  })
+
+  it('rejects local-only channels for non-loopback peers, allows loopback', async () => {
+    const router = new RpcRouter()
+    const events = new EventBroadcaster()
+    const rpc = attachRpcWs({ router, events, platform: 'linux', appVersion: '1' })
+    router.handle(FILES_REVEAL_CHANNEL, () => ({ ok: true, error: null }))
+    const remoteSocket = fakeSocket('203.0.113.7')
+    rpc.upgrade({} as IncomingMessage, remoteSocket)
+    remoteSocket.push(encodeClientFrame(JSON.stringify({ t: 'invoke', id: 1, channel: FILES_REVEAL_CHANNEL, args: [] })))
+    await vi.waitFor(() => {
+      expect(decodeServerFrames(remoteSocket.written).some((f) => f.t === 'result')).toBe(true)
+    })
+    expect(decodeServerFrames(remoteSocket.written)).toContainEqual({
+      t: 'result',
+      id: 1,
+      ok: false,
+      error: 'Channel is available only on the host machine'
+    })
+    const localSocket = fakeSocket('127.0.0.1')
+    rpc.upgrade({} as IncomingMessage, localSocket)
+    localSocket.push(encodeClientFrame(JSON.stringify({ t: 'invoke', id: 2, channel: FILES_REVEAL_CHANNEL, args: [] })))
+    await vi.waitFor(() => {
+      expect(decodeServerFrames(localSocket.written).some((f) => f.t === 'result')).toBe(true)
+    })
+    expect(decodeServerFrames(localSocket.written)).toContainEqual({ t: 'result', id: 2, ok: true, value: { ok: true, error: null } })
+    rpc.dispose()
   })
 
   it('accepts frames larger than the phone limit (attachments base64)', async () => {

@@ -12,6 +12,9 @@ import { errorMessage } from '../../shared/errors'
 
 const GITIGNORE_ENTRY = '.pi/attachments/'
 
+/** Потолок вложения (base64 приходит по WS-кадру 64 МиБ): декодированный файл не больше 32 МиБ. */
+export const MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024
+
 /** Корень хранилища вложений: общая папка корня репо — у worktree-сессий вложения не должны
  *  пропадать вместе с удалением worktree, поэтому пишем в `<root>/.pi/attachments/`. */
 function attachmentsBaseDir(project: ProjectEntry): string {
@@ -75,11 +78,15 @@ async function ensureGitignore(pfs: ProjectFs, project: ProjectEntry): Promise<v
 /** Сохранить вложение из renderer (paste картинки — base64). */
 export async function putAttachment(project: ProjectEntry, settings: Settings, suggestedName: string, base64: string): Promise<AttachmentResult> {
   try {
+    const data = Buffer.from(base64, 'base64')
+    if (data.length > MAX_ATTACHMENT_BYTES) {
+      return { ok: false, error: 'Attachment is too large (limit is 32 MiB)', name: '', isImage: false, ref: '', dataUrl: '' }
+    }
     const pfs = getProjectFs(project, settings)
     const dir = attachmentsDir(pfs, project)
     await pfs.mkdir(dir, { recursive: true })
     const name = await nextName(pfs, dir, suggestedName)
-    await pfs.writeFile(pfs.join(dir, name), Buffer.from(base64, 'base64'))
+    await pfs.writeFile(pfs.join(dir, name), data)
     await ensureGitignore(pfs, project)
     return await result(pfs, project, dir, name)
   } catch (err) {
