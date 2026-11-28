@@ -14,7 +14,10 @@ import { KANBAN_BUILTIN_THEMES } from '../src/shared/kanban-theme'
 
 const updater = vi.hoisted(() => ({ app: undefined as unknown }))
 
-vi.mock('electron', () => ({ app: updater.app }))
+vi.mock('../src/main/electron-optional', () => ({
+  optionalElectron: () => (updater.app === undefined ? null : { app: updater.app }),
+  optionalElectronUpdater: () => null
+}))
 
 let root: string
 

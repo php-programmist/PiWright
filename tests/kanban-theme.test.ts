@@ -26,13 +26,15 @@ const dialogs = vi.hoisted(() => ({
   canceledSave: false
 }))
 
-vi.mock('electron', () => ({
-  dialog: {
-    showOpenDialog: async () =>
-      dialogs.canceledOpen ? { canceled: true, filePaths: [] } : { canceled: false, filePaths: [dialogs.openPath] },
-    showSaveDialog: async () =>
-      dialogs.canceledSave ? { canceled: true } : { canceled: false, filePath: dialogs.savePath }
-  }
+vi.mock('../src/main/electron-optional', () => ({
+  optionalElectron: () => ({
+    dialog: {
+      showOpenDialog: async () =>
+        dialogs.canceledOpen ? { canceled: true, filePaths: [] } : { canceled: false, filePaths: [dialogs.openPath] },
+      showSaveDialog: async () =>
+        dialogs.canceledSave ? { canceled: true } : { canceled: false, filePath: dialogs.savePath }
+    }
+  })
 }))
 
 function theme(overrides: Partial<KanbanTheme> = {}): KanbanTheme {

@@ -4,17 +4,22 @@
  *  установка — в два шага: «Скачать», затем «Перезапустить, чтобы обновить» (quitAndInstall
  *  только по явному клику). Версия, скрытая «Не предлагать эту версию»,
  *  не показывается до выхода более новой. */
-import { app } from 'electron'
-import { autoUpdater } from 'electron-updater'
+import { optionalElectron, optionalElectronUpdater, type ElectronModule } from './electron-optional'
 import { DEFAULT_SETTINGS } from './settings/settings'
 import type { SettingsService } from './settings/settings'
 import type { UpdateStatus } from '../shared/ipc-contracts'
 
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000
 
-/** В headless-хосте (чистый node) import из 'electron' даёт undefined — апдейтер недоступен.
+/** В headless-хосте (чистый node) модуля 'electron' нет — апдейтер недоступен.
  *  Веб-режим обновляется перезапуском сервера; проверка версий — changelog-канал (fetch API). */
-const electronApp = app as typeof app | undefined
+function electronApp(): ElectronModule['app'] | null {
+  return optionalElectron()?.app ?? null
+}
+
+function electronAutoUpdater(): ReturnType<typeof optionalElectronUpdater> {
+  return optionalElectronUpdater()
+}
 
 let status: UpdateStatus = { availableVersion: null, phase: 'idle' }
 let notify: ((status: UpdateStatus) => void) | null = null
@@ -40,7 +45,9 @@ export function startAutoUpdater(
   onStatus: (status: UpdateStatus) => void
 ): void {
   notify = onStatus
-  if (electronApp === undefined || !electronApp.isPackaged) return
+  const app = electronApp()
+  const autoUpdater = electronAutoUpdater()
+  if (app === null || autoUpdater === null || !app.isPackaged) return
   const url = getUpdateUrl().trim() || DEFAULT_SETTINGS.updateUrl
   if (url.length === 0) return
   try {
@@ -72,7 +79,9 @@ export function getUpdateStatus(): UpdateStatus {
 
 /** Кнопка «Скачать»: загрузка вручную, после — фаза downloaded и кнопка перезапуска. */
 export function downloadUpdate(): UpdateStatus {
-  if (electronApp === undefined || !electronApp.isPackaged || status.availableVersion === null || status.phase !== 'idle') return status
+  const app = electronApp()
+  const autoUpdater = electronAutoUpdater()
+  if (app === null || autoUpdater === null || !app.isPackaged || status.availableVersion === null || status.phase !== 'idle') return status
   setStatus({ ...status, phase: 'downloading' })
   void autoUpdater.downloadUpdate().catch(() => {})
   return status
@@ -80,7 +89,9 @@ export function downloadUpdate(): UpdateStatus {
 
 /** Кнопка «Перезапустить, чтобы обновить»: выход и установка уже скачанного обновления. */
 export function installUpdate(): UpdateStatus {
-  if (electronApp === undefined || !electronApp.isPackaged || status.phase !== 'downloaded') return status
+  const app = electronApp()
+  const autoUpdater = electronAutoUpdater()
+  if (app === null || autoUpdater === null || !app.isPackaged || status.phase !== 'downloaded') return status
   autoUpdater.quitAndInstall()
   return status
 }
@@ -97,7 +108,8 @@ export function dismissUpdate(settings: SettingsService): UpdateStatus {
 /** Только dev (smoke): эмуляция найденного обновления тем же путём, что реальное событие;
  *  phase 'downloaded' — эмуляция завершённой загрузки (в dev downloadUpdate не работает). */
 export function emitDevUpdate(version: string | null, settings: SettingsService, phase: 'idle' | 'downloaded' = 'idle'): UpdateStatus {
-  if (electronApp === undefined || electronApp.isPackaged) return status
+  const app = electronApp()
+  if (app === null || app.isPackaged) return status
   if (version === null) setStatus({ availableVersion: null, phase: 'idle' })
   else handleAvailable(version, settings)
   if (phase === 'downloaded' && status.availableVersion !== null) setStatus({ ...status, phase: 'downloaded' })

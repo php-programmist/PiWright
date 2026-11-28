@@ -4,8 +4,9 @@
  *  Расшифровка понимает оба формата: без префикса — safeStorage, с 'b64:' — фолбэк
  *  (keyring мог появиться после записи фолбэка). В headless-хосте (чистый node,
  *  веб-режим) safeStorage недоступен — кодек работает только с фолбэк-форматом.
- *  В CJS-сборке import из 'electron' в node даёт undefined — проверяется явно. */
-import { safeStorage } from 'electron'
+ *  Модуль 'electron' резолвится лениво (см. electron-optional): статический импорт убил бы
+ *  общий чанк в чистом node (MODULE_NOT_FOUND). */
+import { optionalElectron } from '../electron-optional'
 
 /** Минимальный интерфейс safeStorage (инжектится в тестах). */
 export interface SafeStorageLike {
@@ -21,10 +22,11 @@ export interface SecretCodec {
   decrypt(buffer: Buffer): string
 }
 
-export function createSecretCodec(safe: SafeStorageLike | undefined = safeStorage): SecretCodec {
+export function createSecretCodec(safe?: SafeStorageLike): SecretCodec {
+  const storage = safe ?? optionalElectron()?.safeStorage
   return {
     encrypt(value: string): Buffer {
-      if (safe !== undefined && safe.isEncryptionAvailable()) return safe.encryptString(value)
+      if (storage !== undefined && storage.isEncryptionAvailable()) return storage.encryptString(value)
       return Buffer.from(FALLBACK_PREFIX + Buffer.from(value, 'utf8').toString('base64'), 'utf8')
     },
     decrypt(buffer: Buffer): string {
@@ -32,8 +34,8 @@ export function createSecretCodec(safe: SafeStorageLike | undefined = safeStorag
       if (text.startsWith(FALLBACK_PREFIX)) {
         return Buffer.from(text.slice(FALLBACK_PREFIX.length), 'base64').toString('utf8')
       }
-      if (safe === undefined) throw new Error('Secret was encrypted with safeStorage — unavailable in node host')
-      return safe.decryptString(buffer)
+      if (storage === undefined) throw new Error('Secret was encrypted with safeStorage — unavailable in node host')
+      return storage.decryptString(buffer)
     }
   }
 }

@@ -1,7 +1,7 @@
 /** KanbanThemeService: пользовательские темы досок в `%APPDATA%\PiWright\kanban-themes.json`.
  *  Дефолтные темы живут в коде (shared/kanban-theme.ts), здесь — только импортированные.
  *  Импорт/экспорт — через нативные диалоги (как выбор звуков в sounds.ts). */
-import { dialog } from 'electron'
+import { optionalElectron } from '../electron-optional'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, extname } from 'node:path'
 import type { KanbanThemeExportDataResult, KanbanThemeExportResult, KanbanThemeImportResult, KanbanThemeListResult } from '../../shared/ipc-contracts'
@@ -73,11 +73,11 @@ export class KanbanThemeService {
   /** Диалог «Открыть» → разбор JSON (одна тема, массив или { version, themes }) → слияние в файл. */
   async importWithDialog(): Promise<KanbanThemeImportResult> {
     const failed: KanbanThemeImportResult = { ok: false, error: null, themes: [], imported: 0, skipped: 0 }
-    const result = await dialog.showOpenDialog({
+    const result = await optionalElectron()?.dialog.showOpenDialog({
       properties: ['openFile'],
       filters: [{ name: 'JSON', extensions: ['json'] }]
     })
-    if (result.canceled || result.filePaths.length === 0) return { ...failed, error: 'cancelled' }
+    if (result === undefined || result.canceled || result.filePaths.length === 0) return { ...failed, error: 'cancelled' }
     const source = result.filePaths[0]
     try {
       if (statSync(source).size > MAX_THEME_FILE_BYTES) return { ...failed, error: 'Theme file is too large' }
@@ -117,11 +117,11 @@ export class KanbanThemeService {
     const payload = this.exportPayload(id)
     if (payload === null) return { ...failed, error: 'Theme not found' }
     const suggested = id === '*' ? 'kanban-themes.json' : `${id}.json`
-    const result = await dialog.showSaveDialog({
+    const result = await optionalElectron()?.dialog.showSaveDialog({
       defaultPath: suggested,
       filters: [{ name: 'JSON', extensions: ['json'] }]
     })
-    if (result.canceled || result.filePath === undefined) return { ...failed, error: 'cancelled' }
+    if (result === undefined || result.canceled || result.filePath === undefined) return { ...failed, error: 'cancelled' }
     const target = extname(result.filePath).length === 0 ? `${result.filePath}.json` : result.filePath
     try {
       mkdirSync(dirname(target), { recursive: true })

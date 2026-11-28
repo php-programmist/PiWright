@@ -9,7 +9,9 @@ const SETTINGS = { ...DEFAULT_SETTINGS }
 import { DEFAULT_SETTINGS } from '../src/main/settings/settings'
 import type { ProjectEntry } from '../src/shared/ipc-contracts'
 
-vi.mock('electron', () => ({ dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) } }))
+vi.mock('../src/main/electron-optional', () => ({
+  optionalElectron: () => ({ dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) } })
+}))
 
 let projectDir = ''
 const project = (): ProjectEntry => ({ kind: 'native', dir: projectDir })

@@ -1,6 +1,6 @@
 /** Звуковые файлы уведомлений: чтение для renderer (Audio + data URL), выбор диалогом
  *  и загрузка из браузера (веб-режим). Форматы как в jb-pi NotificationSounds: wav/aif/aiff/au. */
-import { dialog } from 'electron'
+import { optionalElectron } from '../electron-optional'
 import { promises as fs } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import type { SoundReadResult } from '../../shared/ipc-contracts'
@@ -35,11 +35,11 @@ export async function readSoundFile(path: string): Promise<SoundReadResult> {
 }
 
 export async function chooseSoundFile(): Promise<{ ok: boolean; error: string | null; path: string }> {
-  const result = await dialog.showOpenDialog({
+  const result = await optionalElectron()?.dialog.showOpenDialog({
     properties: ['openFile'],
     filters: [{ name: 'Audio files', extensions: ['wav', 'aif', 'aiff', 'au'] }]
   })
-  if (result.canceled || result.filePaths.length === 0) return { ok: false, error: null, path: '' }
+  if (result === undefined || result.canceled || result.filePaths.length === 0) return { ok: false, error: null, path: '' }
   return { ok: true, error: null, path: result.filePaths[0] }
 }
 

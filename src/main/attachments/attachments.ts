@@ -2,7 +2,7 @@
  *  как `@.pi/attachments/<name>`; картинки дополнительно уходят в `prompt.images` base64-блоками.
  *  Запись — через ProjectFs (ssh-проекты — SFTP на сервер). Порт `Attachments.kt` + `ChatPanel`. */
 import { promises as fs } from 'node:fs'
-import { dialog } from 'electron'
+import { optionalElectron } from '../electron-optional'
 import type { PiJsonObject } from '../../shared/protocol-types'
 import { attachmentRef, imageMimeTypeForExtension, sanitizeAttachmentName } from '../../shared/attachments'
 import { splitWorktreeHostDir } from '../../shared/worktree'
@@ -89,11 +89,11 @@ export async function putAttachment(project: ProjectEntry, settings: Settings, s
 
 /** Выбрать файл диалогом и скопировать во вложения (локальный файл → fs бэкенда проекта). */
 export async function chooseAttachment(project: ProjectEntry, settings: Settings): Promise<AttachmentResult> {
-  const picked = await dialog.showOpenDialog({
+  const picked = await optionalElectron()?.dialog.showOpenDialog({
     properties: ['openFile'],
     defaultPath: project.kind === 'ssh' ? undefined : project.dir
   })
-  if (picked.canceled || picked.filePaths.length === 0) {
+  if (picked === undefined || picked.canceled || picked.filePaths.length === 0) {
     return { ok: false, error: 'cancelled', name: '', isImage: false, ref: '', dataUrl: '' }
   }
   const src = picked.filePaths[0]

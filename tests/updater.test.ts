@@ -24,14 +24,16 @@ autoUpdaterMock.on.mockImplementation((event: string, cb: Handler) => {
   handlers.set(event, cb)
 })
 
-vi.mock('electron', () => ({
-  app: {
-    get isPackaged() {
-      return state.packaged
+vi.mock('../src/main/electron-optional', () => ({
+  optionalElectron: () => ({
+    app: {
+      get isPackaged() {
+        return state.packaged
+      }
     }
-  }
+  }),
+  optionalElectronUpdater: () => autoUpdaterMock
 }))
-vi.mock('electron-updater', () => ({ autoUpdater: autoUpdaterMock }))
 
 import { DEFAULT_SETTINGS, SettingsService } from '../src/main/settings/settings'
 import { startAutoUpdater, getUpdateStatus, downloadUpdate, installUpdate, dismissUpdate, emitDevUpdate } from '../src/main/updater'

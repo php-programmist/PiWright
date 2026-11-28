@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
 import { readFile, stat } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
-import { app } from 'electron'
+import { optionalElectron } from '../electron-optional'
 import { createServer as createNetServer } from 'node:net'
 import type { AddressInfo, Socket as NetSocket } from 'node:net'
 import { networkInterfaces } from 'node:os'
@@ -21,7 +21,11 @@ import styleCss from '../../../resources/remote/style.css?raw'
 
 const COOKIE_NAME = 'pi_remote'
 
-const iconPath = app?.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(__dirname, '../../build/icon.ico')
+/** Иконка вкладки: в упакованном приложении — из ресурсов, иначе из build/ (dev, headless). */
+function iconPath(): string {
+  const app = optionalElectron()?.app
+  return app?.isPackaged ? join(process.resourcesPath, 'icon.ico') : join(__dirname, '../../build/icon.ico')
+}
 
 export interface RemoteWebServerListener {
   onOpen(socket: RemoteSocket): void
@@ -285,7 +289,7 @@ export class RemoteWebServer {
     }
     if (path === '/icon.ico') {
       try {
-        const icon = await readFile(iconPath)
+        const icon = await readFile(iconPath())
         res.writeHead(200, {
           'Content-Type': 'image/x-icon',
           'Content-Length': icon.length,
