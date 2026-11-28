@@ -121,7 +121,10 @@ export const OPEN_SESSION_TABS_MAX = 32
 /** Лимит запомненных тогглов сессий (санитайзер). */
 export const SESSION_TOGGLES_MAX = 200
 
-const PROJECT_KINDS = ['native', 'wsl', 'ssh'] as const
+/** wsl-проекты валидны только на Windows: настройки, скопированные с win32, на linux
+ *  отфильтровываются при загрузке вместо UNC-путей и попыток спавна wsl.exe. */
+const PROJECT_KINDS: readonly ProjectEntry['kind'][] =
+  process.platform === 'win32' ? ['native', 'wsl', 'ssh'] : ['native', 'ssh']
 
 /** openSessionTabs из файла/settings:set: валидный проект + непустой файл, дедуп по ключу. */
 export function mergeOpenSessionTabs(value: unknown): SavedSessionTab[] {

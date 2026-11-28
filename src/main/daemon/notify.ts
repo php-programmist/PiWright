@@ -15,8 +15,8 @@ export function readDaemonSettings(settingsPath: string): Settings | null {
   }
 }
 
-/** Проиграть wav; Windows — powershell SoundPlayer, Linux — paplay с фолбэком aplay (процесс
- *  одноразовый, демона не блокирует). Нет плеера/пустой путь — тишина. */
+/** Проиграть wav; Windows — powershell SoundPlayer, Linux — paplay с фолбэком aplay,
+ *  macOS — afplay (процесс одноразовый, демона не блокирует). Нет плеера/пустой путь — тишина. */
 export function playSoundFile(path: string): void {
   if (path.trim().length === 0) return
   try {
@@ -30,7 +30,9 @@ export function playSoundFile(path: string): void {
       child.on('error', () => {})
       child.unref()
     } else if (process.platform === 'linux') {
-      spawnPlayer('paplay', path)
+      spawnPlayer('paplay', path, 'aplay')
+    } else if (process.platform === 'darwin') {
+      spawnPlayer('afplay', path)
     }
   } catch {
     // звук не критичен

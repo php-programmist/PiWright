@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { win32, join } from 'node:path'
 import type { RpcRouter } from './router'
 import { errorMessage } from '../../shared/errors'
+import { TERMINAL_PROFILE_IDS } from '../../shared/ipc-contracts'
 import {
   ATTACHMENTS_CHOOSE_CHANNEL,
   ATTACHMENTS_PUT_CHANNEL,
@@ -378,7 +379,7 @@ function parseRepo(value: unknown): string | undefined {
 }
 
 function isProfileId(value: unknown): value is TerminalProfileId {
-  return value === 'powershell' || value === 'cmd' || value === 'gitbash' || value === 'wsl'
+  return typeof value === 'string' && TERMINAL_PROFILE_IDS.includes(value as TerminalProfileId)
 }
 
 function parseScheduleInput(value: unknown): SchedulePromptInput | null {
