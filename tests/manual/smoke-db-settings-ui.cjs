@@ -207,6 +207,9 @@ async function main() {
   check('entry persisted under project key with ssh', settingsState.list !== null && settingsState.list.length === 1 && settingsState.list[0].ssh?.host === '127.0.0.1' && settingsState.list[0].kind === 'postgres', JSON.stringify(settingsState))
   check('legacy dbConnections field is gone', settingsState.legacy === undefined, JSON.stringify(settingsState.legacy))
   check('no password in settings', settingsState.list !== null && !JSON.stringify(settingsState.list).includes('s3cret-pw'))
+  // Панель БД синхронизируется после save во вкладке без ручного ⟲.
+  await page.waitForSelector('.db-panel .db-tree-connection', { timeout: 5000 })
+  check('db panel shows saved connection without manual refresh', true)
   const secretsFile = path.join(os.tmpdir(), 'piwright-smoke-userdata', 'db-secrets.json')
   let secretsRaw = ''
   try {

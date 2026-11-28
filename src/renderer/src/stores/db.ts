@@ -43,10 +43,11 @@ interface DbState {
   pendingByTable: Record<string, DbPendingChange[]>
   dbPendingSet: (key: string, changes: DbPendingChange[]) => void
   dbPendingClear: (key: string) => void
-  /** Кнопка «+» панели БД просит открыть форму нового подключения во вкладке db-settings. */
-  addEditorPending: boolean
-  requestAddEditor: () => void
-  clearAddEditor: () => void
+  /** Кнопка «+» панели БД просит открыть форму нового подключения во вкладке db-settings
+   *  (ключ проекта, для которого нажали «+»; null — запроса нет). */
+  addEditorPending: string | null
+  requestAddEditor: (projectKey: string) => void
+  clearAddEditor: (projectKey: string) => void
   /** Результат «Проверить» из контекстного меню панели (в памяти). */
   panelTests: Record<string, { running: boolean; ok: boolean; text: string }>
   setPanelTest: (connectionId: string, result?: { running: boolean; ok: boolean; text: string }) => void
@@ -121,9 +122,9 @@ export const useDbStore = create<DbState>((set, get) => ({
       return { pendingByTable }
     }),
 
-  addEditorPending: false,
-  requestAddEditor: () => set({ addEditorPending: true }),
-  clearAddEditor: () => set({ addEditorPending: false }),
+  addEditorPending: null,
+  requestAddEditor: (projectKey) => set({ addEditorPending: projectKey }),
+  clearAddEditor: (projectKey) => set((s) => (s.addEditorPending === projectKey ? { addEditorPending: null } : {})),
 
   panelTests: {},
   setPanelTest: (connectionId, result) =>

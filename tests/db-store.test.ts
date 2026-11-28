@@ -45,7 +45,8 @@ beforeEach(() => {
     tablesBySchema: {},
     tablesLoading: {},
     expandedConnections: new Set(),
-    expandedSchemas: new Set()
+    expandedSchemas: new Set(),
+    addEditorPending: null
   })
 })
 
@@ -124,5 +125,28 @@ describe('db store', () => {
     api.dbSchemas.mockResolvedValue({ ok: false, error: 'connection refused', schemas: [] })
     useDbStore.getState().toggleConnection(connection.id)
     await vi.waitFor(() => expect(useDbStore.getState().error).toBe('connection refused'))
+  })
+
+  it('addEditorPending хранит ключ проекта: clear чужого ключа флаг не сбрасывает', () => {
+    useDbStore.getState().requestAddEditor(PROJECT_KEY)
+    expect(useDbStore.getState().addEditorPending).toBe(PROJECT_KEY)
+    useDbStore.getState().clearAddEditor('other\u0000key')
+    expect(useDbStore.getState().addEditorPending).toBe(PROJECT_KEY)
+    useDbStore.getState().clearAddEditor(PROJECT_KEY)
+    expect(useDbStore.getState().addEditorPending).toBeNull()
+  })
+
+  it('refresh перечитывает подключения проекта и сбрасывает кэши схем', async () => {
+    api.dbSchemas.mockResolvedValue({ ok: true, error: null, schemas: ['public'] })
+    await useDbStore.getState().load(PROJECT_KEY)
+    useDbStore.getState().toggleConnection(connection.id)
+    await vi.waitFor(() => expect(useDbStore.getState().schemasByConnection[connection.id]).toEqual(['public']))
+    const renamed = { ...connection, name: 'renamed' }
+    api.dbConnectionsList.mockResolvedValue({ ok: true, error: null, connections: [renamed] })
+    await useDbStore.getState().refresh(PROJECT_KEY)
+    expect(useDbStore.getState().connections).toEqual([renamed])
+    // Кэш схем сброшен и перезагружен для раскрытого подключения.
+    expect(api.dbSchemas).toHaveBeenCalledTimes(2)
+    expect(useDbStore.getState().schemasByConnection[connection.id]).toEqual(['public'])
   })
 })

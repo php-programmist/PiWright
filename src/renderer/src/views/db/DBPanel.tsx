@@ -312,7 +312,7 @@ export function DBPanel(): React.JSX.Element {
           disabled={project === null}
           onClick={() => {
             if (project === null) return
-            useDbStore.getState().requestAddEditor()
+            useDbStore.getState().requestAddEditor(parentTabKey(project))
             useTabsStore.getState().openTab(project, { kind: 'db-settings' })
           }}
         >

@@ -82,6 +82,9 @@ export function DbSettingsTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
       if (current === null) return
       const next = await window.piwright.setSettings({ projectDbConnections: { ...current.projectDbConnections, [key]: list } })
       useSessionsStore.getState().setSettings(next)
+      // Панель БД читает список из db store — перечитываем, иначе она показывает старое до ⟲.
+      const db = useDbStore.getState()
+      if (db.connectionsProjectKey === key) void db.refresh(key)
     })()
   }
 
@@ -105,7 +108,7 @@ function DbConnectionsEditor({
   // Кнопка «+» панели БД открывает эту вкладку сразу с формой нового подключения:
   // флаг читается при монтировании (вкладка была закрыта) и по подписке (вкладка уже открыта).
   const [editing, setEditing] = useState<DraftConnection | null>(() =>
-    original !== undefined ? { ...original } : (useDbStore.getState().addEditorPending ? emptyDraft() : null)
+    original !== undefined ? { ...original } : (useDbStore.getState().addEditorPending === projectKey ? emptyDraft() : null)
   )
   const [testResult, setTestResult] = useState<{ connectionId: string; ok: boolean; text: string } | null>(null)
   const [savedFlash, setSavedFlash] = useState(false)
@@ -115,14 +118,14 @@ function DbConnectionsEditor({
   const picker = editing !== null && editing.id.length > 0 ? pickerById[editing.id] : undefined
 
   useEffect(() => {
-    useDbStore.getState().clearAddEditor()
+    useDbStore.getState().clearAddEditor(projectKey)
     return useDbStore.subscribe((s, prev) => {
-      if (!s.addEditorPending || prev.addEditorPending) return
+      if (s.addEditorPending !== projectKey || prev.addEditorPending === s.addEditorPending) return
       setEditing(emptyDraft())
       setTestResult(null)
       setSavedFlash(false)
     })
-  }, [])
+  }, [projectKey])
 
   // Подключение вкладки удалено (например, из панели) — редактировать нечего.
   if (editId !== undefined && original === undefined) {
