@@ -3,10 +3,9 @@
  *  отпускание Ctrl переключает вкладку, Escape отменяет. */
 import { useEffect, useRef, useState } from 'react'
 import { projectKey, useSessionsStore } from '../stores/sessions'
-import { mruAlive, mruIdent, parentTabKey, tabId, useTabsStore, type MruEntry, type ProjectTab } from '../stores/tabs'
+import { mruAlive, mruIdent, parentTabKey, tabId, useTabsStore, type MruEntry } from '../stores/tabs'
 import { useT } from '../lib/i18n'
-import { baseName } from '../views/git/GitPanel'
-import { TAB_ICONS } from './TabBar'
+import { TAB_ICONS, tabLabel } from './TabBar'
 
 interface SwitcherItem {
   entry: MruEntry
@@ -34,14 +33,6 @@ function dirName(dir: string): string {
   return parts[parts.length - 1] || dir
 }
 
-function tabTitle(tab: ProjectTab, t: T): string {
-  if (tab.kind === 'file' || tab.kind === 'diff' || tab.kind === 'tool-diff') return baseName(tab.path ?? '')
-  if (tab.kind === 'transcript') return tab.title ?? baseName(tab.path ?? '')
-  if (tab.kind === 'kanban') return tab.title ?? t('Kanban')
-  if (tab.kind === 'task') return tab.title ?? t('Task')
-  return tab.kind === 'mcp' ? t('MCP servers') : t('Skills')
-}
-
 function projectName(key: string): string {
   const st = useSessionsStore.getState()
   const proj = st.projects.find((p) => projectKey(p.project) === key)?.project
@@ -67,14 +58,14 @@ function buildItems(t: T): SwitcherItem[] {
       if (row !== undefined) push(e, SESSION_ICON, row.title)
     } else {
       const tab = ts.byProject[e.key]?.tabs.find((x) => tabId(x) === e.id)
-      if (tab !== undefined) push(e, TAB_ICONS[tab.kind], tabTitle(tab, t))
+      if (tab !== undefined) push(e, TAB_ICONS[tab.kind], tabLabel(tab, t))
     }
   }
   for (const row of st.active) {
     push({ kind: 'session', hostId: row.hostId, key: parentTabKey(row.project) }, SESSION_ICON, row.title)
   }
   for (const [key, entry] of Object.entries(ts.byProject)) {
-    for (const tab of entry.tabs) push({ kind: 'tab', key, id: tabId(tab) }, TAB_ICONS[tab.kind], tabTitle(tab, t))
+    for (const tab of entry.tabs) push({ kind: 'tab', key, id: tabId(tab) }, TAB_ICONS[tab.kind], tabLabel(tab, t))
   }
   return items
 }

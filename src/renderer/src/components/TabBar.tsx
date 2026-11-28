@@ -126,7 +126,7 @@ export const TAB_ICONS: Record<TabKind, React.JSX.Element> = {
   ),
 }
 
-function tabLabel(tab: ProjectTab, t: T): string {
+export function tabLabel(tab: ProjectTab, t: T): string {
   if (tab.kind === 'file' || tab.kind === 'diff' || tab.kind === 'tool-diff') return baseName(tab.path ?? '')
   if (tab.kind === 'transcript') return tab.title ?? baseName(tab.path ?? '')
   if (tab.kind === 'kanban') return tab.title ?? t('Kanban')
