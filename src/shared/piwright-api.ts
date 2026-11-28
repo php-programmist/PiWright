@@ -90,6 +90,7 @@ import {
   KANBAN_THEME_IMPORT_CHANNEL,
   KANBAN_THEME_IMPORT_DATA_CHANNEL,
   KANBAN_THEME_LIST_CHANNEL,
+  KANBAN_WORKFLOW_DELETE_CHANNEL,
   KANBAN_WORKFLOW_SET_CHANNEL,
   LOOP_GET_CHANNEL,
   LOOP_SET_REMAINING_CHANNEL,
@@ -362,7 +363,8 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
       invoke(KANBAN_COLUMN_CLEAR_CHANNEL, project, boardId, columnId),
     kanbanColumnCardsMove: (project, boardId, input) =>
       invoke(KANBAN_COLUMN_CARDS_MOVE_CHANNEL, project, boardId, input),
-    kanbanWorkflowSet: (project, boardId, text) => invoke(KANBAN_WORKFLOW_SET_CHANNEL, project, boardId, text),
+    kanbanWorkflowSet: (project, boardId, columnId, text) => invoke(KANBAN_WORKFLOW_SET_CHANNEL, project, boardId, columnId, text),
+    kanbanWorkflowDelete: (project, boardId, columnId) => invoke(KANBAN_WORKFLOW_DELETE_CHANNEL, project, boardId, columnId),
     kanbanAttachmentPut: (project, name, base64) => invoke(KANBAN_ATTACHMENT_PUT_CHANNEL, project, name, base64),
     kanbanAttachmentGet: (project, path) => invoke(KANBAN_ATTACHMENT_GET_CHANNEL, project, path),
     kanbanThemeList: () => invoke(KANBAN_THEME_LIST_CHANNEL),

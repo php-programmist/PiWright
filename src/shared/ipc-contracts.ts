@@ -1309,7 +1309,8 @@ export interface PiWrightApi {
   kanbanColumnMove(project: ProjectEntry, boardId: string, columnId: string, index: number): Promise<KanbanMutationResult>
   kanbanColumnClear(project: ProjectEntry, boardId: string, columnId: string): Promise<KanbanMutationResult>
   kanbanColumnCardsMove(project: ProjectEntry, boardId: string, input: KanbanColumnCardsMoveInput): Promise<KanbanMutationResult>
-  kanbanWorkflowSet(project: ProjectEntry, boardId: string, text: string): Promise<KanbanMutationResult>
+  kanbanWorkflowSet(project: ProjectEntry, boardId: string, columnId: string, text: string): Promise<KanbanMutationResult>
+  kanbanWorkflowDelete(project: ProjectEntry, boardId: string, columnId: string): Promise<KanbanMutationResult>
   kanbanAttachmentPut(project: ProjectEntry, name: string, base64: string): Promise<KanbanAttachmentResult>
   kanbanAttachmentGet(project: ProjectEntry, path: string): Promise<KanbanAttachmentGetResult>
   /** Пользовательские темы досок (без дефолтных — они в коде). */
@@ -1508,6 +1509,7 @@ export const KANBAN_COLUMN_MOVE_CHANNEL = 'kanban:column-move'
 export const KANBAN_COLUMN_CLEAR_CHANNEL = 'kanban:column-clear'
 export const KANBAN_COLUMN_CARDS_MOVE_CHANNEL = 'kanban:column-cards-move'
 export const KANBAN_WORKFLOW_SET_CHANNEL = 'kanban:workflow-set'
+export const KANBAN_WORKFLOW_DELETE_CHANNEL = 'kanban:workflow-delete'
 export const KANBAN_ATTACHMENT_PUT_CHANNEL = 'kanban:attachment-put'
 export const KANBAN_ATTACHMENT_GET_CHANNEL = 'kanban:attachment-get'
 export const KANBAN_THEME_LIST_CHANNEL = 'kanban:theme-list'

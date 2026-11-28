@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { applyCardMove } from '../../../../shared/kanban'
-import type { KanbanBoard, KanbanCard, KanbanColumn } from '../../../../shared/kanban'
+import type { KanbanBoard, KanbanCard, KanbanColumn, KanbanWorkflow } from '../../../../shared/kanban'
 import type { KanbanMutationResult } from '../../../../shared/ipc-contracts'
 import { draftMap, loopExitMap, useChatStore } from '../../stores/chat'
 import { useSessionsStore, projectKey } from '../../stores/sessions'
@@ -31,6 +31,8 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const [board, setBoard] = useState<KanbanBoard | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [workflowOpen, setWorkflowOpen] = useState(false)
+  const [workflowEditColumnId, setWorkflowEditColumnId] = useState<string | null>(null)
+  const [workflowDraft, setWorkflowDraft] = useState('')
   const [dragCardId, setDragCardId] = useState<string | null>(null)
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null)
   const dragCardRef = useRef<string | null>(null)
@@ -418,7 +420,7 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
         <span className="board-title">{board.name}</span>
         <span className="board-rev">rev {board.rev}</span>
         <button className="board-column-btn board-head-refresh" title={t('Refresh')} onClick={reload}>↻</button>
-        <button className="board-column-btn board-head-workflow" title={t('Edit workflow')} onClick={() => setWorkflowOpen(true)}>⚙</button>
+        <button className="board-column-btn board-head-workflow" title={t('Workflows')} onClick={() => setWorkflowOpen(true)}>⚙</button>
         <button
           className="board-column-btn board-head-add"
           title={t('Add column')}
@@ -563,6 +565,43 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
                 </>
               )}
               <div className="project-menu-sep" />
+              {board.workflows.find((item) => item.columnId === column.id) === undefined ? (
+                <button
+                  className="project-menu-item"
+                  onClick={() => {
+                    setColumnMenu(null)
+                    setWorkflowOpen(true)
+                    setWorkflowEditColumnId(column.id)
+                    setWorkflowDraft('')
+                  }}
+                >
+                  {t('Add workflow')}
+                </button>
+              ) : (
+                <>
+                  <button
+                    className="project-menu-item"
+                    onClick={() => {
+                      setColumnMenu(null)
+                      setWorkflowOpen(true)
+                      setWorkflowEditColumnId(column.id)
+                      setWorkflowDraft(board.workflows.find((item) => item.columnId === column.id)!.text)
+                    }}
+                  >
+                    {t('Edit workflow')}
+                  </button>
+                  <button
+                    className="project-menu-item danger"
+                    onClick={() => {
+                      setColumnMenu(null)
+                      void window.piwright.kanbanWorkflowDelete(tab.project, board.id, column.id).then(apply)
+                    }}
+                  >
+                    {t('Delete workflow')}
+                  </button>
+                </>
+              )}
+              <div className="project-menu-sep" />
               <button
                 className="project-menu-item"
                 onClick={() => {
@@ -701,7 +740,21 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
           onClose={() => setModalCardId(null)}
         />
       )}
-      {workflowOpen && <WorkflowModal tab={tab} board={board} apply={apply} onClose={() => setWorkflowOpen(false)} />}
+      {workflowOpen && (
+        <WorkflowsModal
+          tab={tab}
+          board={board}
+          apply={apply}
+          editColumnId={workflowEditColumnId}
+          setEditColumnId={setWorkflowEditColumnId}
+          draft={workflowDraft}
+          setDraft={setWorkflowDraft}
+          onClose={() => {
+            setWorkflowOpen(false)
+            setWorkflowEditColumnId(null)
+          }}
+        />
+      )}
       {moveCardsFrom !== null && (
         <div
           className="board-modal-overlay"
@@ -744,19 +797,26 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
   )
 }
 
-function WorkflowModal({
+function WorkflowsModal({
   tab,
   board,
   apply,
+  editColumnId,
+  setEditColumnId,
+  draft,
+  setDraft,
   onClose,
 }: {
   tab: ProjectTab
   board: KanbanBoard
   apply: (result: KanbanMutationResult) => void
+  editColumnId: string | null
+  setEditColumnId: (columnId: string | null) => void
+  draft: string
+  setDraft: (text: string) => void
   onClose: () => void
 }): React.JSX.Element {
   const t = useT()
-  const [text, setText] = useState(board.workflow)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -766,16 +826,28 @@ function WorkflowModal({
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
+  const workflowOf = (columnId: string): KanbanWorkflow | undefined => board.workflows.find((item) => item.columnId === columnId)
+
   const save = (): void => {
-    if (text === board.workflow) {
+    if (editColumnId === null) return
+    if (draft.trim() === (workflowOf(editColumnId)?.text ?? '').trim()) {
       onClose()
       return
     }
-    void window.piwright.kanbanWorkflowSet(tab.project, board.id, text).then((result) => {
+    void window.piwright.kanbanWorkflowSet(tab.project, board.id, editColumnId, draft).then((result) => {
       apply(result)
       if (result.ok) onClose()
     })
   }
+
+  const remove = (columnId: string): void => {
+    void window.piwright.kanbanWorkflowDelete(tab.project, board.id, columnId).then((result) => {
+      apply(result)
+      if (editColumnId === columnId) setEditColumnId(null)
+    })
+  }
+
+  const items = board.columns.filter((column) => workflowOf(column.id) !== undefined || editColumnId === column.id)
 
   return (
     <div
@@ -786,28 +858,75 @@ function WorkflowModal({
     >
       <div className="board-modal board-workflow-modal">
         <header className="board-modal-head">
-          <span className="board-modal-heading">{t('Edit workflow')}</span>
+          <span className="board-modal-heading">{t('Workflows')}</span>
           <button className="settings-close" title={t('Close')} onClick={onClose}>
             ×
           </button>
         </header>
         <div className="board-modal-body">
-          <textarea
-            className="board-workflow-textarea"
-            autoFocus
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.ctrlKey && e.key === 'Enter') save()
-            }}
-          />
+          {items.length === 0 ? (
+            <div className="board-workflow-empty">{t('No workflows yet. Add one from a column context menu.')}</div>
+          ) : (
+            items.map((column) => {
+              const workflow = workflowOf(column.id)
+              const editing = editColumnId === column.id
+              return (
+                <div className="board-workflow-item" key={column.id}>
+                  <div className="board-workflow-item-head">
+                    <span className="board-workflow-column">{column.name}</span>
+                    {!editing && (
+                      <button
+                        className="board-column-btn"
+                        title={t('Edit workflow')}
+                        onClick={() => {
+                          setEditColumnId(column.id)
+                          setDraft(workflow?.text ?? '')
+                        }}
+                      >
+                        ✎
+                      </button>
+                    )}
+                    {!editing && workflow !== undefined && (
+                      <button className="board-column-btn" title={t('Delete workflow')} onClick={() => remove(column.id)}>
+                        ×
+                      </button>
+                    )}
+                  </div>
+                  {editing ? (
+                    <>
+                      <textarea
+                        className="board-workflow-textarea"
+                        autoFocus
+                        value={draft}
+                        onChange={(e) => setDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.ctrlKey && e.key === 'Enter') save()
+                        }}
+                      />
+                      <div className="board-workflow-foot">
+                        <button className="board-primary" disabled={draft.trim().length === 0} onClick={save}>
+                          {t('Save')}
+                        </button>
+                        <button onClick={() => setEditColumnId(null)}>{t('Cancel')}</button>
+                      </div>
+                    </>
+                  ) : (
+                    <div
+                      className="board-workflow-preview"
+                      title={t('Edit workflow')}
+                      onClick={() => {
+                        setEditColumnId(column.id)
+                        setDraft(workflow!.text)
+                      }}
+                    >
+                      {workflow!.text}
+                    </div>
+                  )}
+                </div>
+              )
+            })
+          )}
         </div>
-        <footer className="board-modal-foot board-workflow-foot">
-          <button className="board-primary" onClick={save}>
-            {t('Save')}
-          </button>
-          <button onClick={onClose}>{t('Cancel')}</button>
-        </footer>
       </div>
     </div>
   )

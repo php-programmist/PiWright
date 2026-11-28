@@ -48,13 +48,16 @@ export default function (pi: ExtensionAPI): void {
     name: 'kanban_pick_task',
     label: 'Kanban: pick task',
     description:
-      'Atomically claim the next task from the kanban board: moves the first card of the Todo column (fallback: Backlog) to In Progress and returns it with the board workflow. Call this when the user asks to take or work on a task from the kanban board.',
-    promptSnippet: 'kanban_pick_task: atomically claim the next kanban task (Todo → In Progress)',
+      'Atomically claim the next task from the given kanban column: moves the first card of that column to In Progress and returns it with the workflow bound to that column (if any). The column must be specified explicitly — there is no fallback. Call this when the user asks to take or work on a task from the kanban board.',
+    promptSnippet: 'kanban_pick_task: atomically claim the next kanban task from an explicit column (→ In Progress)',
     promptGuidelines: [
       'When taking a kanban task: call kanban_pick_task first, then rename_session to the task title; when done, kanban_move the card to Review and add two comments (session link + commit hashes, then a completion report).',
       'Card images are returned as image blocks in the same result — study them before implementing. The attachments/ paths are relative to <repoRoot>/.piwright/kanban, so use the absolute path printed next to each file to read it directly.'
     ],
-    parameters: Type.Object({ board: BOARD_PARAM }),
+    parameters: Type.Object({
+      board: BOARD_PARAM,
+      column: Type.String({ description: 'Source column name or id (e.g. Todo); the first card of this column is claimed.' })
+    }),
     executionMode: 'sequential',
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       return run(kanbanPickTask(env(ctx), params))
@@ -229,11 +232,12 @@ export default function (pi: ExtensionAPI): void {
     name: 'kanban_workflow',
     label: 'Kanban: workflow',
     description:
-      'Read or replace the board workflow (the process text the agent follows when working on kanban tasks). Without text — returns the current workflow; with text — replaces it.',
-    promptSnippet: 'kanban_workflow: read or replace the kanban board workflow',
+      'Read kanban workflows (one per column, shown with their column) or a single column workflow; with column and text — create or replace the workflow text for that column. Without arguments — lists all workflows.',
+    promptSnippet: 'kanban_workflow: read or set kanban column workflows',
     parameters: Type.Object({
       board: BOARD_PARAM,
-      text: Type.Optional(Type.String({ description: 'New workflow text, 1–20000 characters; read-only when omitted.' }))
+      column: Type.Optional(Type.String({ description: 'Column name or id; without it — list all workflows.' })),
+      text: Type.Optional(Type.String({ description: 'New workflow text for the column, 1–20000 characters; read-only when omitted.' }))
     }),
     executionMode: 'sequential',
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {

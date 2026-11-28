@@ -180,9 +180,16 @@ describe('CRUD через сервис', () => {
     const deleted = await service.columnDelete(project, boardId, extra.id)
     expect(deleted.board!.columns).toHaveLength(5)
 
-    const workflow = await service.workflowSet(project, boardId, 'custom workflow')
-    expect(workflow.board!.workflow).toBe('custom workflow')
+    const todoId = board.columns.find((column) => column.name === 'Todo')!.id
+    const workflow = await service.workflowSet(project, boardId, todoId, 'custom workflow')
+    expect(workflow.board!.workflows.find((item) => item.columnId === todoId)!.text).toBe('custom workflow')
     expect(workflow.board!.rev).toBe(5)
+
+    const reviewId = (await service.getBoard(project, boardId)).board!.columns.find((column) => column.name === 'Review')!.id
+    const added = await service.workflowSet(project, boardId, reviewId, 'review steps')
+    expect(added.board!.workflows).toHaveLength(2)
+    const removed = await service.workflowDelete(project, boardId, reviewId)
+    expect(removed.board!.workflows).toHaveLength(1)
 
     expect((await service.columnDelete(project, boardId, board.columns[0].id)).ok).toBe(true)
     let current = (await service.getBoard(project, boardId)).board!

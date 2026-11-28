@@ -33,6 +33,7 @@ import {
   applyColumnDelete,
   applyColumnMove,
   applyColumnRename,
+  applyWorkflowDelete,
   applyWorkflowSet,
   casMutate,
   createDefaultBoard,
@@ -610,9 +611,15 @@ export class KanbanService {
     return this.mutate(project, boardId, (board) => applyColumnCardsMove(board, input))
   }
 
-  async workflowSet(project: ProjectEntry, boardId: string, text: string): Promise<KanbanMutationResult> {
+  async workflowSet(project: ProjectEntry, boardId: string, columnId: string, text: string): Promise<KanbanMutationResult> {
+    if (typeof columnId !== 'string' || columnId.length === 0) return failBoard('Invalid column id')
     if (typeof text !== 'string') return failBoard('Invalid workflow text')
-    return this.mutate(project, boardId, (board) => applyWorkflowSet(board, text))
+    return this.mutate(project, boardId, (board) => applyWorkflowSet(board, columnId, text))
+  }
+
+  async workflowDelete(project: ProjectEntry, boardId: string, columnId: string): Promise<KanbanMutationResult> {
+    if (typeof columnId !== 'string' || columnId.length === 0) return failBoard('Invalid column id')
+    return this.mutate(project, boardId, (board) => applyWorkflowDelete(board, columnId))
   }
 
   /** base64 → `.piwright/kanban/attachments/`; путь в карточках — `attachments/<name>`. Запись через

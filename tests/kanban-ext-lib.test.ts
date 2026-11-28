@@ -44,7 +44,7 @@ describe('resolveKanbanRoot', () => {
     const dir = tmpDir('piwright-kanban-migr-')
     const legacy = join(dir, '.pi', 'kanban')
     mkdirSync(legacy, { recursive: true })
-    const custom = { version: 1, id: 'b-00000009', name: 'Old', rev: 0, workflow: '', columns: [{ id: 'col-00000001', name: 'Backlog' }], cards: [] }
+    const custom = { version: 1, id: 'b-00000009', name: 'Old', rev: 0, workflows: [], columns: [{ id: 'col-00000001', name: 'Backlog' }], cards: [] }
     writeFileSync(join(legacy, 'b-00000009.json'), JSON.stringify(custom), 'utf8')
 
     expect(await resolveKanbanRoot(dir)).toBe(dir)
@@ -60,9 +60,9 @@ describe('resolveKanbanRoot', () => {
     const fresh = join(dir, '.piwright', 'kanban')
     mkdirSync(legacy, { recursive: true })
     mkdirSync(fresh, { recursive: true })
-    const legacyBoard = { version: 1, id: 'b-00000009', name: 'Old', rev: 0, workflow: '', columns: [{ id: 'col-00000001', name: 'Backlog' }], cards: [] }
-    const sharedLegacy = { version: 1, id: 'b-00000010', name: 'LegacyShared', rev: 0, workflow: '', columns: [{ id: 'col-00000002', name: 'Backlog' }], cards: [] }
-    const sharedFresh = { version: 1, id: 'b-00000010', name: 'FreshShared', rev: 5, workflow: '', columns: [{ id: 'col-00000002', name: 'Backlog' }], cards: [] }
+    const legacyBoard = { version: 1, id: 'b-00000009', name: 'Old', rev: 0, workflows: [], columns: [{ id: 'col-00000001', name: 'Backlog' }], cards: [] }
+    const sharedLegacy = { version: 1, id: 'b-00000010', name: 'LegacyShared', rev: 0, workflows: [], columns: [{ id: 'col-00000002', name: 'Backlog' }], cards: [] }
+    const sharedFresh = { version: 1, id: 'b-00000010', name: 'FreshShared', rev: 5, workflows: [], columns: [{ id: 'col-00000002', name: 'Backlog' }], cards: [] }
     writeFileSync(join(legacy, 'b-00000009.json'), JSON.stringify(legacyBoard), 'utf8')
     writeFileSync(join(legacy, 'b-00000010.json'), JSON.stringify(sharedLegacy), 'utf8')
     writeFileSync(join(fresh, 'b-00000010.json'), JSON.stringify(sharedFresh), 'utf8')
@@ -83,7 +83,7 @@ describe('ensureDefaultBoard', () => {
     expect(board.name).toBe('Default')
     expect(board.rev).toBe(0)
     expect(board.columns.map((c) => c.name)).toEqual(['Backlog', 'Todo', 'In Progress', 'Review', 'Done'])
-    expect(board.workflow).toContain('kanban_move to Review')
+    expect(board.workflows[0].text).toContain('kanban_move to Review')
     const stored = await readBoard(join(root, '.piwright', 'kanban'), board.id)
     expect(stored).not.toBeNull()
     expect(stored?.id).toBe(board.id)
@@ -99,7 +99,7 @@ describe('ensureDefaultBoard', () => {
   it('returns the first existing board instead of creating a new one', async () => {
     const root = tmpDir('piwright-kanban-lazy-')
     await ensureDefaultBoard(root)
-    const custom = { version: 1, id: 'b-00000000', name: 'A', rev: 3, workflow: '', columns: [{ id: 'col-00000000', name: 'Backlog' }], cards: [] }
+    const custom = { version: 1, id: 'b-00000000', name: 'A', rev: 3, workflows: [], columns: [{ id: 'col-00000000', name: 'Backlog' }], cards: [] }
     writeFileSync(join(root, '.piwright', 'kanban', 'b-00000000.json'), JSON.stringify(custom), 'utf8')
     const board = await ensureDefaultBoard(root)
     expect(board.id).toBe('b-00000000')
@@ -111,7 +111,7 @@ describe('ensureDefaultBoard', () => {
     const dir = join(root, '.piwright', 'kanban')
     mkdirSync(dir, { recursive: true })
     const mk = (id: string, name: string): string =>
-      JSON.stringify({ version: 1, id, name, rev: 1, workflow: '', columns: [{ id: 'col-00000001', name: 'Backlog' }], cards: [] })
+      JSON.stringify({ version: 1, id, name, rev: 1, workflows: [], columns: [{ id: 'col-00000001', name: 'Backlog' }], cards: [] })
     writeFileSync(join(dir, 'b-00000001.json'), mk('b-00000001', 'Zeta'), 'utf8')
     writeFileSync(join(dir, 'b-00000002.json'), mk('b-00000002', 'Alpha'), 'utf8')
     const board = await ensureDefaultBoard(root)

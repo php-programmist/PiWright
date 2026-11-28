@@ -241,28 +241,33 @@ function attachmentNote(copied: string[], failed: string[]): string {
   return parts.length > 0 ? `\n${parts.join('\n')}` : ''
 }
 
-export async function kanbanPickTask(env: KanbanToolEnv, args: { board?: string }): Promise<KanbanToolResult> {
+export async function kanbanPickTask(env: KanbanToolEnv, args: { board?: string; column: string }): Promise<KanbanToolResult> {
   let ctx: BoardContext
   try {
     ctx = await boardContext(env, args.board)
   } catch (err) {
     return { text: errorText(err) }
   }
+  const column = findColumn(ctx.board, args.column)
+  if (column === null) {
+    return { text: `Column not found: "${args.column}". Columns: ${columnNames(ctx.board)}` }
+  }
   try {
-    const card = await pickTask(createFsStore(ctx.dir), ctx.board.id)
+    const card = await pickTask(createFsStore(ctx.dir), ctx.board.id, column.id)
     if (card === null) {
       return {
-        text: `No cards to pick on board "${ctx.board.name}" — columns Todo and Backlog are empty.`,
+        text: `No cards to pick in column "${column.name}" on board "${ctx.board.name}".`,
         details: { picked: false }
       }
     }
     const description = card.description.length > 0 ? `\n\nDescription:\n${card.description}` : ''
     const comments = await commentsSection(ctx.root, card)
+    const workflow = ctx.board.workflows.find((item) => item.columnId === column.id)
+    const workflowText = workflow !== undefined ? `\n\nWorkflow for column "${column.name}":\n${workflow.text}` : ''
     return {
       text:
-        `Picked card ${card.id} "${card.title}" → In Progress.${description}${comments.text}\n\n` +
-        `Board workflow:\n${ctx.board.workflow}`,
-      details: { picked: true, cardId: card.id, title: card.title },
+        `Picked card ${card.id} "${card.title}" → In Progress.${description}${comments.text}${workflowText}`,
+      details: { picked: true, cardId: card.id, title: card.title, columnId: column.id },
       images: comments.images
     }
   } catch (err) {
@@ -583,7 +588,7 @@ export async function kanbanColumn(
 
 export async function kanbanWorkflow(
   env: KanbanToolEnv,
-  args: { board?: string; text?: string }
+  args: { board?: string; column?: string; text?: string }
 ): Promise<KanbanToolResult> {
   let ctx: BoardContext
   try {
@@ -591,22 +596,49 @@ export async function kanbanWorkflow(
   } catch (err) {
     return { text: errorText(err) }
   }
-  if (args.text === undefined || args.text.trim() === '') {
+  const columnParam = args.column?.trim() ?? ''
+  const textParam = args.text?.trim() ?? ''
+  if (columnParam === '' && textParam === '') {
+    if (ctx.board.workflows.length === 0) {
+      return {
+        text: `No workflows on board "${ctx.board.name}". Workflows are bound to columns (one per column).`,
+        details: { workflows: [] }
+      }
+    }
+    const sections = ctx.board.workflows.map((workflow) => {
+      const column = ctx.board.columns.find((item) => item.id === workflow.columnId)
+      return `## ${column?.name ?? workflow.columnId} (${workflow.columnId})\n${workflow.text}`
+    })
     return {
-      text: `Workflow of board "${ctx.board.name}":\n${ctx.board.workflow}`,
-      details: { workflow: ctx.board.workflow }
+      text: `Workflows of board "${ctx.board.name}" (one per column):\n${sections.join('\n\n')}`,
+      details: { workflows: ctx.board.workflows }
     }
   }
-  const text = sanitizeKanbanText(args.text, KANBAN_WORKFLOW_MAX)
+  if (columnParam === '') return { text: 'column is required to read or set a column workflow.' }
+  const column = findColumn(ctx.board, columnParam)
+  if (column === null) {
+    return { text: `Column not found: "${columnParam}". Columns: ${columnNames(ctx.board)}` }
+  }
+  if (textParam === '') {
+    const workflow = ctx.board.workflows.find((item) => item.columnId === column.id)
+    if (workflow === undefined) {
+      return { text: `No workflow for column "${column.name}" on board "${ctx.board.name}".` }
+    }
+    return {
+      text: `Workflow for column "${column.name}" on board "${ctx.board.name}":\n${workflow.text}`,
+      details: { workflow: workflow.text, columnId: column.id }
+    }
+  }
+  const text = sanitizeKanbanText(textParam, KANBAN_WORKFLOW_MAX)
   if (text === null) return { text: `Invalid workflow text: must be 1–${KANBAN_WORKFLOW_MAX} characters after trim.` }
   try {
     await casMutate(createFsStore(ctx.dir), ctx.board.id, (board) => ({
-      board: applyWorkflowSet(board, text),
+      board: applyWorkflowSet(board, column.id, text),
       value: true
     }))
     return {
-      text: `Workflow of board "${ctx.board.name}" updated.`,
-      details: { updated: true }
+      text: `Workflow for column "${column.name}" on board "${ctx.board.name}" updated.`,
+      details: { updated: true, columnId: column.id }
     }
   } catch (err) {
     return { text: errorText(err) }

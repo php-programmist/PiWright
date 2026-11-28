@@ -79,6 +79,7 @@ import {
   KANBAN_THEME_IMPORT_CHANNEL,
   KANBAN_THEME_IMPORT_DATA_CHANNEL,
   KANBAN_THEME_LIST_CHANNEL,
+  KANBAN_WORKFLOW_DELETE_CHANNEL,
   KANBAN_WORKFLOW_SET_CHANNEL,
   MCP_LIST_CHANNEL,
   MCP_PROBE_CHANNEL,
@@ -1555,11 +1556,18 @@ export function registerIpc(
     return kanban.columnCardsMove(project, boardId, input as KanbanColumnCardsMoveInput)
   })
 
-  router.handle(KANBAN_WORKFLOW_SET_CHANNEL, async (project: unknown, boardId: unknown, text: unknown) => {
-    if (!isProjectEntry(project) || typeof boardId !== 'string' || typeof text !== 'string') {
+  router.handle(KANBAN_WORKFLOW_SET_CHANNEL, async (project: unknown, boardId: unknown, columnId: unknown, text: unknown) => {
+    if (!isProjectEntry(project) || typeof boardId !== 'string' || typeof columnId !== 'string' || typeof text !== 'string') {
       return { ok: false, error: 'Invalid request', board: null }
     }
-    return kanban.workflowSet(project, boardId, text)
+    return kanban.workflowSet(project, boardId, columnId, text)
+  })
+
+  router.handle(KANBAN_WORKFLOW_DELETE_CHANNEL, async (project: unknown, boardId: unknown, columnId: unknown) => {
+    if (!isProjectEntry(project) || typeof boardId !== 'string' || typeof columnId !== 'string') {
+      return { ok: false, error: 'Invalid request', board: null }
+    }
+    return kanban.workflowDelete(project, boardId, columnId)
   })
 
   router.handle(KANBAN_ATTACHMENT_PUT_CHANNEL, async (project: unknown, name: unknown, base64: unknown) => {

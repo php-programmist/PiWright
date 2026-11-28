@@ -98,7 +98,7 @@ const kanbanBoard: KanbanBoard = {
   id: 'b-12345678',
   name: 'Default',
   rev: 3,
-  workflow: '',
+  workflows: [],
   columns: [
     { id: 'col-aaaaaaaa', name: 'Todo' },
     { id: 'col-bbbbbbbb', name: 'In Progress' }

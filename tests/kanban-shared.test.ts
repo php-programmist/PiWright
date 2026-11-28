@@ -12,6 +12,7 @@ import {
   applyColumnMove,
   applyColumnRename,
   applyBoardRename,
+  applyWorkflowDelete,
   applyWorkflowSet,
   attentionSessionOfCard,
   cardAttentionKey,
@@ -36,6 +37,7 @@ const NOW = '2026-11-22T10:00:00.000Z'
 function boardWithCards(): KanbanBoard {
   const board = createDefaultBoard('Test', 'b-11111111')
   board.columns = KANBAN_COLUMNS
+  board.workflows = []
   board.cards = [
     card('c-00000001', 'col-00000001', 0),
     card('c-00000002', 'col-00000001', 1),
@@ -113,7 +115,9 @@ describe('createDefaultBoard и parseKanbanBoard', () => {
     expect(board.rev).toBe(0)
     expect(board.name).toBe('Default')
     expect(board.columns.map((column) => column.name)).toEqual(['Backlog', 'Todo', 'In Progress', 'Review', 'Done'])
-    expect(board.workflow).toContain('kanban_move to Review')
+    expect(board.workflows).toHaveLength(1)
+    expect(board.workflows[0].columnId).toBe(board.columns.find((column) => column.name === 'Todo')!.id)
+    expect(board.workflows[0].text).toContain('kanban_move to Review')
     expect(board.cards).toEqual([])
   })
 
@@ -132,6 +136,34 @@ describe('createDefaultBoard и parseKanbanBoard', () => {
     const parsed = parseKanbanBoard(broken)!
     expect(parsed.cards.map((item) => item.id)).not.toContain('c-99999999')
     expect(parsed.cards).toHaveLength(4)
+  })
+
+  it('parseKanbanBoard: старый формат workflow → один воркфлоу на Todo', () => {
+    const legacy = { ...JSON.parse(JSON.stringify(boardWithCards())), workflow: 'Legacy steps', workflows: undefined }
+    const parsed = parseKanbanBoard(legacy)!
+    expect(parsed.workflows).toEqual([{ columnId: 'col-00000002', text: 'Legacy steps' }])
+    const empty = parseKanbanBoard({ ...legacy, workflow: '' })!
+    expect(empty.workflows).toEqual([])
+  })
+
+  it('parseKanbanBoard: workflows — дедуп по колонке, битые записи и чужие колонки отбрасываются', () => {
+    const raw = {
+      ...JSON.parse(JSON.stringify(boardWithCards())),
+      workflows: [
+        { columnId: 'col-00000002', text: 'Todo flow' },
+        { columnId: 'col-00000002', text: 'Duplicate' },
+        { columnId: 'col-nope', text: 'Ghost' },
+        { columnId: 'col-00000004', text: '   ' },
+        { columnId: 'col-00000004', text: 'Review flow' },
+        'garbage',
+      ],
+      workflow: undefined,
+    }
+    const parsed = parseKanbanBoard(raw)!
+    expect(parsed.workflows).toEqual([
+      { columnId: 'col-00000002', text: 'Todo flow' },
+      { columnId: 'col-00000004', text: 'Review flow' },
+    ])
   })
 })
 
@@ -300,40 +332,65 @@ describe('чистые мутации', () => {
   })
 
   it('workflow set и board rename', () => {
-    let board = applyWorkflowSet(boardWithCards(), 'Custom workflow')
-    expect(board.workflow).toBe('Custom workflow')
+    const todoId = columnName(boardWithCards(), 'Todo')
+    let board = applyWorkflowSet(boardWithCards(), todoId, 'Custom workflow')
+    expect(board.workflows.find((item) => item.columnId === todoId)!.text).toBe('Custom workflow')
     board = applyBoardRename(board, 'Sprint')
     expect(board.name).toBe('Sprint')
     expect(() => applyBoardRename(board, '  ')).toThrow('Invalid board name')
   })
+
+  it('workflow set: новый колонке append, замена существующего на месте, пустой текст — throw', () => {
+    const todoId = columnName(boardWithCards(), 'Todo')
+    const reviewId = columnName(boardWithCards(), 'Review')
+    let board = applyWorkflowSet(boardWithCards(), todoId, 'Todo flow')
+    board = applyWorkflowSet(board, reviewId, 'Review steps')
+    expect(board.workflows.map((item) => item.columnId)).toEqual([todoId, reviewId])
+    board = applyWorkflowSet(board, todoId, 'Replaced')
+    expect(board.workflows.map((item) => item.columnId)).toEqual([todoId, reviewId])
+    expect(board.workflows[0].text).toBe('Replaced')
+    expect(() => applyWorkflowSet(board, todoId, '   ')).toThrow('Invalid workflow text')
+    expect(() => applyWorkflowSet(board, 'col-nope', 'X')).toThrow('Column not found')
+  })
+
+  it('workflow delete убирает только свою колонку', () => {
+    const todoId = columnName(boardWithCards(), 'Todo')
+    const board = applyWorkflowDelete(boardWithCards(), todoId)
+    expect(board.workflows).toEqual([])
+  })
 })
 
 describe('claimNextCard', () => {
-  it('берёт первую карточку Todo', () => {
-    const result = claimNextCard(boardWithCards(), NOW)
+  it('берёт первую карточку указанной колонки', () => {
+    const result = claimNextCard(boardWithCards(), 'col-00000002', NOW)
     expect(result).not.toBeNull()
     expect(result!.card.id).toBe('c-00000003')
     const inProgress = columnName(result!.board, 'In Progress')
     expect(cardsIn(result!.board, inProgress)).toEqual(['c-00000004', 'c-00000003'])
   })
 
-  it('Todo пуст — fallback на Backlog', () => {
+  it('фолбэка на Backlog нет: пустая Todo — null, Backlog берётся явным указанием', () => {
     const base = boardWithCards()
     base.cards = base.cards.filter((item) => item.columnId !== 'col-00000002')
-    const result = claimNextCard(base, NOW)
-    expect(result!.card.id).toBe('c-00000001')
+    expect(claimNextCard(base, 'col-00000002', NOW)).toBeNull()
+    const fromBacklog = claimNextCard(base, 'col-00000001', NOW)
+    expect(fromBacklog!.card.id).toBe('c-00000001')
   })
 
   it('нет кандидатов — null', () => {
     const base = boardWithCards()
     base.cards = []
-    expect(claimNextCard(base, NOW)).toBeNull()
+    expect(claimNextCard(base, 'col-00000002', NOW)).toBeNull()
   })
 
   it('нет колонки In Progress — null', () => {
     const base = boardWithCards()
     base.columns = base.columns.filter((column) => column.name !== 'In Progress')
-    expect(claimNextCard(base, NOW)).toBeNull()
+    expect(claimNextCard(base, 'col-00000002', NOW)).toBeNull()
+  })
+
+  it('несуществующая колонка — null', () => {
+    expect(claimNextCard(boardWithCards(), 'col-nope', NOW)).toBeNull()
   })
 })
 
@@ -390,15 +447,15 @@ describe('CAS', () => {
 
   it('гонка двух pickTask: разные карточки, rev 2', async () => {
     const store = storeWith(boardWithCards())
-    const [first, second] = await Promise.all([pickTask(store, 'b-11111111', NOW), pickTask(store, 'b-11111111', NOW)])
+    const [first, second] = await Promise.all([pickTask(store, 'b-11111111', 'col-00000001', NOW), pickTask(store, 'b-11111111', 'col-00000001', NOW)])
     expect(first).not.toBeNull()
     expect(second).not.toBeNull()
     expect(first!.id).not.toBe(second!.id)
-    expect([first!.id, second!.id]).toEqual(['c-00000003', 'c-00000001'])
+    expect([first!.id, second!.id]).toEqual(['c-00000001', 'c-00000002'])
     const final = store.disk.get('b-11111111')!
     expect(final.rev).toBe(2)
     const inProgress = columnName(final, 'In Progress')
-    expect(cardsIn(final, inProgress)).toEqual(['c-00000004', 'c-00000003', 'c-00000001'])
+    expect(cardsIn(final, inProgress)).toEqual(['c-00000004', 'c-00000001', 'c-00000002'])
   })
 
   it('конфликты исчерпаны — throw после 10 попыток', async () => {

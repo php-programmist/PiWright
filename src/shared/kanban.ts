@@ -50,12 +50,18 @@ export interface KanbanCard {
   commits?: KanbanCardCommit[]
 }
 
+/** Воркфлоу доски: максимум один на колонку, имя воркфлоу — имя колонки. */
+export interface KanbanWorkflow {
+  columnId: string
+  text: string
+}
+
 export interface KanbanBoard {
   version: 1
   id: string
   name: string
   rev: number
-  workflow: string
+  workflows: KanbanWorkflow[]
   columns: KanbanColumn[]
   cards: KanbanCard[]
 }
@@ -249,26 +255,51 @@ export function parseKanbanBoard(raw: unknown): KanbanBoard | null {
       if (card !== null) cards.push(card)
     }
   }
-  const workflow = record['workflow']
   return {
     version: 1,
     id: record['id'],
     name: sanitizeKanbanName(record['name']) ?? 'Default',
     rev,
-    workflow: typeof workflow === 'string' ? workflow.slice(0, KANBAN_WORKFLOW_MAX) : '',
+    workflows: parseWorkflows(record['workflows'], record['workflow'], columns),
     columns,
     cards,
   }
 }
 
+/** Воркфлоу из JSON: валидные записи (колонка существует, текст непустой), дедуп по колонке.
+ *  Старый формат (одна строка workflow) → один воркфлоу, привязанный к Todo (иначе первой колонке). */
+function parseWorkflows(raw: unknown, legacy: unknown, columns: KanbanColumn[]): KanbanWorkflow[] {
+  if (Array.isArray(raw)) {
+    const out: KanbanWorkflow[] = []
+    const seen = new Set<string>()
+    for (const item of raw) {
+      if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+      const record = item as Record<string, unknown>
+      const columnId = record['columnId']
+      const text = record['text']
+      if (typeof columnId !== 'string' || seen.has(columnId)) continue
+      if (!columns.some((column) => column.id === columnId)) continue
+      if (typeof text !== 'string' || text.trim().length === 0) continue
+      seen.add(columnId)
+      out.push({ columnId, text: text.slice(0, KANBAN_WORKFLOW_MAX) })
+    }
+    return out
+  }
+  const text = typeof legacy === 'string' ? legacy.slice(0, KANBAN_WORKFLOW_MAX).trim() : ''
+  if (text.length === 0) return []
+  const todo = columns.find((column) => column.name === 'Todo') ?? columns[0]
+  return [{ columnId: todo.id, text }]
+}
+
 export function createDefaultBoard(name = 'Default', id = newKanbanId('b')): KanbanBoard {
   const columns = KANBAN_DEFAULT_COLUMNS.map((columnName) => ({ id: newKanbanId('col'), name: columnName }))
+  const todo = columns.find((column) => column.name === 'Todo')!
   return {
     version: 1,
     id,
     name,
     rev: 0,
-    workflow: KANBAN_DEFAULT_WORKFLOW,
+    workflows: [{ columnId: todo.id, text: KANBAN_DEFAULT_WORKFLOW }],
     columns,
     cards: [],
   }
@@ -551,8 +582,21 @@ export function applyColumnMove(board: KanbanBoard, input: { id: string; index: 
   return { ...board, columns }
 }
 
-export function applyWorkflowSet(board: KanbanBoard, text: string): KanbanBoard {
-  return { ...board, workflow: text.slice(0, KANBAN_WORKFLOW_MAX) }
+/** Создание/замена воркфлоу колонки (один на колонку): существующий заменяется, нового — append в конец. */
+export function applyWorkflowSet(board: KanbanBoard, columnId: string, text: string): KanbanBoard {
+  columnIndex(board, columnId)
+  const trimmed = text.trim()
+  if (trimmed.length === 0) throw new Error('Invalid workflow text')
+  const next: KanbanWorkflow = { columnId, text: trimmed.slice(0, KANBAN_WORKFLOW_MAX) }
+  const exists = board.workflows.some((item) => item.columnId === columnId)
+  return {
+    ...board,
+    workflows: exists ? board.workflows.map((item) => (item.columnId === columnId ? next : item)) : [...board.workflows, next],
+  }
+}
+
+export function applyWorkflowDelete(board: KanbanBoard, columnId: string): KanbanBoard {
+  return { ...board, workflows: board.workflows.filter((item) => item.columnId !== columnId) }
 }
 
 export function applyBoardRename(board: KanbanBoard, name: string): KanbanBoard {
@@ -566,22 +610,18 @@ export interface ClaimResult {
   card: KanbanCard
 }
 
-/** Claim: первая карточка Todo (иначе Backlog) → In Progress. Нет кандидата или колонки — null. */
-export function claimNextCard(board: KanbanBoard, now = new Date().toISOString()): ClaimResult | null {
+/** Claim: первая карточка указанной колонки → In Progress (без фолбэка). Нет кандидата или колонки — null. */
+export function claimNextCard(board: KanbanBoard, sourceColumnId: string, now = new Date().toISOString()): ClaimResult | null {
   const target = board.columns.find((column) => column.name === 'In Progress')
-  if (target === undefined) return null
-  for (const sourceName of ['Todo', 'Backlog']) {
-    const source = board.columns.find((column) => column.name === sourceName)
-    if (source === undefined) continue
-    const candidates = board.cards
-      .filter((card) => card.columnId === source.id)
-      .sort((a, b) => a.order - b.order)
-    if (candidates.length === 0) continue
-    const claimed = candidates[0]
-    const next = applyCardMove(board, { id: claimed.id, columnId: target.id, now })
-    return { board: next, card: next.cards.find((card) => card.id === claimed.id)! }
-  }
-  return null
+  const source = board.columns.find((column) => column.id === sourceColumnId)
+  if (target === undefined || source === undefined) return null
+  const candidates = board.cards
+    .filter((card) => card.columnId === source.id)
+    .sort((a, b) => a.order - b.order)
+  if (candidates.length === 0) return null
+  const claimed = candidates[0]
+  const next = applyCardMove(board, { id: claimed.id, columnId: target.id, now })
+  return { board: next, card: next.cards.find((card) => card.id === claimed.id)! }
 }
 
 /** Хранилище досок для CAS. write бросает KanbanConflictError, если rev на диске уже другой. */
@@ -635,10 +675,15 @@ export async function casMutate<T>(
   throw new Error(`Kanban CAS failed after ${KANBAN_CAS_MAX_ATTEMPTS} attempts: ${boardId}`)
 }
 
-/** Атомарный pick: claim первой карточки; при конфликте перечитываем — берём следующую. */
-export async function pickTask(store: KanbanBoardStore, boardId: string, now = new Date().toISOString()): Promise<KanbanCard | null> {
+/** Атомарный pick из колонки: claim первой карточки; при конфликте перечитываем — берём следующую. */
+export async function pickTask(
+  store: KanbanBoardStore,
+  boardId: string,
+  sourceColumnId: string,
+  now = new Date().toISOString(),
+): Promise<KanbanCard | null> {
   return casMutate(store, boardId, (board) => {
-    const claimed = claimNextCard(board, now)
+    const claimed = claimNextCard(board, sourceColumnId, now)
     if (claimed === null) return { board, value: null }
     return { board: claimed.board, value: claimed.card }
   })

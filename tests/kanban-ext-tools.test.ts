@@ -48,29 +48,32 @@ async function cardIdByTitle(dir: string, title: string): Promise<string> {
 describe('kanban_pick_task', () => {
   it('returns a message when there are no cards', async () => {
     const dir = tmpDir('piwright-kanban-tool-')
-    const result = await kanbanPickTask(env(dir), {})
-    expect(result.text).toContain('No cards to pick')
+    const result = await kanbanPickTask(env(dir), { column: 'Todo' })
+    expect(result.text).toContain('No cards to pick in column "Todo"')
     expect(result.details).toEqual({ picked: false })
   })
 
-  it('claims the first Todo card, then Backlog, then nothing', async () => {
+  it('claims from the explicit column only, no Backlog fallback', async () => {
     const dir = tmpDir('piwright-kanban-tool-')
     await kanbanCreateCard(env(dir), { title: 'Backlog task', column: 'Backlog' })
     await kanbanCreateCard(env(dir), { title: 'Todo task', column: 'Todo' })
-    const first = await kanbanPickTask(env(dir), {})
+    const first = await kanbanPickTask(env(dir), { column: 'Todo' })
     expect(first.text).toContain('Todo task')
     expect(first.text).toContain('In Progress')
-    expect(first.text).toContain('Board workflow:')
-    expect(first.details).toMatchObject({ picked: true, title: 'Todo task' })
-    const second = await kanbanPickTask(env(dir), {})
+    expect(first.text).toContain('Workflow for column "Todo":')
+    expect(first.details).toMatchObject({ picked: true, title: 'Todo task', columnId: (await findBoard(dir)).columns.find((c) => c.name === 'Todo')!.id })
+    const emptyTodo = await kanbanPickTask(env(dir), { column: 'Todo' })
+    expect(emptyTodo.text).toContain('No cards to pick in column "Todo"')
+    const second = await kanbanPickTask(env(dir), { column: 'Backlog' })
     expect(second.text).toContain('Backlog task')
-    const third = await kanbanPickTask(env(dir), {})
-    expect(third.text).toContain('No cards to pick')
+    expect(second.text).not.toContain('Workflow for column')
+    const unknown = await kanbanPickTask(env(dir), { column: 'Nope' })
+    expect(unknown.text).toContain('Column not found: "Nope"')
   })
 
   it('fails with a clear message for an unknown board', async () => {
     const dir = tmpDir('piwright-kanban-tool-')
-    const result = await kanbanPickTask(env(dir), { board: 'b-00000000' })
+    const result = await kanbanPickTask(env(dir), { board: 'b-00000000', column: 'Todo' })
     expect(result.text).toContain('Board not found: b-00000000')
   })
 
@@ -88,7 +91,7 @@ describe('kanban_pick_task', () => {
     const raw = JSON.parse(readFileSync(boardFile, 'utf8'))
     raw.cards.find((c: { id: string }) => c.id === id).images = ['attachments/shot.png']
     writeFileSync(boardFile, JSON.stringify(raw))
-    const result = await kanbanPickTask(env(dir), {})
+    const result = await kanbanPickTask(env(dir), { column: 'Backlog' })
     expect(result.text).toContain('study them before starting work')
     expect(result.text).toContain('attachments/shot.png')
     expect(result.text).toContain(join(dir, '.piwright', 'kanban', 'attachments', 'shot.png'))
@@ -103,7 +106,7 @@ describe('kanban_pick_task', () => {
     await kanbanCreateCard(env(dir), { title: 'Task with shots', description: 'Look at screens' })
     const id = await cardIdByTitle(dir, 'Task with shots')
     await kanbanComment(env(dir), { id, text: 'Screenshot attached', images: [imagePath] })
-    const result = await kanbanPickTask(env(dir), {})
+    const result = await kanbanPickTask(env(dir), { column: 'Backlog' })
     expect(result.text).toContain('Task with shots')
     expect(result.text).toContain('Comments (1):')
     expect(result.text).toContain('Screenshot attached')
@@ -320,18 +323,33 @@ describe('kanban_column', () => {
 })
 
 describe('kanban_workflow', () => {
-  it('returns the workflow without text and replaces it with text', async () => {
+  it('lists all workflows with their columns, reads and sets one by column', async () => {
     const dir = tmpDir('piwright-kanban-tool-')
+    const board = await findBoard(dir)
+    const todoId = board.columns.find((c) => c.name === 'Todo')!.id
     const before = await kanbanWorkflow(env(dir), {})
-    expect(before.text).toContain('Workflow of board "Default":')
-    expect(before.text.length).toBeGreaterThan('Workflow of board "Default":'.length)
-    const updated = await kanbanWorkflow(env(dir), { text: 'Custom workflow: do things slowly.' })
+    expect(before.text).toContain('Workflows of board "Default"')
+    expect(before.text).toContain('## Todo')
+    expect(before.text).toContain('kanban_move to Review')
+
+    const byColumn = await kanbanWorkflow(env(dir), { column: 'Todo' })
+    expect(byColumn.text).toContain('Workflow for column "Todo"')
+    expect(byColumn.details).toMatchObject({ workflow: (before.details as { workflows: { text: string }[] }).workflows[0].text })
+
+    const updated = await kanbanWorkflow(env(dir), { column: 'Review', text: 'Custom workflow: do things slowly.' })
+    expect(updated.text).toContain('Workflow for column "Review"')
     expect(updated.text).toContain('updated')
-    const after = await kanbanWorkflow(env(dir), {})
-    expect(after.text).toContain('Custom workflow: do things slowly.')
-    expect(after.details).toMatchObject({ workflow: 'Custom workflow: do things slowly.' })
-    const blank = await kanbanWorkflow(env(dir), { text: '   ' })
-    expect(blank.text).toContain('Workflow of board "Default":')
+    const after = await kanbanWorkflow(env(dir), { column: todoId })
+    expect(after.text).toContain('kanban_move to Review')
+    const review = await kanbanWorkflow(env(dir), { column: 'Review' })
+    expect(review.text).toContain('Custom workflow: do things slowly.')
+
+    const noWorkflow = await kanbanWorkflow(env(dir), { column: 'Backlog' })
+    expect(noWorkflow.text).toContain('No workflow for column "Backlog"')
+    const noColumn = await kanbanWorkflow(env(dir), { text: 'X' })
+    expect(noColumn.text).toContain('column is required')
+    const unknown = await kanbanWorkflow(env(dir), { column: 'Nope' })
+    expect(unknown.text).toContain('Column not found: "Nope"')
   })
 })
 

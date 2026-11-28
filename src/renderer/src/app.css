@@ -6176,6 +6176,50 @@ pre.code-block {
   white-space: pre-wrap;
 }
 
+.board-workflow-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+
+.board-workflow-item-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.board-workflow-column {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.board-workflow-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-dim, var(--text));
+  cursor: pointer;
+}
+
+.board-workflow-empty {
+  color: var(--text-dim, var(--text));
+  font-size: 13px;
+  padding: 8px 4px;
+}
+
 .board-workflow-textarea:focus {
   outline: none;
   border-color: var(--accent);
