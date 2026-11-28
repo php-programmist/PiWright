@@ -77,6 +77,11 @@ function DirRow({ project, parentDir, name, depth, onMenu }: { project: ProjectE
       <div
         className="tree-row"
         style={{ paddingLeft: 6 + depth * 14 }}
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData('text/plain', `@${path}`)
+          e.dataTransfer.effectAllowed = 'copy'
+        }}
         onClick={() => void toggleDir(project, path)}
         onContextMenu={(e) => {
           e.preventDefault()
@@ -103,6 +108,11 @@ function FileRow({ project, dir, name, depth, onMenu }: { project: ProjectEntry;
       className={`tree-row file${activePath === path ? ' current' : ''}`}
       style={{ paddingLeft: 6 + depth * 14 + 16 }}
       title={path}
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData('text/plain', `@${path}`)
+        e.dataTransfer.effectAllowed = 'copy'
+      }}
       onClick={() => {
         useTabsStore.getState().openTab(project, { kind: 'file', path })
         void useFilesStore.getState().openFile(project, path)

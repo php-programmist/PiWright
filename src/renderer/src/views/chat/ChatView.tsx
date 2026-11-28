@@ -24,7 +24,7 @@ import { PLAN_WIDGET_KEY, TODO_WIDGET_KEY, parseTodoLines } from '../../../../sh
 import { useT } from '../../lib/i18n'
 import { stopSession } from '../../lib/worktree-cleanup'
 import { formatCompactDuration } from '../../lib/duration'
-import { onPromptInject } from '../../lib/prompt-inject'
+import { injectIntoPrompt, onPromptInject } from '../../lib/prompt-inject'
 import { sameProjectDir, splitWorktreeHostDir } from '../../../../shared/worktree'
 import { slashTokenOf, filterSlashCommands } from '../../../../shared/slash-commands'
 import type { DialogAnswer } from '../../../../shared/agent-events'
@@ -1165,7 +1165,12 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
         onDrop={(e) => {
           if (project === null) return
           e.preventDefault()
-          for (const file of Array.from(e.dataTransfer.files)) void saveAttachmentFile(file)
+          const files = Array.from(e.dataTransfer.files)
+          for (const file of files) void saveAttachmentFile(file)
+          if (files.length === 0) {
+            const text = e.dataTransfer.getData('text/plain')
+            if (text !== '') injectIntoPrompt(text)
+          }
         }}
       >
         <div
