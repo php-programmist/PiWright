@@ -205,7 +205,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
   const staticPin = settings.get().notifications.remote.staticPin
   const auth = new RemoteAuth(isValidStaticPin(staticPin) ? staticPin : generatePin())
   const rpcWs = attachRpcWs({ router, events, platform: process.platform as RpcPlatform, appVersion: host.appVersion })
-  bridge = new RemoteBridge(() => settings.get(), piHost, auth, null, loopController, kanbanService, rpcWs.upgrade)
+  bridge = new RemoteBridge(() => settings.get(), piHost, auth, null, loopController, kanbanService, rpcWs)
   bridge.applySettings(settings.get())
   hub = new NotificationHub(() => settings.get(), tokenStore, piHost, () => bridge)
   const statsService = new TokenStatsService(join(host.userDataPath, 'token-stats.json'), () => settings.get())
@@ -309,6 +309,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
       // остановленные восстановятся из транскрипта. Явная остановка — «Остановить сессию» в UI
       // и «Остановить все фоновые сессии» (piHost.disposeAll, задача 3).
       piHost.quiesceForQuit()
+      rpcWs.dispose()
       scheduled.dispose()
       fileService.dispose()
       terminalService.disposeAll()

@@ -22,7 +22,7 @@ import { decodeExtensionDialog, decodeExtensionUi, encodeDialogAnswer } from '..
 import { sessionStatus } from '../pi/session-status'
 import type { RemoteAuth } from './auth'
 import { isValidStaticPin } from './auth'
-import type { RpcUpgradeHandler } from './rpc-ws'
+import type { RpcWsAttachment } from './rpc-ws'
 import { RemoteWebServer, lanCandidates } from './server'
 import {
   attachedFrame,
@@ -149,8 +149,8 @@ export class RemoteBridge {
     private readonly loops?: LoopController,
     /** Канбан: доски и мутации с телефона. Не задан в тестах без канбана. */
     private readonly kanban?: RemoteKanban,
-    /** WS-транспорт RPC (путь /rpc) — апгрейд делегируется в rpc-ws. */
-    private readonly rpcUpgrade?: RpcUpgradeHandler
+    /** WS-транспорт RPC (путь /rpc) — апгрейд делегируется в rpc-ws; stopServer закрывает соединения. */
+    private readonly rpcWs?: RpcWsAttachment
   ) {}
 
   // ------------------------------------------------------------- lifecycle
@@ -230,6 +230,7 @@ export class RemoteBridge {
     }
     this.startError = null
     this.retryDelayMs = 0
+    this.rpcWs?.closeConnections()
     this.server?.stop()
     this.server = null
   }
@@ -244,7 +245,7 @@ export class RemoteBridge {
         onClose: (socket) => this.onClose(socket)
       },
       () => this.getSettings().language,
-      this.rpcUpgrade
+      this.rpcWs?.upgrade
     )
     const result = await created.start()
     const live = this.getSettings().notifications.remote

@@ -37,6 +37,7 @@ export class WsConnection implements RemoteSocket {
   private closed = false
   private buffer: Buffer = Buffer.alloc(0)
   private fragments: Buffer[] = []
+  private fragmentsBytes = 0
 
   constructor(
     seq: number,
@@ -117,15 +118,25 @@ export class WsConnection implements RemoteSocket {
     return { opcode, payload, fin }
   }
 
+  private pushFragment(payload: Buffer, fin: boolean): void {
+    this.fragments.push(payload)
+    this.fragmentsBytes += payload.length
+    // Суммарный потолок фрагментации: иначе поток continuation-кадров обходят лимит кадра.
+    if (this.fragmentsBytes > this.maxMessageBytes) {
+      this.close()
+      return
+    }
+    if (!fin) return
+    const text = Buffer.concat(this.fragments).toString('utf8')
+    this.fragments = []
+    this.fragmentsBytes = 0
+    this.onText(text)
+  }
+
   private deliver(frame: { opcode: number; payload: Buffer; fin: boolean }): void {
     switch (frame.opcode) {
       case 0x0: {
-        this.fragments.push(frame.payload)
-        if (frame.fin) {
-          const text = Buffer.concat(this.fragments).toString('utf8')
-          this.fragments = []
-          this.onText(text)
-        }
+        this.pushFragment(frame.payload, frame.fin)
         return
       }
       case 0x1: {
@@ -133,7 +144,7 @@ export class WsConnection implements RemoteSocket {
           this.onText(frame.payload.toString('utf8'))
           return
         }
-        this.fragments.push(frame.payload)
+        this.pushFragment(frame.payload, false)
         return
       }
       case 0x8: {

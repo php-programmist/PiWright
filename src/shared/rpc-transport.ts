@@ -30,6 +30,12 @@ export type RpcResultFrame =
   | { t: 'result'; id: number; ok: true; value: unknown }
   | { t: 'result'; id: number; ok: false; error: string }
 
+/** Сервер → клиент, ошибка протокола без id (malformed-запрос, сбой сериализации ответа). */
+export interface RpcErrorFrame {
+  t: 'error'
+  error: string
+}
+
 /** Сервер → клиент, push-событие (аналог webContents.send; payload один или отсутствует). */
 export interface RpcEventFrame {
   t: 'event'
@@ -37,5 +43,5 @@ export interface RpcEventFrame {
   value: unknown
 }
 
-export type RpcServerFrame = RpcHelloFrame | RpcResultFrame | RpcEventFrame
+export type RpcServerFrame = RpcHelloFrame | RpcResultFrame | RpcErrorFrame | RpcEventFrame
 export type RpcClientFrame = RpcRequestFrame

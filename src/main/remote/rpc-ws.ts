@@ -3,7 +3,13 @@
  *  Переиспользует самописный WsConnection (ws.ts) с увеличенным лимитом кадра (вложения base64). */
 import type { IncomingMessage } from 'node:http'
 import type { Socket } from 'node:net'
-import type { RpcEventFrame, RpcHelloFrame, RpcPlatform, RpcResultFrame } from '../../shared/rpc-transport'
+import type {
+  RpcErrorFrame,
+  RpcEventFrame,
+  RpcHelloFrame,
+  RpcPlatform,
+  RpcResultFrame
+} from '../../shared/rpc-transport'
 import type { EventBroadcaster } from '../ipc/events'
 import type { RpcRouter } from '../ipc/router'
 import { WsConnection } from './ws'
@@ -23,7 +29,9 @@ export interface RpcWsOptions {
 
 export interface RpcWsAttachment {
   upgrade: RpcUpgradeHandler
-  /** Снять event-sink и закрыть соединения (остановка сервера). */
+  /** Закрыть WS-соединения (остановка remote-сервера); event-sink остаётся до dispose. */
+  closeConnections(): void
+  /** Снять event-sink и закрыть соединения (остановка приложения). */
   dispose(): void
 }
 
@@ -70,27 +78,36 @@ export function attachRpcWs(options: RpcWsOptions): RpcWsAttachment {
     const id = typeof frame['id'] === 'number' ? frame['id'] : null
     const channel = frame['channel']
     if (id === null || typeof channel !== 'string') {
-      connection.send(JSON.stringify({ t: 'result', id: null, ok: false, error: 'Malformed request' }))
+      sendFrame(connection, { t: 'error', error: 'Malformed request' })
       return
     }
     const args = Array.isArray(frame['args']) ? frame['args'] : []
     try {
       const value = await options.router.invoke(channel, args)
-      const result: RpcResultFrame = { t: 'result', id, ok: true, value: value ?? null }
-      connection.send(JSON.stringify(result))
+      sendFrame(connection, { t: 'result', id, ok: true, value: value ?? null })
     } catch (err) {
-      const result: RpcResultFrame = {
-        t: 'result',
-        id,
-        ok: false,
-        error: errorMessage(err)
-      }
-      connection.send(JSON.stringify(result))
+      sendFrame(connection, { t: 'result', id, ok: false, error: errorMessage(err) })
     }
+  }
+
+  /** Стрингификация может бросить (циклические значения из каналов) — уходим на кадр ошибки,
+   *  иначе void handleText даёт unhandled rejection. */
+  function sendFrame(connection: WsConnection, frame: RpcResultFrame | RpcErrorFrame): void {
+    let text: string
+    try {
+      text = JSON.stringify(frame)
+    } catch {
+      text = JSON.stringify({ t: 'error', error: 'Serialization failed' } satisfies RpcErrorFrame)
+    }
+    connection.send(text)
   }
 
   return {
     upgrade,
+    closeConnections(): void {
+      for (const connection of connections) connection.close()
+      connections.clear()
+    },
     dispose(): void {
       removeSink()
       for (const connection of connections) connection.close()

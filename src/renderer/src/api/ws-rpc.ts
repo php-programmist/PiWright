@@ -31,7 +31,7 @@ function parseFrame(text: unknown): RpcServerFrame | null {
     const parsed: unknown = JSON.parse(text)
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return null
     const t = (parsed as Record<string, unknown>)['t']
-    return t === 'hello' || t === 'result' || t === 'event' ? (parsed as RpcServerFrame) : null
+    return t === 'hello' || t === 'result' || t === 'error' || t === 'event' ? (parsed as RpcServerFrame) : null
   } catch {
     return null
   }
@@ -117,7 +117,9 @@ export function connectWsRpc(
         const set = subscribers.get(frame.channel)
         if (set === undefined) return
         for (const cb of set) cb(frame.value)
+        return
       }
+      // error: протокольная ошибка без id (malformed-запрос, сбой сериализации) — нечему реджектиться.
     }
 
     const transport: RpcTransport = {
