@@ -564,4 +564,105 @@ describe('PiHost', () => {
     piHost.ensureAllStarted()
     expect(child.sent.filter((c) => c['type'] === 'get_state')).toHaveLength(afterFirst)
   })
+
+  it('bySessionFile finds a host by session file', async () => {
+    const child = scriptedChild('C:\\proj\\a.jsonl')
+    currentChild = child
+    const { piHost } = makePiHost([child])
+    expect(piHost.bySessionFile('C:\\proj\\a.jsonl')).toBeNull()
+    const host = piHost.create(PROJECT, 'C:\\proj\\a.jsonl')
+    expect(piHost.bySessionFile('C:\\proj\\a.jsonl')).toBe(host)
+    expect(piHost.bySessionFile('C:\\proj\\other.jsonl')).toBeNull()
+    host.dispose()
+  })
+
+  it('queued continue sends the prompt after ensureAllStarted, once', async () => {
+    const child = new ScriptedChild((type) => {
+      if (type === 'get_state') {
+        return {
+          sessionId: 's-1',
+          sessionFile: 'C:\\proj\\a.jsonl',
+          model: { provider: 'p', id: 'm', name: 'm', contextWindow: 1000, reasoning: true, input: ['text'] },
+          thinkingLevel: 'off',
+          autoCompactionEnabled: false
+        }
+      }
+      if (type === 'get_available_models') return { models: [] }
+      if (type === 'get_commands') return { commands: [] }
+      if (type === 'get_available_thinking_levels') return { levels: ['off'] }
+      if (type === 'get_messages') return { messages: [{ role: 'user', content: [{ type: 'text', text: 'earlier' }] }] }
+      if (type === 'prompt') {
+        queueMicrotask(() => {
+          currentChild?.emitData('{"type":"agent_start"}\n{"type":"agent_settled","aborted":false}\n')
+        })
+        return { disposition: 'started' }
+      }
+      return null
+    })
+    currentChild = child
+    const { piHost } = makePiHost([child])
+    const host = piHost.create(PROJECT, 'C:\\proj\\a.jsonl')
+    piHost.queueContinue(host.id)
+    piHost.ensureAllStarted()
+    await vi.waitFor(() => {
+      expect(child.sent.some((c) => c['type'] === 'prompt' && c['message'] === 'Continue')).toBe(true)
+    })
+    // Реплей истории до продолжения: прерванный ход виден в транскрипте раньше нового промпта.
+    const replayIndex = child.sent.findIndex((c) => c['type'] === 'get_messages')
+    const promptIndex = child.sent.findIndex((c) => c['type'] === 'prompt')
+    expect(replayIndex).toBeGreaterThanOrEqual(0)
+    expect(promptIndex).toBeGreaterThan(replayIndex)
+    piHost.ensureAllStarted()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(child.sent.filter((c) => c['type'] === 'prompt')).toHaveLength(1)
+    host.dispose()
+  })
+
+  it('queued continue is skipped when the host attached to a live turn', async () => {
+    const child = new ScriptedChild((type) => {
+      if (type === 'get_state') {
+        return {
+          sessionId: 's-1',
+          sessionFile: 'C:\\proj\\b.jsonl',
+          model: { provider: 'p', id: 'm', name: 'm', contextWindow: 1000, reasoning: true, input: ['text'] },
+          thinkingLevel: 'off',
+          autoCompactionEnabled: false
+        }
+      }
+      if (type === 'get_available_models') return { models: [] }
+      if (type === 'get_commands') return { commands: [] }
+      if (type === 'get_available_thinking_levels') {
+        // Демон пережил рестарт: аттач к живому ходу — агент_start приходит во время хендшейка.
+        queueMicrotask(() => {
+          currentChild?.emitData('{"type":"agent_start"}\n')
+        })
+        return { levels: ['off'] }
+      }
+      if (type === 'get_messages') return { messages: [{ role: 'user', content: [{ type: 'text', text: 'earlier' }] }] }
+      return null
+    })
+    currentChild = child
+    const { piHost } = makePiHost([child])
+    const host = piHost.create(PROJECT, 'C:\\proj\\b.jsonl')
+    piHost.queueContinue(host.id)
+    piHost.ensureAllStarted()
+    await vi.waitFor(() => {
+      expect(host.streaming).toBe(true)
+    })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(child.sent.some((c) => c['type'] === 'prompt')).toBe(false)
+    host.dispose()
+  })
+
+  it('queued continue for a closed host is a no-op', async () => {
+    const child = scriptedChild('C:\\proj\\a.jsonl')
+    currentChild = child
+    const { piHost } = makePiHost([child])
+    const host = piHost.create(PROJECT, 'C:\\proj\\a.jsonl')
+    piHost.queueContinue(host.id)
+    piHost.close(host.id)
+    expect(() => piHost.ensureAllStarted()).not.toThrow()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(child.sent.some((c) => c['type'] === 'prompt')).toBe(false)
+  })
 })

@@ -22,6 +22,9 @@ export class PiHost {
   /** Отвязанные сессии (крестик во время хода): sessionKey демона → hostId. Ход допишется —
    *  вотчер демона закроет ребёнка, вкладка восстановления забудется. */
   private readonly detachedTabs = new Map<string, string>()
+  /** Прерванные убийством демона ходы (hostId → промпт продолжения): уходят после первого
+   *  ensureAllStarted — реплей транскрипта уже идёт в готовое окно. */
+  private readonly pendingContinues = new Map<string, string>()
 
   constructor(
     private readonly getSettings: () => Settings,
@@ -161,6 +164,20 @@ export class PiHost {
     return this.hosts.get(hostId) ?? null
   }
 
+  /** Хост по файлу сессии — дедупликация возобновления с восстановленными вкладками. */
+  bySessionFile(sessionFile: string): SessionHost | null {
+    for (const host of this.hosts.values()) {
+      if (host.sessionFilePath === sessionFile) return host
+    }
+    return null
+  }
+
+  /** Отложить авто-продолжение прерванного хода: после подъёма хостов сессии уйдёт промпт
+   *  «Continue» (если аттач не попал в живой ход). */
+  queueContinue(hostId: string, prompt = 'Continue'): void {
+    this.pendingContinues.set(hostId, prompt)
+  }
+
   /** Статусы всех сессий — стартовая выдача панели (дальше статусы приходят пушами). */
   statuses(): PiStatus[] {
     return [...this.hosts.values()].map((h) => h.lastStatus()).filter((s) => s !== null)
@@ -240,5 +257,27 @@ export class PiHost {
    *  получать реплей транскрипта. */
   ensureAllStarted(): void {
     for (const host of this.hosts.values()) void host.ensureStarted().catch(() => {})
+    this.dispatchContinues()
+  }
+
+  /** Однократная отправка отложенных продолжений: ход мог не прерваться (демон пережил
+   *  рестарт, аттач к живому ходу) — тогда промпт не нужен. */
+  private dispatchContinues(): void {
+    if (this.pendingContinues.size === 0) return
+    const queued = [...this.pendingContinues.entries()]
+    this.pendingContinues.clear()
+    for (const [hostId, prompt] of queued) void this.runContinue(hostId, prompt)
+  }
+
+  private async runContinue(hostId: string, prompt: string): Promise<void> {
+    const host = this.hosts.get(hostId)
+    if (host === undefined) return
+    try {
+      await host.ensureStarted()
+    } catch {
+      return
+    }
+    if (host.streaming) return
+    await host.prompt(prompt)
   }
 }

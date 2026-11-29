@@ -24,6 +24,7 @@ import {
   type DaemonSessionInfo
 } from './protocol'
 import { ensureDaemonToken } from './token'
+import { loadResumeEntries, saveResumeEntries, type DaemonResumeEntry } from './resume-store'
 import { playSoundFile, projectLabel, readDaemonSettings } from './notify'
 import { errorMessage } from '../../shared/errors'
 
@@ -93,6 +94,9 @@ export class DaemonServer {
   private readonly connections = new Map<string, ConnState>()
   private readonly children = new Map<string, ChildRecord>()
   private readonly bySessionFile = new Map<string, string>()
+  /** Прерванные ходы (sessionFile → запись): пишутся на agent_start, снимаются на конце хода.
+   *  Убитый посреди хода демон оставляет файл — main при старте продолжит сессии промптом. */
+  private readonly resumeEntries = new Map<string, DaemonResumeEntry>()
   private readonly pendingSpawns = new Map<string, Promise<ChildRecord>>()
   private server: Server | null = null
   private token = ''
@@ -127,6 +131,9 @@ export class DaemonServer {
   async start(): Promise<'started' | 'busy'> {
     const channel = this.options.channelPath ?? daemonChannelPath(this.options.userDataDir)
     if (await channelAlive(channel)) return 'busy'
+    for (const entry of loadResumeEntries(this.options.userDataDir)) {
+      this.resumeEntries.set(entry.sessionFile, entry)
+    }
     this.token = ensureDaemonToken(this.options.userDataDir)
     if (process.platform !== 'win32') {
       try {
@@ -435,6 +442,7 @@ export class DaemonServer {
       record.turnError = null
       record.turnNotified = false
       this.cancelGrace(record)
+      this.trackResume(record)
       return
     }
     if (type === 'session_info_changed') {
@@ -454,6 +462,7 @@ export class DaemonServer {
     }
     if (type === 'agent_end' || type === 'agent_settled') {
       record.streaming = false
+      this.forgetResume(record)
       // agent_end и agent_settled — конец одного и того же хода: уведомляем один раз.
       if (!record.turnNotified && record.clients.size === 0 && record.sessionFile !== null) {
         record.turnNotified = true
@@ -463,6 +472,31 @@ export class DaemonServer {
     }
     if (type === 'extension_ui_request' && record.clients.size === 0 && record.sessionFile !== null) {
       this.onBackgroundDialog(record, frame)
+    }
+  }
+
+  /** Ход начался: ребёнок в файле возобновления — убитый демон оставит запись для main. */
+  private trackResume(record: ChildRecord): void {
+    if (record.sessionFile === null) return
+    this.resumeEntries.set(record.sessionFile, {
+      sessionFile: record.sessionFile,
+      projectDir: record.projectDir,
+      title: record.title,
+      updatedAt: Date.now()
+    })
+    this.saveResume()
+  }
+
+  /** Ход завершился: запись из файла возобновления снимается (идемпотентно — agent_end и settled). */
+  private forgetResume(record: ChildRecord): void {
+    if (record.sessionFile === null) return
+    if (!this.resumeEntries.delete(record.sessionFile)) return
+    this.saveResume()
+  }
+
+  private saveResume(): void {
+    if (!saveResumeEntries(this.options.userDataDir, [...this.resumeEntries.values()])) {
+      this.log('failed to save resume entries')
     }
   }
 

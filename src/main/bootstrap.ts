@@ -41,6 +41,7 @@ import { NotificationHub } from './notifications/hub'
 import { RemoteAuth, generatePin, isValidStaticPin } from './remote/auth'
 import { RemoteBridge } from './remote/bridge'
 import { initDaemonClient, getDaemonClient } from './daemon/client'
+import { loadResumeEntries, saveResumeEntries } from './daemon/resume-store'
 import type { UpdateInfo } from '../shared/ipc-contracts'
 import { errorMessage } from '../shared/errors'
 
@@ -286,6 +287,18 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
   // на первом sessions:list из рендерера, чтобы реплей транскрипта не ушёл в пустоту.
   for (const tab of settings.get().openSessionTabs) {
     piHost.create(tab.project, tab.sessionFile)
+  }
+  // Прерванные убийством демона ходы (записи пишет демон на agent_start): хосты возобновления
+  // создаются вместе с вкладками, промпт «Continue» уйдёт после первого sessions:list.
+  // Файл расходуется сразу: без демона (настройка выключена) записи устаревшие.
+  if (settings.get().backgroundSessions) {
+    for (const entry of loadResumeEntries(host.userDataPath)) {
+      const project = settings.get().projects.find((p) => p.dir === entry.projectDir)
+      if (project === undefined) continue
+      const existing = piHost.bySessionFile(entry.sessionFile)
+      piHost.queueContinue((existing ?? piHost.create(project, entry.sessionFile)).id)
+    }
+    saveResumeEntries(host.userDataPath, [])
   }
   let disposalStarted = false
   return {
