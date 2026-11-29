@@ -1,4 +1,4 @@
-/* Smoke: kanban card Q&A rail section (card.qa rendering + layout). */
+/* Smoke: kanban card Q&A section in the wide body between description and activity. */
 const { chromium } = require('playwright-core')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -56,7 +56,7 @@ const BOARD_DIR = 'D:\\Projects\\piwright\\.piwright\\kanban'
   await p.keyboard.press('Enter')
   await p.waitForTimeout(800)
 
-  // Resolve card id + board id, link a fake session (agent comment with session ref).
+  // Resolve card id + board id.
   const link = await p.evaluate(async (mark) => {
     const s = await window.piwright.getSettings()
     const project = s.projects[0]
@@ -65,12 +65,7 @@ const BOARD_DIR = 'D:\\Projects\\piwright\\.piwright\\kanban'
     const full = await window.piwright.kanbanBoardGet(project, board.id)
     const card = (full.board?.cards ?? []).find((c) => c.title.includes(mark))
     if (!card) return { ok: false, error: 'card not found' }
-    const res = await window.piwright.kanbanCardComment(project, board.id, {
-      cardId: card.id,
-      text: 'qa smoke link',
-      session: { id: 'qa-e2e-sess-1', title: 'qa e2e session' },
-    })
-    return { ok: res.ok, error: res.error ?? null, boardId: board.id, cardId: card.id }
+    return { ok: true, error: null, boardId: board.id, cardId: card.id }
   }, MARK)
   console.log('link:', JSON.stringify(link))
   if (!link.ok) throw new Error('link failed: ' + link.error)
@@ -100,37 +95,42 @@ const BOARD_DIR = 'D:\\Projects\\piwright\\.piwright\\kanban'
   await p.waitForTimeout(400)
 
   const qa = await p.evaluate(() => {
+    const body = document.querySelector('.board-card-modal .board-modal-body')
     const railEl = document.querySelector('.board-card-rail')
-    const labels = [...railEl.querySelectorAll('.board-section-label')].map((e) => e.textContent?.trim())
-    const section = [...railEl.querySelectorAll('.board-rail-section')].find((s) =>
-      s.querySelector('.board-section-label')?.textContent?.match(/Q&A|Вопросы и ответы/))
+    const section = body.querySelector('.board-qa-section')
+    const labels = [...body.querySelectorAll(':scope > .board-section-label')].map((e) => e.textContent?.trim())
     const items = [...(section?.querySelectorAll('.board-qa-item') ?? [])].map((item) => ({
       question: item.querySelector('.board-qa-question')?.textContent,
       answer: item.querySelector('.board-qa-answer')?.textContent,
       title: item.title,
     }))
-    return { labels, count: items.length, items }
+    return {
+      inBody: section !== null && section.parentElement === body,
+      notInRail: railEl.querySelector('.board-qa-section') === null,
+      labels,
+      count: items.length,
+      items,
+    }
   })
   console.log('qa:', JSON.stringify(qa, null, 1))
 
-  // Layout: rail inside modal, no horizontal scroll, long word wraps, multiline preserved.
+  // Layout: section inside body, no horizontal scroll, long word wraps, multiline preserved.
   const fit = await p.evaluate(() => {
     const modal = document.querySelector('.board-card-modal')
     const body = modal.querySelector('.board-modal-body')
-    const railEl = modal.querySelector('.board-card-rail')
+    const section = body.querySelector('.board-qa-section')
     const mr = modal.getBoundingClientRect()
-    const rr = railEl.getBoundingClientRect()
-    const qaItems = [...railEl.querySelectorAll('.board-qa-item')]
+    const sr = section.getBoundingClientRect()
+    const qaItems = [...section.querySelectorAll('.board-qa-item')]
     const itemsFit = qaItems.every((item) => {
       const ir = item.getBoundingClientRect()
-      return ir.right <= rr.right + 1 && ir.left >= rr.left - 1
+      return ir.right <= sr.right + 1 && ir.left >= sr.left - 1
     })
-    const answerTexts = [...railEl.querySelectorAll('.board-qa-answer')]
+    const answerTexts = [...section.querySelectorAll('.board-qa-answer')]
     const multiline = answerTexts.some((el) => getComputedStyle(el).whiteSpace === 'pre-wrap' && el.textContent.includes('\n'))
     return {
-      railInsideModal: rr.right <= mr.right + 1 && rr.left >= mr.left - 1,
+      sectionInsideModal: sr.right <= mr.right + 1 && sr.left >= mr.left - 1,
       bodyHScroll: body.scrollWidth > body.clientWidth + 1,
-      railHScroll: railEl.scrollWidth > railEl.clientWidth + 1,
       itemsFit,
       multiline,
     }
@@ -152,11 +152,13 @@ const BOARD_DIR = 'D:\\Projects\\piwright\\.piwright\\kanban'
 
   await b.close()
 
-  const okQa = qa.count === 3 &&
+  const okQa = qa.inBody && qa.notInRail &&
+    qa.count === 3 &&
     qa.items[0].question === 'Which auth mechanism for the remote bridge?' &&
     qa.items[0].answer === 'jwt; note: rotate every 7 days' &&
-    qa.items[0].title.length > 0
-  const okFit = fit.railInsideModal && !fit.bodyHScroll && !fit.railHScroll && fit.itemsFit && fit.multiline
+    qa.items[0].title.length > 0 &&
+    qa.labels[0] !== undefined && qa.labels[0].match(/Description|Описание/) !== null
+  const okFit = fit.sectionInsideModal && !fit.bodyHScroll && fit.itemsFit && fit.multiline
   const ok = okQa && okFit && gone
   console.log(ok ? 'SMOKE PASS' : 'SMOKE FAIL')
   if (!ok) process.exit(1)
