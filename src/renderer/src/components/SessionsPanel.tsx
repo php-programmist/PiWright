@@ -818,8 +818,8 @@ export function SessionsPanel(): React.JSX.Element {
         })}
         {dropIndex === projects.length && <div className="project-drop-line" />}
       </div>
-      <div className="panel-foot">
-        {bgSessions.length > 0 && (
+      {bgSessions.length > 0 && (
+        <div className="panel-foot">
           <span className="daemon-bg" ref={daemonBgRef}>
             <button
               className="daemon-bg-count"
@@ -852,8 +852,8 @@ export function SessionsPanel(): React.JSX.Element {
               </div>
             )}
           </span>
-        )}
-      </div>
+        </div>
+      )}
     </aside>
   )
 }
