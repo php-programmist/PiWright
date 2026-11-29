@@ -9,6 +9,10 @@ const RECEIPT_TEXT: Record<string, string> = {
   expired: 'expired — pi applied the default answer'
 }
 
+/** Черновики value input/editor по dialogId (вне reactive-стора): ChatView размонтируется при смене
+ *  вкладки, локальный state карточки сбросился бы — переживаем размонтирование, как draftMap. */
+const dialogValuesMap = new Map<string, string>()
+
 /** Инлайн-карточка диалога расширения pi (`confirm`/`select`/`input`/`editor`/`ask`).
  *  После ответа — квитанция вместо кнопок; первый ответ выигрывает (main-сторона). */
 export function DialogCard({
@@ -22,8 +26,15 @@ export function DialogCard({
   receipt: string | null
   onAnswer: (answer: DialogAnswer) => void
 }): React.JSX.Element {
-  const [value, setValue] = useState(dialog.kind === 'editor' ? (dialog.prefill ?? '') : '')
+  const [value, setValue] = useState(
+    () => dialogValuesMap.get(dialogId) ?? (dialog.kind === 'editor' ? (dialog.prefill ?? '') : '')
+  )
   const t = useT()
+
+  const changeValue = (v: string): void => {
+    dialogValuesMap.set(dialogId, v)
+    setValue(v)
+  }
 
   if (dialog.kind === 'ask') {
     return <AskQuestionCard request={dialog.request} dialogId={dialogId} receipt={receipt} onAnswer={onAnswer} />
@@ -65,7 +76,7 @@ export function DialogCard({
           <input
             value={value}
             placeholder={dialog.placeholder ?? ''}
-            onChange={(e) => setValue(e.target.value)}
+            onChange={(e) => changeValue(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') answer({ kind: 'value', value })
             }}
@@ -78,7 +89,7 @@ export function DialogCard({
       )}
       {dialog.kind === 'editor' && (
         <>
-          <textarea value={value} rows={6} onChange={(e) => setValue(e.target.value)} />
+          <textarea value={value} rows={6} onChange={(e) => changeValue(e.target.value)} />
           <div className="dialog-buttons">
             <button onClick={() => answer({ kind: 'value', value })}>{t('OK')}</button>
             <button onClick={() => answer({ kind: 'cancelled' })}>{t('Cancel')}</button>
