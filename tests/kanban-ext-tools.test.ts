@@ -6,6 +6,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { applyCardCreate, casMutate, KanbanConflictError, type KanbanBoardStore } from '../resources/kanban/lib/core'
 import { createFsStore, findBoard, readBoard, boardsDir } from '../resources/kanban/lib/store'
 import {
+  kanbanChecklist,
   kanbanColumn,
   kanbanComment,
   kanbanCreateCard,
@@ -466,5 +467,59 @@ describe('findBoard', () => {
     const dir = tmpDir('piwright-kanban-tool-')
     await kanbanCreateCard(env(dir), { title: 'Task' })
     await expect(findBoard(dir, 'Missing')).rejects.toThrow(/Board not found: Missing/)
+  })
+})
+
+describe('kanban_checklist', () => {
+  it('add appends items and pick/get readback shows them with ids', async () => {
+    const dir = tmpDir('piwright-kanban-tool-')
+    await kanbanCreateCard(env(dir), { title: 'Checklist task' })
+    const id = await cardIdByTitle(dir, 'Checklist task')
+    const added = await kanbanChecklist(env(dir), { id, action: 'add', items: ['Build is green', 'Tests pass'] })
+    expect(added.text).toContain('Added 2 checklist item(s)')
+    expect(added.text).toMatch(/Build is green \(k-[0-9a-f]{8}\)/)
+    const picked = await kanbanPickTask(env(dir), { id })
+    expect(picked.text).toContain('Checklist (0/2 done)')
+    expect(picked.text).toContain('- [ ] Build is green')
+    expect(picked.text).toContain('- [ ] Tests pass')
+    const got = await kanbanGetCard(env(dir), { id })
+    expect(got.text).toContain('Checklist (0/2 done)')
+  })
+
+  it('update changes text, remove deletes the item', async () => {
+    const dir = tmpDir('piwright-kanban-tool-')
+    await kanbanCreateCard(env(dir), { title: 'Checklist edit' })
+    const id = await cardIdByTitle(dir, 'Checklist edit')
+    await kanbanChecklist(env(dir), { id, action: 'add', items: ['old text'] })
+    const itemId = (await findBoard(dir)).cards.find((c) => c.id === id)!.checklist![0].id
+    const updated = await kanbanChecklist(env(dir), { id, action: 'update', itemId, text: 'new text' })
+    expect(updated.text).toContain(`Checklist item ${itemId} updated`)
+    const got = await kanbanGetCard(env(dir), { id })
+    expect(got.text).toContain('new text')
+    expect(got.text).not.toContain('old text')
+    const removed = await kanbanChecklist(env(dir), { id, action: 'remove', itemId })
+    expect(removed.text).toContain(`Checklist item ${itemId} removed`)
+    const after = await kanbanGetCard(env(dir), { id })
+    expect(after.text).not.toContain('Checklist (')
+  })
+
+  it('validates card id, item id, empty items and missing card', async () => {
+    const dir = tmpDir('piwright-kanban-tool-')
+    await kanbanCreateCard(env(dir), { title: 'Checklist validation' })
+    const id = await cardIdByTitle(dir, 'Checklist validation')
+    expect((await kanbanChecklist(env(dir), { id: 'nope', action: 'add', items: ['x'] })).text).toContain('Invalid card id: nope')
+    expect((await kanbanChecklist(env(dir), { id, action: 'add', items: [] })).text).toContain('items is required')
+    expect((await kanbanChecklist(env(dir), { id, action: 'add' })).text).toContain('items is required')
+    expect((await kanbanChecklist(env(dir), { id, action: 'update', itemId: 'bad', text: 'x' })).text).toContain('Invalid checklist item id: bad')
+    expect((await kanbanChecklist(env(dir), { id: 'c-00000000', action: 'add', items: ['x'] })).text).toContain('Card not found: c-00000000')
+  })
+
+  it('toggle is not an agent action: done changes only via user IPC path', async () => {
+    const dir = tmpDir('piwright-kanban-tool-')
+    await kanbanCreateCard(env(dir), { title: 'Checklist no toggle' })
+    const id = await cardIdByTitle(dir, 'Checklist no toggle')
+    await kanbanChecklist(env(dir), { id, action: 'add', items: ['criterion'] })
+    const picked = await kanbanPickTask(env(dir), { id })
+    expect(picked.text).toContain('the user checks items off during acceptance')
   })
 })

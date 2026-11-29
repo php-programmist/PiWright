@@ -445,3 +445,52 @@ describe('getAttachment и картинки в карточке/коммента
     expect(commented.board!.cards[0].comments[0].images).toEqual(['attachments/b.jpg'])
   })
 })
+
+describe('checklistUpdate через сервис', () => {
+  it('add → toggle → update → remove: полный цикл от лица пользователя', async () => {
+    const project = native(tmpDir('checklist'))
+    const boardId = (await service.createBoard(project, 'B')).board!.id
+    const cardId = (await service.cardCreate(project, boardId, { title: 'T' })).board!.cards[0].id
+
+    const added = await service.checklistUpdate(project, boardId, { cardId, op: 'add', items: ['build green', 'tests pass'] })
+    expect(added.ok).toBe(true)
+    const checklist = added.board!.cards[0].checklist!
+    expect(checklist).toHaveLength(2)
+    expect(checklist.every((item) => isValidKanbanId(item.id, 'k'))).toBe(true)
+
+    const toggled = await service.checklistUpdate(project, boardId, { cardId, op: 'toggle', itemId: checklist[0].id, done: true })
+    expect(toggled.board!.cards[0].checklist![0]).toMatchObject({ done: true, text: 'build green' })
+
+    const updated = await service.checklistUpdate(project, boardId, { cardId, op: 'update', itemId: checklist[1].id, text: 'tests green' })
+    expect(updated.board!.cards[0].checklist![1].text).toBe('tests green')
+
+    const removed = await service.checklistUpdate(project, boardId, { cardId, op: 'remove', itemId: checklist[0].id })
+    expect(removed.board!.cards[0].checklist!.map((item) => item.id)).toEqual([checklist[1].id])
+  })
+
+  it('невалидные входы: op, itemId, текст, карточка — ok:false без исключений', async () => {
+    const project = native(tmpDir('checklist-bad'))
+    const boardId = (await service.createBoard(project, 'B')).board!.id
+    const cardId = (await service.cardCreate(project, boardId, { title: 'T' })).board!.cards[0].id
+
+    expect((await service.checklistUpdate(project, boardId, { cardId, op: 'add', items: [] })).ok).toBe(false)
+    expect((await service.checklistUpdate(project, boardId, { cardId, op: 'add', items: ['   '] })).ok).toBe(false)
+    expect((await service.checklistUpdate(project, boardId, { cardId, op: 'toggle', itemId: 'bad', done: true })).ok).toBe(false)
+    expect((await service.checklistUpdate(project, boardId, { cardId, op: 'toggle', itemId: 'k-00000000', done: true })).ok).toBe(false)
+    expect((await service.checklistUpdate(project, boardId, { cardId, op: 'toggle', itemId: 'k-00000000', done: 'yes' as unknown as boolean })).ok).toBe(false)
+    expect((await service.checklistUpdate(project, boardId, { cardId, op: 'update', itemId: 'k-00000000', text: '' })).ok).toBe(false)
+    expect((await service.checklistUpdate(project, boardId, { cardId: 'c-00000000', op: 'add', items: ['x'] })).ok).toBe(false)
+    expect((await service.checklistUpdate(project, boardId, { cardId, op: 'nope' as never })).ok).toBe(false)
+  })
+
+  it('stale rev: toggle с устаревшим rev отклоняется с подсказкой обновить доску', async () => {
+    const project = native(tmpDir('checklist-rev'))
+    const boardId = (await service.createBoard(project, 'B')).board!.id
+    const cardId = (await service.cardCreate(project, boardId, { title: 'T' })).board!.cards[0].id
+    const added = await service.checklistUpdate(project, boardId, { cardId, op: 'add', items: ['x'] })
+    const itemId = added.board!.cards[0].checklist![0].id
+    const stale = await service.checklistUpdate(project, boardId, { cardId, op: 'toggle', itemId, done: true, rev: 0 })
+    expect(stale.ok).toBe(false)
+    expect(stale.error).toContain('Board has changed')
+  })
+})

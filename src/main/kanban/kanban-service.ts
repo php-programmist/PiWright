@@ -11,6 +11,7 @@ import type {
   KanbanAttachmentResult,
   KanbanBoardResult,
   KanbanBoardsResult,
+  KanbanChecklistInput,
   KanbanCommentInput,
   KanbanCommentUpdateInput,
   KanbanMutationResult,
@@ -26,6 +27,10 @@ import {
   applyCardMove,
   applyCardQa,
   applyCardUpdate,
+  applyChecklistAdd,
+  applyChecklistRemove,
+  applyChecklistToggle,
+  applyChecklistUpdate,
   applyCommentDelete,
   applyCommentUpdate,
   applyColumnCreate,
@@ -44,6 +49,7 @@ import {
   KANBAN_QA_MAX,
   KanbanConflictError,
   KanbanStaleRevError,
+  KANBAN_CHECKLIST_ITEM_MAX,
   newKanbanId,
   parseKanbanBoard,
   sanitizeKanbanName,
@@ -620,6 +626,50 @@ export class KanbanService {
     if (!isValidKanbanId(cardId, 'c')) return failBoard('Invalid card id')
     if (!isValidKanbanId(commentId, 'm')) return failBoard('Invalid comment id')
     return this.mutate(project, boardId, (board) => applyCommentDelete(board, { cardId, commentId }))
+  }
+
+  /** Чеклист приёмки: add/update/remove/toggle. Вызывается только из UI (IPC) — у агента
+   *  собственный тул без toggle, поэтому done меняет исключительно пользователь. */
+  async checklistUpdate(project: ProjectEntry, boardId: string, input: KanbanChecklistInput): Promise<KanbanMutationResult> {
+    if (!isValidKanbanId(input.cardId, 'c')) return failBoard('Invalid card id')
+    try {
+      switch (input.op) {
+        case 'add': {
+          const texts = Array.isArray(input.items) ? input.items : []
+          if (texts.length === 0) return failBoard('Invalid checklist items')
+          return this.mutate(project, boardId, (board) => applyChecklistAdd(board, { cardId: input.cardId, texts }), kanbanRev(input.rev))
+        }
+        case 'update': {
+          if (!isValidKanbanId(input.itemId ?? '', 'k')) return failBoard('Invalid checklist item id')
+          const text = sanitizeKanbanText(input.text ?? '', KANBAN_CHECKLIST_ITEM_MAX)
+          if (text === null) return failBoard('Invalid checklist item text')
+          return this.mutate(
+            project,
+            boardId,
+            (board) => applyChecklistUpdate(board, { cardId: input.cardId, itemId: input.itemId!, text }),
+            kanbanRev(input.rev)
+          )
+        }
+        case 'remove': {
+          if (!isValidKanbanId(input.itemId ?? '', 'k')) return failBoard('Invalid checklist item id')
+          return this.mutate(project, boardId, (board) => applyChecklistRemove(board, { cardId: input.cardId, itemId: input.itemId! }))
+        }
+        case 'toggle': {
+          if (!isValidKanbanId(input.itemId ?? '', 'k')) return failBoard('Invalid checklist item id')
+          if (typeof input.done !== 'boolean') return failBoard('Invalid checklist item state')
+          return this.mutate(
+            project,
+            boardId,
+            (board) => applyChecklistToggle(board, { cardId: input.cardId, itemId: input.itemId!, done: input.done! }),
+            kanbanRev(input.rev)
+          )
+        }
+        default:
+          return failBoard('Invalid checklist operation')
+      }
+    } catch (err) {
+      return failBoard(errorText(err))
+    }
   }
 
   async columnCreate(project: ProjectEntry, boardId: string, name: string): Promise<KanbanMutationResult> {

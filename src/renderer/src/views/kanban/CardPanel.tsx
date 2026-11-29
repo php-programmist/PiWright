@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { KanbanBoard, KanbanCard, KanbanCommitRef } from '../../../../shared/kanban'
+import type { KanbanBoard, KanbanCard, KanbanChecklistItem, KanbanCommitRef } from '../../../../shared/kanban'
 import { isStaleRevErrorText } from '../../../../shared/kanban'
 import type { KanbanMutationResult, ProjectEntry } from '../../../../shared/ipc-contracts'
 import { base64FromBytes } from '../../../../shared/attachments'
@@ -95,6 +95,9 @@ export function CardPanel({
   const [comment, setComment] = useState(() => localStorage.getItem(commentDraftKey) ?? '')
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null)
   const [editCommentText, setEditCommentText] = useState('')
+  const [checklistDraft, setChecklistDraft] = useState('')
+  const [editingItemId, setEditingItemId] = useState<string | null>(null)
+  const [editItemText, setEditItemText] = useState('')
   const [pendingImages, setPendingImages] = useState<{ name: string; path: string }[]>([])
   const [lightbox, setLightbox] = useState<string | null>(null)
   const lightboxRef = useRef<string | null>(null)
@@ -312,6 +315,46 @@ export function CardPanel({
     void window.piwright.kanbanCardMove(project, board.id, { id: card.id, columnId }).then(apply)
   }
 
+  const checklistOp = (
+    op: 'add' | 'update' | 'remove' | 'toggle',
+    payload: { items?: string[]; itemId?: string; text?: string; done?: boolean },
+  ): void => {
+    void runCardOp(async (board, card) =>
+      window.piwright.kanbanChecklistUpdate(project, board.id, {
+        cardId: card.id,
+        op,
+        ...payload,
+        rev: board.rev,
+      }),
+    ).then((result) => {
+      if (result !== null) apply(result)
+    })
+  }
+
+  const addChecklistItems = (): void => {
+    const texts = checklistDraft
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+    if (texts.length === 0) return
+    setChecklistDraft('')
+    checklistOp('add', { items: texts })
+  }
+
+  const startEditItem = (item: KanbanChecklistItem): void => {
+    setEditingItemId(item.id)
+    setEditItemText(item.text)
+  }
+
+  const saveEditItem = (): void => {
+    const text = editItemText.trim()
+    const itemId = editingItemId
+    setEditingItemId(null)
+    setEditItemText('')
+    if (itemId === null || text.length === 0) return
+    checklistOp('update', { itemId, text })
+  }
+
   const removeCard = async (): Promise<void> => {
     const ok = await confirmDialog({
       message: t('Delete card "{title}"?', { title: card.title }),
@@ -361,6 +404,63 @@ export function CardPanel({
             }}
             onBlur={() => void saveDetails()}
           />
+          <div className="board-checklist-section">
+            <span className="board-section-label">
+              {t('Checklist')}{' '}
+              {(card.checklist?.length ?? 0) > 0 && (
+                <span className="board-section-count">
+                  ({card.checklist!.filter((item) => item.done).length}/{card.checklist!.length})
+                </span>
+              )}
+            </span>
+            <div className="board-checklist-list">
+              {card.checklist?.map((item) => (
+                <div key={item.id} className={item.done ? 'board-checklist-item done' : 'board-checklist-item'}>
+                  <input
+                    type="checkbox"
+                    checked={item.done}
+                    onChange={(e) => checklistOp('toggle', { itemId: item.id, done: e.target.checked })}
+                  />
+                  {editingItemId === item.id ? (
+                    <input
+                      className="board-checklist-edit"
+                      value={editItemText}
+                      autoFocus
+                      onChange={(e) => setEditItemText(e.target.value)}
+                      onBlur={saveEditItem}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') saveEditItem()
+                        if (e.key === 'Escape') {
+                          setEditingItemId(null)
+                          setEditItemText('')
+                        }
+                      }}
+                    />
+                  ) : (
+                    <span className="board-checklist-text" title={t('Edit')} onClick={() => startEditItem(item)}>
+                      {item.text}
+                    </span>
+                  )}
+                  <button
+                    className="board-checklist-remove"
+                    title={t('Delete')}
+                    onClick={() => checklistOp('remove', { itemId: item.id })}
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+            <input
+              className="board-checklist-add"
+              placeholder={t('Add checklist item')}
+              value={checklistDraft}
+              onChange={(e) => setChecklistDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') addChecklistItems()
+              }}
+            />
+          </div>
           {(card.qa?.length ?? 0) > 0 && (
             <div className="board-qa-section">
               <span className="board-section-label">{t('Q&A')}</span>

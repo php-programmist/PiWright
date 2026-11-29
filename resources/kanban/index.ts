@@ -1,6 +1,7 @@
 import { Type } from 'typebox'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import {
+  kanbanChecklist,
   kanbanColumn,
   kanbanComment,
   kanbanCreateCard,
@@ -52,7 +53,8 @@ export default function (pi: ExtensionAPI): void {
     promptSnippet: 'kanban_pick_task: read a kanban task by id or the first card of an explicit column (card is not moved)',
     promptGuidelines: [
       'When taking a kanban task: call kanban_pick_task first (with the card id if the user gave one, otherwise with the column) — the result includes the workflow of the card\'s column, follow it; then rename_session to the task title. Move the card with kanban_move only when the workflow says so.',
-      'Card images are returned as image blocks in the same result — study them before implementing. The attachments/ paths are relative to <repoRoot>/.piwright/kanban, so use the absolute path printed next to each file to read it directly.'
+      'Card images are returned as image blocks in the same result — study them before implementing. The attachments/ paths are relative to <repoRoot>/.piwright/kanban, so use the absolute path printed next to each file to read it directly.',
+      'If the card has no acceptance checklist yet, propose one after you have asked the user your clarifying questions (ask_question): 3–7 concrete, verifiable acceptance criteria derived from the task and the answers, and add them with kanban_checklist (action add). Never mark checklist items done — only the user checks them off during acceptance.'
     ],
     parameters: Type.Object({
       board: BOARD_PARAM,
@@ -206,6 +208,33 @@ export default function (pi: ExtensionAPI): void {
     executionMode: 'sequential',
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       return run(kanbanMove(env(ctx), params))
+    }
+  })
+
+  pi.registerTool({
+    name: 'kanban_checklist',
+    label: 'Kanban: checklist',
+    description:
+      'Manage the acceptance checklist of a kanban card: add items (one call, several texts), update or remove an item by id. The checklist is shown to the agent in kanban_pick_task/kanban_get_card. Marking an item done is reserved for the user — the agent cannot and must not toggle items.',
+    promptSnippet: 'kanban_checklist: add/update/remove acceptance checklist items of a card (done is user-only)',
+    promptGuidelines: [
+      'After clarifying questions on a task without a checklist, propose 3–7 verifiable acceptance criteria and add them with kanban_checklist (action add, items: [...]). Item ids are returned by the tool and shown in pick/get readback as (k-xxxxxxxx).'
+    ],
+    parameters: Type.Object({
+      board: BOARD_PARAM,
+      id: Type.String({ description: 'Card id (c-xxxxxxxx).' }),
+      action: Type.Union([Type.Literal('add'), Type.Literal('update'), Type.Literal('remove')], {
+        description: 'Checklist operation.'
+      }),
+      items: Type.Optional(
+        Type.Array(Type.String(), { description: 'add action: item texts (1–500 characters each); several at once.' })
+      ),
+      itemId: Type.Optional(Type.String({ description: 'update/remove actions: checklist item id (k-xxxxxxxx).' })),
+      text: Type.Optional(Type.String({ description: 'update action: new item text, 1–500 characters.' }))
+    }),
+    executionMode: 'sequential',
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      return run(kanbanChecklist(env(ctx), params))
     }
   })
 

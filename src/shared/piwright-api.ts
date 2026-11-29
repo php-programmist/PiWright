@@ -86,6 +86,7 @@ import {
   KANBAN_COLUMN_RENAME_CHANNEL,
   KANBAN_COMMENT_DELETE_CHANNEL,
   KANBAN_COMMENT_UPDATE_CHANNEL,
+  KANBAN_CHECKLIST_UPDATE_CHANNEL,
   KANBAN_THEME_DELETE_CHANNEL,
   KANBAN_THEME_EXPORT_CHANNEL,
   KANBAN_THEME_EXPORT_DATA_CHANNEL,
@@ -359,6 +360,7 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     kanbanCommentUpdate: (project, boardId, input) => invoke(KANBAN_COMMENT_UPDATE_CHANNEL, project, boardId, input),
     kanbanCommentDelete: (project, boardId, cardId, commentId) =>
       invoke(KANBAN_COMMENT_DELETE_CHANNEL, project, boardId, cardId, commentId),
+    kanbanChecklistUpdate: (project, boardId, input) => invoke(KANBAN_CHECKLIST_UPDATE_CHANNEL, project, boardId, input),
     kanbanColumnCreate: (project, boardId, name) => invoke(KANBAN_COLUMN_CREATE_CHANNEL, project, boardId, name),
     kanbanColumnRename: (project, boardId, columnId, name) =>
       invoke(KANBAN_COLUMN_RENAME_CHANNEL, project, boardId, columnId, name),

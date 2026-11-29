@@ -7,6 +7,9 @@ import {
   applyCardCreate,
   applyCardMove,
   applyCardUpdate,
+  applyChecklistAdd,
+  applyChecklistRemove,
+  applyChecklistUpdate,
   applyColumnCreate,
   applyColumnDelete,
   applyColumnMove,
@@ -15,6 +18,7 @@ import {
   casMutate,
   isValidKanbanId,
   isValidKanbanImagePath,
+  KANBAN_CHECKLIST_ITEM_MAX,
   KANBAN_COMMENT_MAX,
   KANBAN_ROLE_MAX,
   KANBAN_WORKFLOW_MAX,
@@ -244,6 +248,15 @@ function attachmentNote(copied: string[], failed: string[]): string {
   return parts.length > 0 ? `\n${parts.join('\n')}` : ''
 }
 
+/** Чеклист приёмки текстом: агент видит критерии и id пунктов; done меняет только пользователь. */
+function checklistSection(card: KanbanCard): string {
+  if ((card.checklist?.length ?? 0) === 0) return ''
+  const items = card.checklist!
+  const done = items.filter((item) => item.done).length
+  const lines = items.map((item) => `- [${item.done ? 'x' : ' '}] ${item.text} (${item.id})`)
+  return `\n\nChecklist (${done}/${items.length} done) — acceptance criteria; mark nothing yourself, the user checks items off during acceptance:\n${lines.join('\n')}`
+}
+
 /** Читает задачу: с id — конкретную карточку, без id — первую по order в колонке.
  *  Карточку не перемещает — агент двигает её сам через kanban_move согласно воркфлоу. */
 export async function kanbanPickTask(
@@ -298,13 +311,14 @@ export async function kanbanPickTask(
     card = first
   }
   const description = card.description.length > 0 ? `\n\nDescription:\n${card.description}` : ''
+  const checklist = checklistSection(card)
   const comments = await commentsSection(ctx.root, card)
   const workflow = ctx.board.workflows.find((item) => item.columnId === column.id)
   const workflowText = workflow !== undefined ? `\n\nWorkflow for column "${column.name}":\n${workflow.text}` : ''
   return {
     text:
       `Picked card ${card.id} "${card.title}" (column "${column.name}").` +
-      ` The card is not moved — move it with kanban_move according to the workflow when appropriate.${description}${comments.text}${workflowText}`,
+      ` The card is not moved — move it with kanban_move according to the workflow when appropriate.${description}${checklist}${comments.text}${workflowText}`,
     details: { picked: true, cardId: card.id, title: card.title, columnId: column.id },
     images: comments.images
   }
@@ -403,6 +417,8 @@ export async function kanbanGetCard(env: KanbanToolEnv, args: { board?: string; 
     `Created: ${card.createdAt} · Updated: ${card.updatedAt}`
   ]
   parts.push(`Description:\n${card.description.length > 0 ? card.description : '(empty)'}`)
+  const checklist = checklistSection(card)
+  if (checklist.length > 0) parts.push(checklist.trimStart())
   if (card.comments.length > 0) {
     parts.push(`Comments (${card.comments.length}):\n${card.comments.map(renderComment).join('\n')}`)
   }
@@ -677,6 +693,62 @@ export async function kanbanWorkflow(
       text: `Workflow for column "${column.name}" on board "${ctx.board.name}" updated.`,
       details: { updated: true, columnId: column.id }
     }
+  } catch (err) {
+    return { text: errorText(err) }
+  }
+}
+
+export type ChecklistAction = 'add' | 'update' | 'remove'
+
+/** Чеклист приёмки карточки: add/update/remove пунктов. Отметить пункт (done) агент не может —
+ *  только пользователь в UI; тул принимает карточку с пустым чеклистом — агент предлагает критерии
+ *  после уточняющих вопросов. */
+export async function kanbanChecklist(
+  env: KanbanToolEnv,
+  args: { board?: string; id: string; action: ChecklistAction; items?: string[]; itemId?: string; text?: string }
+): Promise<KanbanToolResult> {
+  const cardId = requireCardId(args.id)
+  if (cardId === null) return { text: `Invalid card id: ${args.id} (expected c-xxxxxxxx)` }
+  let ctx: BoardContext
+  try {
+    ctx = await boardContext(env, args.board)
+  } catch (err) {
+    return { text: errorText(err) }
+  }
+  const card = ctx.board.cards.find((item) => item.id === cardId)
+  if (card === undefined) return { text: `Card not found: ${cardId} on board "${ctx.board.name}".` }
+  try {
+    if (args.action === 'add') {
+      const items = (Array.isArray(args.items) ? args.items : []).filter((item) => typeof item === 'string' && item.trim().length > 0)
+      if (items.length === 0) return { text: 'items is required for the add action (one or more item texts).' }
+      await casMutate(createFsStore(ctx.dir), ctx.board.id, (board) => ({
+        board: applyChecklistAdd(board, { cardId, texts: items }),
+        value: true
+      }))
+      const added = await readBoard(ctx.dir, ctx.board.id)
+      const checklist = added?.cards.find((item) => item.id === cardId)?.checklist ?? []
+      const newIds = checklist.slice(-items.length).map((item) => `${item.text} (${item.id})`)
+      return {
+        text: `Added ${items.length} checklist item(s) to card ${cardId}:\n${newIds.join('\n')}`,
+        details: { cardId, added: items.length }
+      }
+    }
+    const itemId = args.itemId?.trim() ?? ''
+    if (!isValidKanbanId(itemId, 'k')) return { text: `Invalid checklist item id: ${args.itemId ?? ''} (expected k-xxxxxxxx)` }
+    if (args.action === 'update') {
+      const text = sanitizeKanbanText(args.text ?? '', KANBAN_CHECKLIST_ITEM_MAX)
+      if (text === null) return { text: `text is required for the update action (1–${KANBAN_CHECKLIST_ITEM_MAX} characters after trim).` }
+      await casMutate(createFsStore(ctx.dir), ctx.board.id, (board) => ({
+        board: applyChecklistUpdate(board, { cardId, itemId, text }),
+        value: true
+      }))
+      return { text: `Checklist item ${itemId} updated on card ${cardId}.`, details: { cardId, itemId } }
+    }
+    await casMutate(createFsStore(ctx.dir), ctx.board.id, (board) => ({
+      board: applyChecklistRemove(board, { cardId, itemId }),
+      value: true
+    }))
+    return { text: `Checklist item ${itemId} removed from card ${cardId}.`, details: { cardId, itemId } }
   } catch (err) {
     return { text: errorText(err) }
   }

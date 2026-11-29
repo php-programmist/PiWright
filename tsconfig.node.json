@@ -49,5 +49,5 @@
     "electron.vite.config.ts",
     "vitest.config.ts"
   ],
-  "exclude": ["tests/worktree-cleanup.test.tsx", "tests/manual/ask-text-extension.ts"]
+  "exclude": ["tests/worktree-cleanup.test.tsx", "tests/manual/ask-text-extension.ts", "tests/manual/ask-choice-extension.ts"]
 }

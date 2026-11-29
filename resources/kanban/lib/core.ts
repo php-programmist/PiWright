@@ -51,6 +51,7 @@ export interface KanbanCard {
   sessions?: KanbanCardSession[]
   commits?: KanbanCardCommit[]
   qa?: { id: string; question: string; answer: string; at: string }[]
+  checklist?: { id: string; text: string; done: boolean }[]
 }
 
 /** Воркфлоу доски: максимум один на колонку, имя воркфлоу — имя колонки. */
@@ -87,11 +88,11 @@ export const KANBAN_DEFAULT_WORKFLOW = [
 const KANBAN_ID_HEX = '[0-9a-f]{8}'
 const KANBAN_ID_SUFFIX_REGEX = new RegExp(`^${KANBAN_ID_HEX}$`)
 
-export function isValidKanbanId(id: unknown, prefix: 'b' | 'col' | 'c' | 'm' | 'q'): id is string {
+export function isValidKanbanId(id: unknown, prefix: 'b' | 'col' | 'c' | 'm' | 'q' | 'k'): id is string {
   return typeof id === 'string' && id.startsWith(`${prefix}-`) && KANBAN_ID_SUFFIX_REGEX.test(id.slice(prefix.length + 1))
 }
 
-export function newKanbanId(prefix: 'b' | 'col' | 'c' | 'm' | 'q'): string {
+export function newKanbanId(prefix: 'b' | 'col' | 'c' | 'm' | 'q' | 'k'): string {
   const hex = crypto.randomUUID().replace(/-/g, '').slice(0, 8)
   return `${prefix}-${hex}`
 }
@@ -101,6 +102,8 @@ const KANBAN_TITLE_MAX = 300
 const KANBAN_DESCRIPTION_MAX = 10000
 export const KANBAN_COMMENT_MAX = 10000
 export const KANBAN_QA_MAX = 2000
+export const KANBAN_CHECKLIST_ITEM_MAX = 500
+export const KANBAN_CHECKLIST_MAX = 50
 export const KANBAN_ROLE_MAX = 32
 export const KANBAN_WORKFLOW_MAX = 20000
 
@@ -214,6 +217,72 @@ function parseCardQa(raw: unknown): { id: string; question: string; answer: stri
   return parsed.length > 0 ? parsed : undefined
 }
 
+/** Чеклист карточки: пункты добавляет агент и пользователь, done отмечает только пользователь. */
+function cardChecklist(board: KanbanBoard, cardId: string, fn: (items: { id: string; text: string; done: boolean }[]) => { id: string; text: string; done: boolean }[]): KanbanBoard {
+  const card = board.cards.find((item) => item.id === cardId)
+  if (card === undefined) throw new Error(`Card not found: ${cardId}`)
+  const next: KanbanCard = {
+    ...card,
+    checklist: fn(card.checklist ?? []),
+    updatedAt: new Date().toISOString()
+  }
+  return withCard(board, next)
+}
+
+export interface ChecklistAddInput {
+  cardId: string
+  texts: string[]
+}
+
+export function applyChecklistAdd(board: KanbanBoard, input: ChecklistAddInput): KanbanBoard {
+  const texts = input.texts
+    .map((text) => sanitizeKanbanText(text, KANBAN_CHECKLIST_ITEM_MAX))
+    .filter((text): text is string => text !== null)
+  if (texts.length === 0) throw new Error('Invalid checklist item text')
+  return cardChecklist(board, input.cardId, (items) => {
+    if (items.length + texts.length > KANBAN_CHECKLIST_MAX) throw new Error(`Checklist is full (max ${KANBAN_CHECKLIST_MAX} items)`)
+    return [...items, ...texts.map((text) => ({ id: newKanbanId('k'), text, done: false }))]
+  })
+}
+
+export interface ChecklistUpdateInput {
+  cardId: string
+  itemId: string
+  text: string
+}
+
+export function applyChecklistUpdate(board: KanbanBoard, input: ChecklistUpdateInput): KanbanBoard {
+  const text = sanitizeKanbanText(input.text, KANBAN_CHECKLIST_ITEM_MAX)
+  if (text === null) throw new Error('Invalid checklist item text')
+  if (!isValidKanbanId(input.itemId, 'k')) throw new Error(`Invalid checklist item id: ${input.itemId}`)
+  return cardChecklist(board, input.cardId, (items) => {
+    if (!items.some((item) => item.id === input.itemId)) throw new Error(`Checklist item not found: ${input.itemId}`)
+    return items.map((item) => (item.id === input.itemId ? { ...item, text } : item))
+  })
+}
+
+export function applyChecklistRemove(board: KanbanBoard, input: { cardId: string; itemId: string }): KanbanBoard {
+  if (!isValidKanbanId(input.itemId, 'k')) throw new Error(`Invalid checklist item id: ${input.itemId}`)
+  return cardChecklist(board, input.cardId, (items) => {
+    if (!items.some((item) => item.id === input.itemId)) throw new Error(`Checklist item not found: ${input.itemId}`)
+    return items.filter((item) => item.id !== input.itemId)
+  })
+}
+
+function parseCardChecklist(raw: unknown): { id: string; text: string; done: boolean }[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const parsed: { id: string; text: string; done: boolean }[] = []
+  for (const item of raw) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+    const record = item as Record<string, unknown>
+    if (!isValidKanbanId(record['id'], 'k')) continue
+    const text = sanitizeKanbanText(record['text'], KANBAN_CHECKLIST_ITEM_MAX)
+    if (text === null || typeof record['done'] !== 'boolean') continue
+    parsed.push({ id: record['id'], text, done: record['done'] })
+  }
+  return parsed.length > 0 ? parsed : undefined
+}
+
 function parseCard(raw: unknown, columnIds: Set<string>): KanbanCard | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
   const record = raw as Record<string, unknown>
@@ -246,7 +315,8 @@ function parseCard(raw: unknown, columnIds: Set<string>): KanbanCard | null {
     comments,
     sessions: parseCardSessions(record['sessions']),
     commits: parseCardCommits(record['commits']),
-    qa: parseCardQa(record['qa'])
+    qa: parseCardQa(record['qa']),
+    checklist: parseCardChecklist(record['checklist'])
   }
 }
 

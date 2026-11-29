@@ -449,6 +449,8 @@ const RU: Record<string, string> = {
   'Attachments': 'Вложения',
   'Commits': 'Коммиты',
   'Q&A': 'Вопросы и ответы',
+  'Checklist': 'Чеклист',
+  'Add checklist item': 'Добавить пункт (Enter)',
   'Session not found': 'Сессия не найдена',
   'Agent': 'Агент',
   'You': 'Вы',

@@ -650,6 +650,21 @@ export interface KanbanCommentInput {
   images?: string[]
 }
 
+/** Мутация чеклиста приёмки карточки (только пользователь; у агента — свой тул без toggle). */
+export interface KanbanChecklistInput {
+  cardId: string
+  op: 'add' | 'update' | 'remove' | 'toggle'
+  /** add: тексты новых пунктов. */
+  items?: string[]
+  itemId?: string
+  /** update: новый текст пункта. */
+  text?: string
+  /** toggle: новое значение done. */
+  done?: boolean
+  /** rev снимка UI; не совпадает с доской на диске → ошибка «обнови доску». */
+  rev?: number
+}
+
 /** base64 → `.piwright/kanban/attachments/`; path — относительный путь внутри `.piwright/kanban`. */
 export interface KanbanAttachmentResult extends GitOpResult {
   name: string
@@ -1314,6 +1329,7 @@ export interface PiWrightApi {
   kanbanCardComment(project: ProjectEntry, boardId: string, input: KanbanCommentInput): Promise<KanbanMutationResult>
   kanbanCommentUpdate(project: ProjectEntry, boardId: string, input: KanbanCommentUpdateInput): Promise<KanbanMutationResult>
   kanbanCommentDelete(project: ProjectEntry, boardId: string, cardId: string, commentId: string): Promise<KanbanMutationResult>
+  kanbanChecklistUpdate(project: ProjectEntry, boardId: string, input: KanbanChecklistInput): Promise<KanbanMutationResult>
   kanbanColumnCreate(project: ProjectEntry, boardId: string, name: string): Promise<KanbanMutationResult>
   kanbanColumnRename(project: ProjectEntry, boardId: string, columnId: string, name: string): Promise<KanbanMutationResult>
   kanbanColumnDelete(project: ProjectEntry, boardId: string, columnId: string): Promise<KanbanMutationResult>
@@ -1516,6 +1532,7 @@ export const KANBAN_CARD_MOVE_CHANNEL = 'kanban:card-move'
 export const KANBAN_CARD_COMMENT_CHANNEL = 'kanban:card-comment'
 export const KANBAN_COMMENT_UPDATE_CHANNEL = 'kanban:comment-update'
 export const KANBAN_COMMENT_DELETE_CHANNEL = 'kanban:comment-delete'
+export const KANBAN_CHECKLIST_UPDATE_CHANNEL = 'kanban:checklist-update'
 export const KANBAN_COLUMN_CREATE_CHANNEL = 'kanban:column-create'
 export const KANBAN_COLUMN_RENAME_CHANNEL = 'kanban:column-rename'
 export const KANBAN_COLUMN_DELETE_CHANNEL = 'kanban:column-delete'

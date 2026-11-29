@@ -67,6 +67,7 @@ import {
   KANBAN_CARD_UPDATE_CHANNEL,
   KANBAN_COMMENT_DELETE_CHANNEL,
   KANBAN_COMMENT_UPDATE_CHANNEL,
+  KANBAN_CHECKLIST_UPDATE_CHANNEL,
   KANBAN_COLUMN_CREATE_CHANNEL,
   KANBAN_COLUMN_CARDS_MOVE_CHANNEL,
   KANBAN_COLUMN_CLEAR_CHANNEL,
@@ -178,7 +179,7 @@ import {
   WORKTREE_REMOVE_CHANNEL
 } from '../../shared/ipc-contracts'
 import type { DialogAnswer } from '../../shared/agent-events'
-import type { BackendMode, ChangelogResult, GitLogFilter, KanbanCardCreateInput, KanbanCardMoveInput, KanbanCardUpdateInput, KanbanColumnCardsMoveInput, KanbanCommentInput, KanbanCommentUpdateInput, PanelPrefs, ProjectEntry, SchedulePromptInput, ScheduledTrigger, Settings, StatsQuery, TerminalProfileId, UpdateInfo, UpdateStatus } from '../../shared/ipc-contracts'
+import type { BackendMode, ChangelogResult, GitLogFilter, KanbanCardCreateInput, KanbanCardMoveInput, KanbanCardUpdateInput, KanbanChecklistInput, KanbanColumnCardsMoveInput, KanbanCommentInput, KanbanCommentUpdateInput, PanelPrefs, ProjectEntry, SchedulePromptInput, ScheduledTrigger, Settings, StatsQuery, TerminalProfileId, UpdateInfo, UpdateStatus } from '../../shared/ipc-contracts'
 import { fetchChangelog } from '../changelog'
 import { getUpdateStatus, downloadUpdate, installUpdate, dismissUpdate, emitDevUpdate } from '../updater'
 import type { GitService } from '../git/git-service'
@@ -1541,6 +1542,13 @@ export function registerIpc(
       return kanban.commentDelete(project, boardId, cardId, commentId)
     }
   )
+
+  router.handle(KANBAN_CHECKLIST_UPDATE_CHANNEL, async (project: unknown, boardId: unknown, input: unknown) => {
+    if (!isProjectEntry(project) || typeof boardId !== 'string' || input === null || typeof input !== 'object' || Array.isArray(input)) {
+      return { ok: false, error: 'Invalid request', board: null }
+    }
+    return kanban.checklistUpdate(project, boardId, input as KanbanChecklistInput)
+  })
 
   router.handle(KANBAN_COLUMN_CREATE_CHANNEL, async (project: unknown, boardId: unknown, name: unknown) => {
     if (!isProjectEntry(project) || typeof boardId !== 'string' || typeof name !== 'string') {

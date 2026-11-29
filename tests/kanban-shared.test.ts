@@ -27,6 +27,11 @@ import {
   parseKanbanBoard,
   sanitizeKanbanName,
   applyCardQa,
+  applyChecklistAdd,
+  applyChecklistRemove,
+  applyChecklistToggle,
+  applyChecklistUpdate,
+  KANBAN_CHECKLIST_MAX,
   type KanbanBoard,
   type KanbanBoardStore,
   type KanbanCard,
@@ -83,7 +88,7 @@ function cardsIn(board: KanbanBoard, columnId: string): string[] {
 
 describe('kanban ids и sanitize', () => {
   it('newKanbanId даёт prefix + 8 hex', () => {
-    for (const prefix of ['b', 'col', 'c', 'm', 'q'] as const) {
+    for (const prefix of ['b', 'col', 'c', 'm', 'q', 'k'] as const) {
       const id = newKanbanId(prefix)
       expect(isValidKanbanId(id, prefix)).toBe(true)
     }
@@ -521,5 +526,67 @@ describe('applyCardQa и parse qa', () => {
     const withQa = applyCardQa(board, { cardId: 'c-00000001', entries: [entry('q-11111111')] })
     const parsed = parseKanbanBoard(JSON.parse(JSON.stringify({ ...withQa, cards: withQa.cards.map((c) => ({ ...c, qa: c.qa && [...c.qa, { id: 'bad', question: 'x', answer: 'y', at: NOW }] })) })))!
     expect(parsed!.cards[0].qa).toEqual([entry('q-11111111')])
+  })
+})
+
+describe('чеклист карточки', () => {
+  it('add дописывает пункты в конец с done:false и валидирует текст', () => {
+    const board = boardWithCards()
+    const next = applyChecklistAdd(board, { cardId: 'c-00000001', texts: ['  Сборка зелёная  ', 'Тесты прошли'] })
+    const checklist = next.cards[0].checklist!
+    expect(checklist).toHaveLength(2)
+    expect(checklist[0].text).toBe('Сборка зелёная')
+    expect(checklist[0].done).toBe(false)
+    expect(checklist.every((item) => isValidKanbanId(item.id, 'k'))).toBe(true)
+    expect(() => applyChecklistAdd(board, { cardId: 'c-00000001', texts: ['   '] })).toThrow('Invalid checklist item text')
+    expect(() => applyChecklistAdd(board, { cardId: 'c-99999999', texts: ['x'] })).toThrow('Card not found')
+  })
+
+  it('add сверх лимита — ошибка, лимит учитывает существующие пункты', () => {
+    const board = boardWithCards()
+    const full = applyChecklistAdd(board, {
+      cardId: 'c-00000001',
+      texts: Array.from({ length: KANBAN_CHECKLIST_MAX }, (_, i) => `item ${i}`),
+    })
+    expect(() => applyChecklistAdd(full, { cardId: 'c-00000001', texts: ['one more'] })).toThrow('Checklist is full')
+  })
+
+  it('update меняет текст, чужой/битый id — throw', () => {
+    const board = applyChecklistAdd(boardWithCards(), { cardId: 'c-00000001', texts: ['old'] })
+    const itemId = board.cards[0].checklist![0].id
+    const next = applyChecklistUpdate(board, { cardId: 'c-00000001', itemId, text: 'new text' })
+    expect(next.cards[0].checklist![0].text).toBe('new text')
+    expect(next.cards[0].checklist![0].done).toBe(false)
+    expect(() => applyChecklistUpdate(board, { cardId: 'c-00000001', itemId: 'k-00000000', text: 'x' })).toThrow('Checklist item not found')
+    expect(() => applyChecklistUpdate(board, { cardId: 'c-00000001', itemId: 'bad', text: 'x' })).toThrow('Invalid checklist item id')
+  })
+
+  it('remove удаляет пункт, последний — чеклист пустеет', () => {
+    let board = applyChecklistAdd(boardWithCards(), { cardId: 'c-00000001', texts: ['a', 'b'] })
+    const [first, second] = board.cards[0].checklist!
+    board = applyChecklistRemove(board, { cardId: 'c-00000001', itemId: first.id })
+    expect(board.cards[0].checklist!.map((item) => item.id)).toEqual([second.id])
+    board = applyChecklistRemove(board, { cardId: 'c-00000001', itemId: second.id })
+    expect(board.cards[0].checklist).toEqual([])
+    expect(() => applyChecklistRemove(board, { cardId: 'c-00000001', itemId: first.id })).toThrow('Checklist item not found')
+  })
+
+  it('toggle меняет только done, текст не трогает', () => {
+    const board = applyChecklistAdd(boardWithCards(), { cardId: 'c-00000001', texts: ['criterion'] })
+    const itemId = board.cards[0].checklist![0].id
+    const done = applyChecklistToggle(board, { cardId: 'c-00000001', itemId, done: true })
+    expect(done.cards[0].checklist![0]).toMatchObject({ done: true, text: 'criterion' })
+    const undone = applyChecklistToggle(done, { cardId: 'c-00000001', itemId, done: false })
+    expect(undone.cards[0].checklist![0].done).toBe(false)
+    expect(() => applyChecklistToggle(board, { cardId: 'c-00000001', itemId: 'k-00000000', done: true })).toThrow('Checklist item not found')
+  })
+
+  it('parseKanbanBoard сохраняет чеклист и выкидывает мусорные пункты', () => {
+    const board = applyChecklistAdd(boardWithCards(), { cardId: 'c-00000001', texts: ['keep'] })
+    const itemId = board.cards[0].checklist![0].id
+    const toggled = applyChecklistToggle(board, { cardId: 'c-00000001', itemId, done: true })
+    const raw = { ...toggled, cards: toggled.cards.map((c) => ({ ...c, checklist: c.checklist && [...c.checklist, { id: 'bad', text: 'x', done: false }] })) }
+    const parsed = parseKanbanBoard(JSON.parse(JSON.stringify(raw)))!
+    expect(parsed.cards[0].checklist).toEqual([{ id: itemId, text: 'keep', done: true }])
   })
 })
