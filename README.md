@@ -29,7 +29,8 @@
 - **Rewind**: roll back to any assistant answer — the session forks to a new branch and the working directory is restored from a snapshot taken before the next prompt (current state saved to git stash as a safety net)
 - **Built-in `/loop`**: run the agent in iterations with an exit condition, `loop_stop` tool, loop flags in session names and icons; loops survive session detach/attach and app restart, a turn ending with a model error stops the loop; loops restored after a restart start paused and resume manually
 - Per-call diff tab for edit and write tool blocks
-- Interactive question cards (ask_question) with options, free-text answers and multi-select
+- Interactive question cards (ask_question) with options, free-text answers and multi-select; choices and drafts persist across tab switches
+- **Retry banner**: when pi auto-retries a failed request, a banner shows the countdown with Cancel and Retry now actions
 - Todo widget pinned above the chat, live context-usage indicator with color grading and cache stats
 - Paste images and attach files (copied to `.pi/attachments` in the repo root so worktree sessions share them and survive worktree removal), with image previews and lightbox in the chat feed; click a pending attachment thumbnail to preview it before sending
 - Resizable composer: auto-growing prompt field, drag handle on the top edge, double-click to reset
@@ -42,7 +43,7 @@
 ### Background sessions
 
 - Sessions run in a separate daemon process: closing a tab mid-turn keeps the turn running, and quitting the app lets running turns finish in the background
-- Sessions survive app restart: open tabs are restored, history sessions reopen and attach to the live process
+- Sessions survive app restart: open tabs are restored, history sessions reopen and attach to the live process; turns interrupted by a daemon kill (app update or crash) auto-continue with a "Continue" prompt, pending question cards are restored
 - Footer counter with a popup list of background sessions, eject button on running tabs and session rows, stop-all button
 - Sound and Telegram notifications when a background turn or dialog finishes; configurable idle grace before a finished session is stopped
 - Off by default — enable in Settings → Advanced
@@ -51,7 +52,10 @@
 
 - Kanban boards in a right-rail panel as a task tree: board → columns → tasks with theme accents, counters and collapsible columns; card modal with properties rail and activity feed
 - Session status dots on cards (busy, waiting for answer, unread turn) survive session close until the card is opened; live board updates without manual refresh
-- Card comments with images and clickable session/commit chips; agent tools for cards, columns and workflow — the agent picks tasks, moves them and reports via comments
+- Card comments with images and clickable session/commit chips, agent comments show a role badge; agent tools for cards, columns and workflow — the agent picks tasks, moves them and reports via comments
+- Acceptance checklist on cards: the agent proposes 3–7 verifiable criteria, both agent and user can add and edit items, only the user marks them done
+- ask_question answers are recorded automatically into linked cards as a Q&A section in the card body
+- Multiple workflows, one per column; new workflows are added from the board gear menu
 - Copyable task and session links (card and session tab context menus) that render as clickable chips in the chat, card description and comments — a task chip opens the card, a session chip opens the session; in input fields tokens render as badges with task/session names, Backspace deletes a badge whole
 - A card can open as its own tab with the full card editor, persisted across restarts; cards linked to the current session show as chips in the chat header
 - Board themes (built-in + custom via Appearance manager, JSON import/export)
@@ -72,6 +76,7 @@
 - **Git Log dock**: PHPStorm-style branch graph with side branches shown by default, converging lanes, search by message or hash, branch filter
 - Commit context menu: cherry-pick, checkout revision, reset soft/mixed/hard, revert, edit commit message, squash, drop commit, interactive rebase from here, new branch/tag
 - Stage / unstage / commit, unified and split diffs; arrow keys step through the files of a commit diff
+- Checkboxes for mass actions: stage, unstage, rollback or delete several files at once
 - Branch popup in IDE style: search, create, checkout, rename, delete, pin branches to the top; push/force-push and pull (rebase / merge / fast-forward) per branch with ahead/behind arrows
 - **Resolve Conflicts dialog** after a failed pull/rebase/merge: Yours/Theirs per file, resolve with AI, Continue/Abort; rebase items in the branch submenu
 - Multi-repository support: Git panel and Git Log show changes from all nested repositories, with an optional group-by-repository view
@@ -82,7 +87,8 @@
 
 - File browser with Monaco editor, soft wrap toggle
 - "Show in folder" context menu item opens the file or folder in the system file manager
-- Markdown files: Obsidian-style live preview — click a block to edit the source, everything else renders
+- Markdown files: Obsidian-style live preview — click a block to edit the source, everything else renders; Source toggle switches to plain text
+- Drag a file or folder row into the prompt to insert its @path
 
 ![Markdown live preview in the file tab](docs/screenshots/files-markdown.png)
 
@@ -122,8 +128,9 @@
 
 - Project tabs: sessions, files, diffs, kanban boards and task cards, MCP and skills open as tabs in a single window; MRU tab restore on close and Ctrl+Tab switcher, type icons per tab
 - **Search Everywhere** overlay on double Shift
-- Token usage statistics (File → Statistics): in/out/cached-read charts per day, month, year or custom range with project, model and metric filters, totals and stacked mode
+- Token usage statistics (File → Statistics): in/out/cached-read charts per day, month, year or custom range with project, model and metric filters, totals and stacked mode; shortcut icon in the app header
 - Resizable/collapsible projects sidebar, new-session and new-worktree buttons in the tab bar, close buttons in panel headers
+- Left rail with Projects and Sessions-by-status panels: sessions grouped by status, collapsed groups keep their title with a colored count badge; settings button in the rail
 - Dark and light themes, adjustable chat font size
 - Settings in the application File menu (Ctrl+,)
 - English and Russian UI
