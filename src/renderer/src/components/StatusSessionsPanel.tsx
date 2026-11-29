@@ -158,7 +158,7 @@ export function StatusSessionsPanel(): React.JSX.Element {
                   <button className="expand" tabIndex={-1}>{isCollapsed ? '▸' : '▾'}</button>
                   <span className="status-group-title">{t(GROUP_LABEL[id])}</span>
                   <span className="spacer" />
-                  {isCollapsed ? (
+                  {isCollapsed && rows.length > 0 ? (
                     <span className={`proj-badge ${STATUS_GROUP_BADGE[id]}`}>{rows.length}</span>
                   ) : (
                     <span className="status-group-count">{rows.length}</span>
