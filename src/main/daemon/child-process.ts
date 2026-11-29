@@ -16,7 +16,10 @@ export class DaemonChildProcess extends EventEmitter implements PiChildProcess {
     readonly sessionKey: string,
     private readonly transport: DaemonChildTransport,
     /** Ребёнок уже в ходе (аттач к работающей сессии) — SessionHost выставит статус streaming. */
-    readonly attachedStreaming = false
+    readonly attachedStreaming = false,
+    /** Диалоги без ответа, хранившиеся в демоне на момент аттача (сырые кадры extension_ui_request):
+     *  SessionHost реплеит их как dialog_open — карточка вопросов переживает рестарт приложения. */
+    readonly attachedDialogs: Record<string, unknown>[] = []
   ) {
     super()
     this.stdin = new Writable({

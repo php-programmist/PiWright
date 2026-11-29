@@ -142,7 +142,13 @@ export class DaemonClient implements DaemonChildTransport {
     if (typeof sessionKey !== 'string' || sessionKey.length === 0) {
       throw new Error('malformed spawn response from daemon')
     }
-    const child = new DaemonChildProcess(sessionKey, this, response.data['streaming'] === true)
+    const rawDialogs = response.data['pendingDialogs']
+    const attachedDialogs = Array.isArray(rawDialogs)
+      ? rawDialogs.filter(
+          (d): d is Record<string, unknown> => d !== null && typeof d === 'object' && !Array.isArray(d)
+        )
+      : []
+    const child = new DaemonChildProcess(sessionKey, this, response.data['streaming'] === true, attachedDialogs)
     this.registerAdapter(sessionKey, child)
     return { child, sessionKey, attached: response.data['attached'] === true }
   }

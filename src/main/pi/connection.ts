@@ -62,6 +62,12 @@ export class PiConnection {
     return child?.attachedStreaming === true
   }
 
+  /** Диалоги без ответа, хранившиеся в демоне на момент аттача; пусто — локальный спавн/нет диалогов. */
+  get attachedDialogs(): Record<string, unknown>[] {
+    const child = this.child as { attachedDialogs?: unknown } | null
+    return Array.isArray(child?.attachedDialogs) ? (child.attachedDialogs as Record<string, unknown>[]) : []
+  }
+
   /** Спавнит процесс и начинает непрерывное чтение stdout. */
   async start(req: PiSpawnRequest): Promise<void> {
     if (this.child !== null) throw new Error('PiConnection is already started')

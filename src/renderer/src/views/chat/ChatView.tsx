@@ -900,8 +900,10 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
   }
 
   const queuedCount = queue.steering.length + queue.followUp.length
+  // Открытая карточка диалога (ask_question/confirm) — агент ждёт ответа, не работает: таймер хода скрыт.
+  const hasOpenDialog = entries.some((e) => e.kind === 'dialog' && e.receipt === null)
   const turnTicker =
-    streaming && turnStartedAt !== null ? (
+    streaming && turnStartedAt !== null && !hasOpenDialog ? (
       <>
         {chat?.streamTps != null && <span className="turn-tps">{Math.round(chat.streamTps)} tok/s</span>}
         <TurnTimer startedAt={turnStartedAt} />

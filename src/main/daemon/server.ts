@@ -12,6 +12,7 @@ import type { BackendMode } from '../../shared/ipc-contracts'
 import type { PiChildProcess, PiSpawnSpec } from '../pi/backends/types'
 import { NdjsonAccumulator } from '../pi/ndjson'
 import { decodeExtensionDialog } from '../pi/extension-ui'
+import type { ExtensionDialog } from '../../shared/agent-events'
 import { sendTelegramNotification } from '../notifications/telegram'
 import type { RemoteNotifyKind } from '../notifications/telegram'
 import {
@@ -79,6 +80,10 @@ interface ChildRecord {
   turnNotified: boolean
   /** Id диалогов, уже уведомлённых в фоне (повторные кадры того же диалога — молча). */
   notifiedDialogs: Set<string>
+  /** Диалоги без ответа (id → сырой кадр extension_ui_request): аттач нового клиента реплеит их —
+   *  иначе после рестарта приложения карточка вопросов не рендерится. Снимаются ответом
+   *  (extension_ui_response в stdin) или концом хода. */
+  pendingDialogs: Map<string, Record<string, unknown>>
 }
 
 const STDERR_TAIL_LINES = 20
@@ -287,6 +292,7 @@ export class DaemonServer {
     if (message.type === 'input') {
       const record = this.children.get(message.sessionKey)
       if (record !== undefined && !record.exited) {
+        this.forgetAnsweredDialog(record, message.chunk)
         try {
           record.child.stdin?.write(message.chunk)
         } catch {
@@ -347,7 +353,12 @@ export class DaemonServer {
       if (existing !== undefined && !existing.exited) {
         existing.clients.add(conn.id)
         this.cancelGrace(existing)
-        this.respond(conn, id, { sessionKey: existing.key, attached: true, streaming: existing.streaming })
+        this.respond(conn, id, {
+          sessionKey: existing.key,
+          attached: true,
+          streaming: existing.streaming,
+          pendingDialogs: [...existing.pendingDialogs.values()]
+        })
         return
       }
       const pending = this.pendingSpawns.get(sessionFile)
@@ -356,7 +367,12 @@ export class DaemonServer {
           const record = await pending
           record.clients.add(conn.id)
           this.cancelGrace(record)
-          this.respond(conn, id, { sessionKey: record.key, attached: true, streaming: record.streaming })
+          this.respond(conn, id, {
+            sessionKey: record.key,
+            attached: true,
+            streaming: record.streaming,
+            pendingDialogs: [...record.pendingDialogs.values()]
+          })
         } catch (err) {
           this.respondError(conn, id, errorMessage(err))
         }
@@ -384,7 +400,8 @@ export class DaemonServer {
         turnError: null,
         graceTimer: null,
         turnNotified: false,
-        notifiedDialogs: new Set()
+        notifiedDialogs: new Set(),
+        pendingDialogs: new Map()
       }
       this.registerChild(record)
       return record
@@ -462,6 +479,7 @@ export class DaemonServer {
     }
     if (type === 'agent_end' || type === 'agent_settled') {
       record.streaming = false
+      record.pendingDialogs.clear()
       this.forgetResume(record)
       // agent_end и agent_settled — конец одного и того же хода: уведомляем один раз.
       if (!record.turnNotified && record.clients.size === 0 && record.sessionFile !== null) {
@@ -470,8 +488,13 @@ export class DaemonServer {
       }
       return
     }
-    if (type === 'extension_ui_request' && record.clients.size === 0 && record.sessionFile !== null) {
-      this.onBackgroundDialog(record, frame)
+    if (type === 'extension_ui_request') {
+      const method = typeof frame['method'] === 'string' ? frame['method'] : ''
+      const dialog = decodeExtensionDialog(method, frame as never)
+      if (dialog === null) return
+      const id = typeof frame['id'] === 'string' ? frame['id'] : ''
+      if (id.length > 0) record.pendingDialogs.set(id, frame)
+      if (record.clients.size === 0 && record.sessionFile !== null) this.onBackgroundDialog(record, dialog, id)
     }
   }
 
@@ -508,12 +531,8 @@ export class DaemonServer {
   }
 
   /** Диалог расширения без клиента: уведомить и запустить grace — время открыть приложение и ответить.
-   *  setStatus/setWidget тоже идут через extension_ui_request — это не диалоги, молча пропускаем. */
-  private onBackgroundDialog(record: ChildRecord, frame: Record<string, unknown>): void {
-    const method = typeof frame['method'] === 'string' ? frame['method'] : ''
-    const dialog = decodeExtensionDialog(method, frame as never)
-    if (dialog === null) return
-    const id = typeof frame['id'] === 'string' ? frame['id'] : ''
+   *  Сам кадр уже сохранён в pendingDialogs (parseChildLine) — здесь только уведомления. */
+  private onBackgroundDialog(record: ChildRecord, dialog: ExtensionDialog, id: string): void {
     if (id.length > 0) {
       if (record.notifiedDialogs.has(id)) return
       record.notifiedDialogs.add(id)
@@ -521,6 +540,23 @@ export class DaemonServer {
     }
     this.notifyBackground(record, dialog.kind === 'confirm' ? 'permission' : 'question')
     this.startGrace(record)
+  }
+
+  /** Ответ на диалог ушёл в stdin ребёнка: снимаем его с хранения — аттач больше не реплеит отвеченный диалог.
+   *  Кусок без JSON (разрезанный чанк) молча пропускаем — хвост подчистит конец хода. */
+  private forgetAnsweredDialog(record: ChildRecord, chunk: string): void {
+    if (record.pendingDialogs.size === 0) return
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(chunk)
+    } catch {
+      return
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return
+    const frame = parsed as Record<string, unknown>
+    if (frame['type'] !== 'extension_ui_response') return
+    const id = frame['id']
+    if (typeof id === 'string' && id.length > 0) record.pendingDialogs.delete(id)
   }
 
   /** Звук + telegram по настройкам; ошибки глотаются. Пока есть клиент — тишина (шлёт main). */

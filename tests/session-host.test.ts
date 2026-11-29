@@ -240,6 +240,34 @@ describe('SessionHost', () => {
   host.dispose()
 })
 
+it('attach mid-turn with a stored dialog: replays dialog_open, dot turns question', async () => {
+  const child = new ScriptedChild((type) => {
+    if (type === 'get_state') return handshakeData('C:\\proj\\.pi\\sessions\\a.jsonl')
+    if (type === 'get_messages') return { messages: [] }
+    if (type === 'get_available_models') return { models: [] }
+    if (type === 'get_commands') return { commands: [] }
+    if (type === 'get_session_stats') return { tokens: { input: 100, output: 20, cacheRead: 900, cacheWrite: 30 } }
+    if (type === 'get_available_thinking_levels') return { levels: ['off'] }
+    return null
+  })
+  ;(child as unknown as { attachedStreaming: boolean }).attachedStreaming = true
+  ;(child as unknown as { attachedDialogs: Record<string, unknown>[] }).attachedDialogs = [
+    { type: 'extension_ui_request', id: 'd1', method: 'confirm', title: 'Allow?', message: 'Write files' }
+  ]
+  currentChild = child
+  const { host, statuses, events } = makeHost([child], SETTINGS, { sessionFile: 'C:\\proj\\.pi\\sessions\\a.jsonl' })
+  await host.ensureStarted()
+  expect(events.some((e) => e.type === 'dialog_open' && e.id === 'd1')).toBe(true)
+  const last = statuses[statuses.length - 1]
+  expect(last.state).toBe('streaming')
+  // confirm старше question в приоритете кружка — жёлтый в обоих случаях.
+  expect(last.dot).toBe('confirm')
+  // Ответ снимает диалог из реестра — кружок возвращается к идущему ходу.
+  host.respondDialog('d1', { kind: 'confirmed', confirmed: true })
+  expect(statuses[statuses.length - 1].dot).toBe('busy')
+  host.dispose()
+})
+
 it('resume from history keeps the persisted session name, not the first prompt', async () => {
     const child = new ScriptedChild((type) => {
       if (type === 'get_state') return { ...handshakeData('C:\\proj\\.pi\\sessions\\a.jsonl'), sessionName: 'Agent-given name' }

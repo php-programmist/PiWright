@@ -495,6 +495,14 @@ export class SessionHost {
         this.emit({ type: 'turn_start', external: true })
         this.status('streaming')
       } else if (this.lastState === 'starting') this.status('ready')
+      // Диалоги без ответа, хранившиеся в демоне, пока приложение было закрыто: реплеим карточки
+      // (dialog_open после replay_batch — карточка в конце транскрипта), статус пересчитается
+      // в question (жёлтый кружок); таймер хода рендерер гасит по открытой карточке.
+      for (const frame of conn.attachedDialogs) {
+        const dialogId = typeof frame['id'] === 'string' ? frame['id'] : null
+        const method = typeof frame['method'] === 'string' ? frame['method'] : null
+        if (dialogId !== null && method !== null) this.handleDialogRequest(dialogId, method, frame)
+      }
     } catch (err) {
       conn.close()
       throw err instanceof Error ? err : new Error(String(err))
