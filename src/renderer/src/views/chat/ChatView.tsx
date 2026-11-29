@@ -71,7 +71,7 @@ function EntryViewBase({ entry, project, onAnswer, onEdit, onFork, onRewind }: {
     case 'tool':
       return <ToolBlock call={entry.call} partial={entry.partial} result={entry.result} subTools={entry.children} />
     case 'dialog':
-      return <DialogCard dialog={entry.dialog} receipt={entry.receipt} onAnswer={(answer) => onAnswer(entry.dialogId, answer)} />
+      return <DialogCard dialog={entry.dialog} dialogId={entry.dialogId} receipt={entry.receipt} onAnswer={(answer) => onAnswer(entry.dialogId, answer)} />
     case 'info':
       return <div className="info-message">{entry.text}</div>
     case 'error':

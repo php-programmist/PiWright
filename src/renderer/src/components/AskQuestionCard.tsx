@@ -10,19 +10,30 @@ import {
 import { useT } from '../lib/i18n'
 import type { AskChoice, AskQuestionItem, AskQuestionRequest } from '../../../shared/ask-questions'
 
+/** Выбранные ответы по dialogId (вне reactive-стора): ChatView размонтируется при смене вкладки,
+ *  локальный state карточки сбросился бы — переживаем размонтирование, как draftMap. */
+const askChoicesMap = new Map<string, AskChoice[]>()
+
 /** Инлайн-карточка опроса `ask_question` (порт `ui/QuestionPanel.kt`):
  *  вопросы стопкой, у каждого — варианты, «Свой вариант», заметка, пометка «Нужно пояснение».
  *  После отправки — квитанция по каждому вопросу. */
 export function AskQuestionCard({
   request,
+  dialogId,
   receipt,
   onAnswer
 }: {
   request: AskQuestionRequest
+  dialogId: string
   receipt: string | null
   onAnswer: (answer: DialogAnswer) => void
 }): React.JSX.Element {
-  const [choices, setChoices] = useState<AskChoice[]>(() => request.questions.map(() => emptyChoice()))
+  const [choices, setChoices] = useState<AskChoice[]>(() => {
+    const saved = askChoicesMap.get(dialogId)
+    return saved !== undefined && saved.length === request.questions.length
+      ? saved
+      : request.questions.map(() => emptyChoice())
+  })
   const t = useT()
 
   if (receipt !== null) {
@@ -46,7 +57,11 @@ export function AskQuestionCard({
   }
 
   const update = (index: number, patch: Partial<AskChoice>): void => {
-    setChoices(choices.map((c, i) => (i === index ? { ...c, ...patch } : c)))
+    setChoices((prev) => {
+      const next = prev.map((c, i) => (i === index ? { ...c, ...patch } : c))
+      askChoicesMap.set(dialogId, next)
+      return next
+    })
   }
 
   const answers = deriveAskAnswers(request.questions, choices)

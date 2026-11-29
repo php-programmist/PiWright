@@ -13,10 +13,12 @@ const RECEIPT_TEXT: Record<string, string> = {
  *  После ответа — квитанция вместо кнопок; первый ответ выигрывает (main-сторона). */
 export function DialogCard({
   dialog,
+  dialogId,
   receipt,
   onAnswer
 }: {
   dialog: ExtensionDialog
+  dialogId: string
   receipt: string | null
   onAnswer: (answer: DialogAnswer) => void
 }): React.JSX.Element {
@@ -24,7 +26,7 @@ export function DialogCard({
   const t = useT()
 
   if (dialog.kind === 'ask') {
-    return <AskQuestionCard request={dialog.request} receipt={receipt} onAnswer={onAnswer} />
+    return <AskQuestionCard request={dialog.request} dialogId={dialogId} receipt={receipt} onAnswer={onAnswer} />
   }
 
   if (receipt !== null) {
