@@ -545,23 +545,6 @@ export function applyWorkflowDelete(board: KanbanBoard, columnId: string): Kanba
   return { ...board, workflows: board.workflows.filter((item) => item.columnId !== columnId) }
 }
 
-export interface ClaimResult {
-  board: KanbanBoard
-  card: KanbanCard
-}
-
-/** Claim: первая карточка указанной колонки → In Progress (без фолбэка). Нет кандидата или колонки — null. */
-export function claimNextCard(board: KanbanBoard, sourceColumnId: string, now = new Date().toISOString()): ClaimResult | null {
-  const target = board.columns.find((column) => column.name === 'In Progress')
-  const source = board.columns.find((column) => column.id === sourceColumnId)
-  if (target === undefined || source === undefined) return null
-  const candidates = board.cards.filter((card) => card.columnId === source.id).sort((a, b) => a.order - b.order)
-  if (candidates.length === 0) return null
-  const claimed = candidates[0]
-  const next = applyCardMove(board, { id: claimed.id, columnId: target.id, now })
-  return { board: next, card: next.cards.find((card) => card.id === claimed.id)! }
-}
-
 export const KANBAN_CAS_MAX_ATTEMPTS = 10
 
 function casDelay(attempt: number): Promise<void> {
@@ -589,20 +572,6 @@ export async function casMutate<T>(
     }
   }
   throw new Error(`Kanban CAS failed after ${KANBAN_CAS_MAX_ATTEMPTS} attempts: ${boardId}`)
-}
-
-/** Атомарный pick из колонки: claim первой карточки; при конфликте перечитываем — берём следующую. */
-export async function pickTask(
-  store: KanbanBoardStore,
-  boardId: string,
-  sourceColumnId: string,
-  now = new Date().toISOString()
-): Promise<KanbanCard | null> {
-  return casMutate(store, boardId, (board) => {
-    const claimed = claimNextCard(board, sourceColumnId, now)
-    if (claimed === null) return { board, value: null }
-    return { board: claimed.board, value: claimed.card }
-  })
 }
 
 /** Хранилище досок для CAS (реализация fs — в lib/store.ts; write бросает

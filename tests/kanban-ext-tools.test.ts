@@ -53,22 +53,57 @@ describe('kanban_pick_task', () => {
     expect(result.details).toEqual({ picked: false })
   })
 
-  it('claims from the explicit column only, no Backlog fallback', async () => {
+  it('reads the first card of the explicit column without moving it, no Backlog fallback', async () => {
     const dir = tmpDir('piwright-kanban-tool-')
     await kanbanCreateCard(env(dir), { title: 'Backlog task', column: 'Backlog' })
     await kanbanCreateCard(env(dir), { title: 'Todo task', column: 'Todo' })
     const first = await kanbanPickTask(env(dir), { column: 'Todo' })
     expect(first.text).toContain('Todo task')
-    expect(first.text).toContain('In Progress')
+    expect(first.text).toContain('column "Todo"')
+    expect(first.text).toContain('The card is not moved')
     expect(first.text).toContain('Workflow for column "Todo":')
     expect(first.details).toMatchObject({ picked: true, title: 'Todo task', columnId: (await findBoard(dir)).columns.find((c) => c.name === 'Todo')!.id })
-    const emptyTodo = await kanbanPickTask(env(dir), { column: 'Todo' })
-    expect(emptyTodo.text).toContain('No cards to pick in column "Todo"')
+    const board = await findBoard(dir)
+    expect(board.cards.find((c) => c.title === 'Todo task')!.columnId).toBe(board.columns.find((c) => c.name === 'Todo')!.id)
+    const again = await kanbanPickTask(env(dir), { column: 'Todo' })
+    expect(again.text).toContain('Todo task')
     const second = await kanbanPickTask(env(dir), { column: 'Backlog' })
     expect(second.text).toContain('Backlog task')
     expect(second.text).not.toContain('Workflow for column')
     const unknown = await kanbanPickTask(env(dir), { column: 'Nope' })
     expect(unknown.text).toContain('Column not found: "Nope"')
+  })
+
+  it('picks an exact card by id from any column', async () => {
+    const dir = tmpDir('piwright-kanban-tool-')
+    await kanbanCreateCard(env(dir), { title: 'First', column: 'Backlog' })
+    await kanbanCreateCard(env(dir), { title: 'Second', column: 'Todo' })
+    const secondId = await cardIdByTitle(dir, 'Second')
+    const result = await kanbanPickTask(env(dir), { id: secondId })
+    expect(result.text).toContain('Second')
+    expect(result.text).toContain('column "Todo"')
+    expect(result.text).toContain('Workflow for column "Todo":')
+    expect(result.details).toMatchObject({ picked: true, cardId: secondId })
+  })
+
+  it('validates id format, missing card and column mismatch', async () => {
+    const dir = tmpDir('piwright-kanban-tool-')
+    await kanbanCreateCard(env(dir), { title: 'Solo', column: 'Todo' })
+    const id = await cardIdByTitle(dir, 'Solo')
+    const badId = await kanbanPickTask(env(dir), { id: 'nope' })
+    expect(badId.text).toContain('Invalid card id: nope')
+    const missing = await kanbanPickTask(env(dir), { id: 'c-00000000' })
+    expect(missing.text).toContain('Card not found: c-00000000')
+    const mismatch = await kanbanPickTask(env(dir), { id, column: 'Backlog' })
+    expect(mismatch.text).toContain('is in column "Todo", not "Backlog"')
+    const match = await kanbanPickTask(env(dir), { id, column: 'Todo' })
+    expect(match.text).toContain('Solo')
+  })
+
+  it('requires column or id', async () => {
+    const dir = tmpDir('piwright-kanban-tool-')
+    const result = await kanbanPickTask(env(dir), {})
+    expect(result.text).toContain('Specify a column or a card id')
   })
 
   it('fails with a clear message for an unknown board', async () => {

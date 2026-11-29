@@ -48,15 +48,18 @@ export default function (pi: ExtensionAPI): void {
     name: 'kanban_pick_task',
     label: 'Kanban: pick task',
     description:
-      'Atomically claim the next task from the given kanban column: moves the first card of that column to In Progress and returns it with the workflow bound to that column (if any). The column must be specified explicitly — there is no fallback. Call this when the user asks to take or work on a task from the kanban board.',
-    promptSnippet: 'kanban_pick_task: atomically claim the next kanban task from an explicit column (→ In Progress)',
+      'Read a kanban task to work on: with id — that exact card, without id — the first card of the given column. Returns the card with the workflow bound to its column. The card is NOT moved — move it with kanban_move according to the workflow when appropriate. Call this when the user asks to take or work on a task from the kanban board, including when they give a card id.',
+    promptSnippet: 'kanban_pick_task: read a kanban task by id or the first card of an explicit column (card is not moved)',
     promptGuidelines: [
-      'When taking a kanban task: call kanban_pick_task first, then rename_session to the task title; when done, kanban_move the card to Review and add two comments (session link + commit hashes, then a completion report).',
+      'When taking a kanban task: call kanban_pick_task first (with the card id if the user gave one, otherwise with the column) — the result includes the workflow of the card\'s column, follow it; then rename_session to the task title. Move the card with kanban_move only when the workflow says so.',
       'Card images are returned as image blocks in the same result — study them before implementing. The attachments/ paths are relative to <repoRoot>/.piwright/kanban, so use the absolute path printed next to each file to read it directly.'
     ],
     parameters: Type.Object({
       board: BOARD_PARAM,
-      column: Type.String({ description: 'Source column name or id (e.g. Todo); the first card of this column is claimed.' })
+      column: Type.Optional(
+        Type.String({ description: 'Column name or id (e.g. Todo); the first card of this column is picked. Required when id is omitted.' })
+      ),
+      id: Type.Optional(Type.String({ description: 'Card id (c-xxxxxxxx); picks this exact card from any column.' }))
     }),
     executionMode: 'sequential',
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {

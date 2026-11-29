@@ -17,7 +17,6 @@ import {
   attentionSessionOfCard,
   cardAttentionKey,
   casMutate,
-  claimNextCard,
   createDefaultBoard,
   isValidKanbanId,
   isValidKanbanImagePath,
@@ -26,7 +25,6 @@ import {
   mergeKanbanCardAttention,
   newKanbanId,
   parseKanbanBoard,
-  pickTask,
   sanitizeKanbanName,
   applyCardQa,
   type KanbanBoard,
@@ -363,40 +361,6 @@ describe('чистые мутации', () => {
   })
 })
 
-describe('claimNextCard', () => {
-  it('берёт первую карточку указанной колонки', () => {
-    const result = claimNextCard(boardWithCards(), 'col-00000002', NOW)
-    expect(result).not.toBeNull()
-    expect(result!.card.id).toBe('c-00000003')
-    const inProgress = columnName(result!.board, 'In Progress')
-    expect(cardsIn(result!.board, inProgress)).toEqual(['c-00000004', 'c-00000003'])
-  })
-
-  it('фолбэка на Backlog нет: пустая Todo — null, Backlog берётся явным указанием', () => {
-    const base = boardWithCards()
-    base.cards = base.cards.filter((item) => item.columnId !== 'col-00000002')
-    expect(claimNextCard(base, 'col-00000002', NOW)).toBeNull()
-    const fromBacklog = claimNextCard(base, 'col-00000001', NOW)
-    expect(fromBacklog!.card.id).toBe('c-00000001')
-  })
-
-  it('нет кандидатов — null', () => {
-    const base = boardWithCards()
-    base.cards = []
-    expect(claimNextCard(base, 'col-00000002', NOW)).toBeNull()
-  })
-
-  it('нет колонки In Progress — null', () => {
-    const base = boardWithCards()
-    base.columns = base.columns.filter((column) => column.name !== 'In Progress')
-    expect(claimNextCard(base, 'col-00000002', NOW)).toBeNull()
-  })
-
-  it('несуществующая колонка — null', () => {
-    expect(claimNextCard(boardWithCards(), 'col-nope', NOW)).toBeNull()
-  })
-})
-
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 class FakeStore implements KanbanBoardStore {
@@ -448,17 +412,14 @@ describe('CAS', () => {
     await expect(casMutate(store, 'b-11111111', () => null)).rejects.toThrow('Board not found')
   })
 
-  it('гонка двух pickTask: разные карточки, rev 2', async () => {
+  it('гонка двух мутаций: обе применены, rev 2', async () => {
     const store = storeWith(boardWithCards())
-    const [first, second] = await Promise.all([pickTask(store, 'b-11111111', 'col-00000001', NOW), pickTask(store, 'b-11111111', 'col-00000001', NOW)])
-    expect(first).not.toBeNull()
-    expect(second).not.toBeNull()
-    expect(first!.id).not.toBe(second!.id)
-    expect([first!.id, second!.id]).toEqual(['c-00000001', 'c-00000002'])
-    const final = store.disk.get('b-11111111')!
-    expect(final.rev).toBe(2)
-    const inProgress = columnName(final, 'In Progress')
-    expect(cardsIn(final, inProgress)).toEqual(['c-00000004', 'c-00000001', 'c-00000002'])
+    const [first, second] = await Promise.all([
+      casMutate(store, 'b-11111111', (board) => ({ board: applyBoardRename(board, 'A'), value: 'A' })),
+      casMutate(store, 'b-11111111', (board) => ({ board: applyBoardRename(board, 'B'), value: 'B' }))
+    ])
+    expect([first, second]).toEqual(['A', 'B'])
+    expect(store.disk.get('b-11111111')!.rev).toBe(2)
   })
 
   it('конфликты исчерпаны — throw после 10 попыток', async () => {

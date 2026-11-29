@@ -658,25 +658,6 @@ export function applyBoardRename(board: KanbanBoard, name: string): KanbanBoard 
   return { ...board, name: boardName }
 }
 
-export interface ClaimResult {
-  board: KanbanBoard
-  card: KanbanCard
-}
-
-/** Claim: первая карточка указанной колонки → In Progress (без фолбэка). Нет кандидата или колонки — null. */
-export function claimNextCard(board: KanbanBoard, sourceColumnId: string, now = new Date().toISOString()): ClaimResult | null {
-  const target = board.columns.find((column) => column.name === 'In Progress')
-  const source = board.columns.find((column) => column.id === sourceColumnId)
-  if (target === undefined || source === undefined) return null
-  const candidates = board.cards
-    .filter((card) => card.columnId === source.id)
-    .sort((a, b) => a.order - b.order)
-  if (candidates.length === 0) return null
-  const claimed = candidates[0]
-  const next = applyCardMove(board, { id: claimed.id, columnId: target.id, now })
-  return { board: next, card: next.cards.find((card) => card.id === claimed.id)! }
-}
-
 /** Хранилище досок для CAS. write бросает KanbanConflictError, если rev на диске уже другой. */
 export interface KanbanBoardStore {
   read(boardId: string): Promise<KanbanBoard | null>
@@ -731,20 +712,6 @@ export async function casMutate<T>(
     }
   }
   throw new Error(`Kanban CAS failed after ${KANBAN_CAS_MAX_ATTEMPTS} attempts: ${boardId}`)
-}
-
-/** Атомарный pick из колонки: claim первой карточки; при конфликте перечитываем — берём следующую. */
-export async function pickTask(
-  store: KanbanBoardStore,
-  boardId: string,
-  sourceColumnId: string,
-  now = new Date().toISOString(),
-): Promise<KanbanCard | null> {
-  return casMutate(store, boardId, (board) => {
-    const claimed = claimNextCard(board, sourceColumnId, now)
-    if (claimed === null) return { board, value: null }
-    return { board: claimed.board, value: claimed.card }
-  })
 }
 
 /** Ключ карточки в kanbanCardAttention. */

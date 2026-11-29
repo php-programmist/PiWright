@@ -19,7 +19,6 @@ import {
   KANBAN_ROLE_MAX,
   KANBAN_WORKFLOW_MAX,
   newKanbanId,
-  pickTask,
   sanitizeKanbanText,
   sanitizeKanbanTitle,
   type KanbanBoard,
@@ -245,37 +244,69 @@ function attachmentNote(copied: string[], failed: string[]): string {
   return parts.length > 0 ? `\n${parts.join('\n')}` : ''
 }
 
-export async function kanbanPickTask(env: KanbanToolEnv, args: { board?: string; column: string }): Promise<KanbanToolResult> {
+/** Читает задачу: с id — конкретную карточку, без id — первую по order в колонке.
+ *  Карточку не перемещает — агент двигает её сам через kanban_move согласно воркфлоу. */
+export async function kanbanPickTask(
+  env: KanbanToolEnv,
+  args: { board?: string; column?: string; id?: string }
+): Promise<KanbanToolResult> {
   let ctx: BoardContext
   try {
     ctx = await boardContext(env, args.board)
   } catch (err) {
     return { text: errorText(err) }
   }
-  const column = findColumn(ctx.board, args.column)
-  if (column === null) {
-    return { text: `Column not found: "${args.column}". Columns: ${columnNames(ctx.board)}` }
-  }
-  try {
-    const card = await pickTask(createFsStore(ctx.dir), ctx.board.id, column.id)
-    if (card === null) {
+  let card: KanbanCard
+  let column: KanbanColumn
+  if (args.id !== undefined && args.id.trim() !== '') {
+    const cardId = requireCardId(args.id)
+    if (cardId === null) return { text: `Invalid card id: ${args.id} (expected c-xxxxxxxx)` }
+    const found = ctx.board.cards.find((item) => item.id === cardId)
+    if (found === undefined) return { text: `Card not found: ${cardId} on board "${ctx.board.name}".` }
+    card = found
+    column = ctx.board.columns.find((item) => item.id === card.columnId) ?? {
+      id: card.columnId,
+      name: card.columnId
+    }
+    if (args.column !== undefined && args.column.trim() !== '') {
+      const requested = findColumn(ctx.board, args.column)
+      if (requested === null) {
+        return { text: `Column not found: "${args.column}". Columns: ${columnNames(ctx.board)}` }
+      }
+      if (requested.id !== column.id) {
+        return { text: `Card ${cardId} is in column "${column.name}", not "${requested.name}".` }
+      }
+    }
+  } else {
+    if (args.column === undefined || args.column.trim() === '') {
+      return { text: 'Specify a column or a card id.' }
+    }
+    const found = findColumn(ctx.board, args.column)
+    if (found === null) {
+      return { text: `Column not found: "${args.column}". Columns: ${columnNames(ctx.board)}` }
+    }
+    column = found
+    const first = ctx.board.cards
+      .filter((item) => item.columnId === column.id)
+      .sort((a, b) => a.order - b.order)[0]
+    if (first === undefined) {
       return {
         text: `No cards to pick in column "${column.name}" on board "${ctx.board.name}".`,
         details: { picked: false }
       }
     }
-    const description = card.description.length > 0 ? `\n\nDescription:\n${card.description}` : ''
-    const comments = await commentsSection(ctx.root, card)
-    const workflow = ctx.board.workflows.find((item) => item.columnId === column.id)
-    const workflowText = workflow !== undefined ? `\n\nWorkflow for column "${column.name}":\n${workflow.text}` : ''
-    return {
-      text:
-        `Picked card ${card.id} "${card.title}" → In Progress.${description}${comments.text}${workflowText}`,
-      details: { picked: true, cardId: card.id, title: card.title, columnId: column.id },
-      images: comments.images
-    }
-  } catch (err) {
-    return { text: errorText(err) }
+    card = first
+  }
+  const description = card.description.length > 0 ? `\n\nDescription:\n${card.description}` : ''
+  const comments = await commentsSection(ctx.root, card)
+  const workflow = ctx.board.workflows.find((item) => item.columnId === column.id)
+  const workflowText = workflow !== undefined ? `\n\nWorkflow for column "${column.name}":\n${workflow.text}` : ''
+  return {
+    text:
+      `Picked card ${card.id} "${card.title}" (column "${column.name}").` +
+      ` The card is not moved — move it with kanban_move according to the workflow when appropriate.${description}${comments.text}${workflowText}`,
+    details: { picked: true, cardId: card.id, title: card.title, columnId: column.id },
+    images: comments.images
   }
 }
 
