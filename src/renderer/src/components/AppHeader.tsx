@@ -181,6 +181,16 @@ export function AppHeader(): React.JSX.Element | null {
         )}
       </div>
       <BranchSelect project={project} branch={status?.branch ?? null} detached={status?.detached ?? false} />
+      {ahead > 0 && (
+        <span className="hdr-arrow up" title={t('Ahead: {count}', { count: ahead })}>
+          ↑{ahead}
+        </span>
+      )}
+      {behind > 0 && (
+        <span className="hdr-arrow down" title={t('Behind: {count}', { count: behind })}>
+          ↓{behind}
+        </span>
+      )}
       <button
         className="icon"
         title={t('Statistics')}
@@ -195,16 +205,6 @@ export function AppHeader(): React.JSX.Element | null {
           <path d="M14.67 8A6.67 6.67 0 0 0 8 1.33V8Z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
         </svg>
       </button>
-      {ahead > 0 && (
-        <span className="hdr-arrow up" title={t('Ahead: {count}', { count: ahead })}>
-          ↑{ahead}
-        </span>
-      )}
-      {behind > 0 && (
-        <span className="hdr-arrow down" title={t('Behind: {count}', { count: behind })}>
-          ↓{behind}
-        </span>
-      )}
       <span className="spacer" />
       {versionArea}
     </header>

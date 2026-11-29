@@ -16,6 +16,13 @@ const { chromium } = require('playwright-core')
   const color = await btn.evaluate((el) => getComputedStyle(el).color)
   console.log('icon color:', color)
 
+  const afterCounters = await btn.evaluate((el) => {
+    const arrows = [...document.querySelectorAll('.app-header .hdr-arrow')]
+    return arrows.every((a) => el.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_PRECEDING)
+  })
+  console.log('icon after counters:', afterCounters)
+  if (!afterCounters) throw new Error('stats button is not right of commit counters')
+
   await btn.evaluate((el) => el.click())
   await p.waitForSelector('.stats-modal-overlay', { timeout: 10000 })
   await p.waitForTimeout(1500)
