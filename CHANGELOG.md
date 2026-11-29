@@ -1,5 +1,30 @@
 # Changelog
 
+## v0.8.0 (2026-11-29)
+
+### Added
+- Kanban: acceptance checklist on cards — the agent proposes 3–7 verifiable criteria after clarifying questions, both agent and user can add/edit items, only the user toggles done; checklist section in the card body between description and Q&A (9a97231)
+- Kanban: ask_question Q&A pairs are recorded automatically into linked cards and shown in the card body between description and activity (717b376, 2ef4997)
+- Kanban: multiple workflows, one per column; new workflows can be added from the board gear modal (ea4ab76, 116c2ee)
+- Kanban: agent role badge on card comments (6f009da)
+- Daemon: sessions interrupted by a daemon kill (app update, crash) auto-continue with a "Continue" prompt after app restart (fa24b08)
+- Chat: retry banner for pi auto-retry with countdown and Cancel / Retry now actions (d90c16d)
+- Sidebar: left rail with Projects and Sessions-by-status panels; settings button lives in the rail; collapsed status groups keep their title and show a colored count badge only when the count is above zero (e3431fd, 65551ef, 20abb26, 9ab3e46)
+- Files: Source toggle for markdown files switches between the rendered view and plain text (db0af41)
+- Files: drag a file or folder row into the prompt to insert its @path (1507462)
+- Git panel: checkboxes for mass actions — stage, unstage, rollback, delete (d21d901)
+- Token statistics shortcut in the app header next to the ahead/behind counters, opens the stats modal filtered by project (48baee9, 3e23139, a5771ec)
+
+### Changed
+- Kanban: pick_task accepts a card id and no longer moves the card — agents move cards themselves according to the workflow; the default workflow includes an explicit "move to In Progress" step (0444c74, 8e0bc25)
+- App version and update offers moved from the projects panel footer to the app header right edge (627eb93)
+
+### Fix
+- Chat: ask_question choices and input/editor dialog drafts persist across tab switches (832c94b, 1301e68)
+- Chat: pending question cards are restored after an app restart while a session waits on ask_question (e541e2b)
+- Kanban: card edits survive concurrent board writes (2cf257e)
+- Projects panel: empty footer strip is no longer rendered when there are no background sessions (0913432)
+
 ## v0.7.0 (2026-11-28)
 
 ### Added
