@@ -92,6 +92,7 @@ export function StatsView(): React.JSX.Element {
       <div className="stats-modal">
         <div className="settings-head">
           <span>{t('Statistics')}</span>
+          <span className="spacer" />
           <button className="settings-close" onClick={close} title={t('Close')} aria-label={t('Close')}>
             ×
           </button>

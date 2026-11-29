@@ -6,9 +6,6 @@ import { useGitLogStore } from '../../stores/gitlog'
 import { useGitStore } from '../../stores/git'
 import { useTerminalStore } from '../../stores/terminal'
 import { useTabsStore, useCenterProject } from '../../stores/tabs'
-import { useStatsStore } from '../../stores/stats'
-import { canonicalProject } from '../../../../shared/stats'
-import { normalizeDir } from '../../../../shared/worktree'
 import { persistPanel } from '../../stores/panels-prefs'
 import { useLang, useT } from '../../lib/i18n'
 import { confirmDialog } from '../../components/ConfirmDialog'
@@ -440,20 +437,6 @@ export function GitLogPanel(): React.JSX.Element {
             </option>
           ))}
         </select>
-        <button
-          className="icon"
-          title={t('Statistics')}
-          style={{ color: 'var(--yellow)' }}
-          onClick={() => {
-            useStatsStore.setState({ project: canonicalProject(normalizeDir(project.dir)) })
-            useStatsStore.getState().openModal()
-          }}
-        >
-          <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
-            <path d="M14.14 10.59A6.67 6.67 0 1 1 5.33 1.89" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-            <path d="M14.67 8A6.67 6.67 0 0 0 8 1.33V8Z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
-          </svg>
-        </button>
         <span className="spacer" />
         <button className="icon" title={t('Refresh')} onClick={() => void useGitLogStore.getState().refresh(project)}>
           <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">

@@ -11,7 +11,7 @@ const { chromium } = require('playwright-core')
   if (!cls?.includes('active')) await toggle.click()
   await p.waitForTimeout(1500)
 
-  const btn = p.locator('.gitlog-head button[title="Статистика"], .gitlog-head button[title="Statistics"]')
+  const btn = p.locator('.app-header button[title="Статистика"], .app-header button[title="Statistics"]')
   if ((await btn.count()) !== 1) throw new Error(`stats button count=${await btn.count()}`)
   const color = await btn.evaluate((el) => getComputedStyle(el).color)
   console.log('icon color:', color)

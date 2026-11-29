@@ -7,6 +7,9 @@ import { useSessionsStore } from '../stores/sessions'
 import { parentTabKey, useCenterProject, useTabsStore } from '../stores/tabs'
 import { splitWorktreeHostDir } from '../../../shared/worktree'
 import { useT } from '../lib/i18n'
+import { useStatsStore } from '../stores/stats'
+import { canonicalProject } from '../../../shared/stats'
+import { normalizeDir } from '../../../shared/worktree'
 import { isWindows } from '../lib/platform'
 import { BranchSelect } from './BranchSelect'
 import { ChangelogModal } from './ChangelogModal'
@@ -178,6 +181,20 @@ export function AppHeader(): React.JSX.Element | null {
         )}
       </div>
       <BranchSelect project={project} branch={status?.branch ?? null} detached={status?.detached ?? false} />
+      <button
+        className="icon"
+        title={t('Statistics')}
+        style={{ color: 'var(--yellow)' }}
+        onClick={() => {
+          useStatsStore.setState({ project: canonicalProject(normalizeDir(project.dir)) })
+          useStatsStore.getState().openModal()
+        }}
+      >
+        <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M14.14 10.59A6.67 6.67 0 1 1 5.33 1.89" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          <path d="M14.67 8A6.67 6.67 0 0 0 8 1.33V8Z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+        </svg>
+      </button>
       {ahead > 0 && (
         <span className="hdr-arrow up" title={t('Ahead: {count}', { count: ahead })}>
           ↑{ahead}
