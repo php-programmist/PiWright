@@ -22,6 +22,11 @@ import {
   FILES_WATCH_CHANNEL,
   FILES_REVEAL_CHANNEL,
   SHELL_OPEN_EXTERNAL_CHANNEL,
+  HTTP_ENVS_CHANNEL,
+  HTTP_ENSURE_ENV_CHANNEL,
+  HTTP_HISTORY_CHANNEL,
+  HTTP_HISTORY_CLEAR_CHANNEL,
+  HTTP_RUN_CHANNEL,
   FILES_WRITE_CHANNEL,
   GIT_BRANCHES_CHANNEL,
   GIT_BRANCH_DELETE_CHANNEL,
@@ -223,7 +228,31 @@ import { worktreeNameFromCwd } from '../../shared/worktree'
 import { getDaemonClient } from '../daemon/client'
 import { buildWslUncPath, stripWslUncPrefix } from '../pi/backends/shell'
 import { listWslDistros, resolveWslHome } from '../pi/backends/wsl'
+import { HttpService } from '../http/http-service'
+import type { HttpRunInput, HttpRunResult } from '../../shared/ipc-contracts'
 import type { SessionToggles } from '../../shared/ipc-contracts'
+
+function invalidRunResult(): HttpRunResult {
+  return {
+    ok: false,
+    error: 'Invalid request',
+    requestName: '',
+    method: '',
+    url: '',
+    status: null,
+    statusText: '',
+    durationMs: 0,
+    headers: [],
+    body: '',
+    bodyTruncated: false,
+    contentType: '',
+    requestBody: null,
+    logs: [],
+    tests: [],
+    scriptError: null,
+    unresolved: []
+  }
+}
 
 /** Запомнить тоггл сессии (settings.sessionToggles по файлу сессии) — восстановится при
  *  повторном открытии из истории. Оба тоггла false — запись удаляется. */
@@ -461,6 +490,7 @@ export function registerIpc(
   kanban: KanbanService,
   kanbanThemes: KanbanThemeService,
   db: DbService,
+  http: HttpService,
   ipc: IpcHost,
   notifications?: NotificationServices,
   scheduled?: ScheduleService,
@@ -1390,6 +1420,49 @@ export function registerIpc(
       return { ok: false, error: 'Invalid request' }
     }
     return files.write(project, path, content)
+  })
+
+  router.handle(HTTP_ENVS_CHANNEL, async (project: unknown) => {
+    if (!isProjectEntry(project)) return { ok: false, error: 'Invalid request', envs: [], hasPublic: false, hasPrivate: false }
+    return http.listEnvs(project)
+  })
+
+  router.handle(HTTP_ENSURE_ENV_CHANNEL, async (project: unknown, kind: unknown) => {
+    if (!isProjectEntry(project) || (kind !== 'public' && kind !== 'private')) {
+      return { ok: false, error: 'Invalid request', path: '' }
+    }
+    return http.ensureEnvFile(project, kind)
+  })
+
+  router.handle(HTTP_RUN_CHANNEL, async (project: unknown, input: unknown) => {
+    if (!isProjectEntry(project) || input === null || typeof input !== 'object') {
+      return invalidRunResult()
+    }
+    const runInput = input as Partial<HttpRunInput>
+    if (
+      typeof runInput.file !== 'string' ||
+      (typeof runInput.content !== 'string' && runInput.content !== null) ||
+      typeof runInput.requestIndex !== 'number' ||
+      (typeof runInput.env !== 'string' && runInput.env !== null)
+    ) {
+      return invalidRunResult()
+    }
+    return http.run(project, {
+      file: runInput.file,
+      content: runInput.content,
+      requestIndex: runInput.requestIndex,
+      env: runInput.env
+    })
+  })
+
+  router.handle(HTTP_HISTORY_CHANNEL, async (project: unknown) => {
+    if (!isProjectEntry(project)) return { ok: false, error: 'Invalid request', entries: [] }
+    return http.history(project)
+  })
+
+  router.handle(HTTP_HISTORY_CLEAR_CHANNEL, async (project: unknown) => {
+    if (!isProjectEntry(project)) return { ok: false, error: 'Invalid request' }
+    return http.clearHistory(project)
   })
 
   router.handle(FILES_RENAME_CHANNEL, async (project: unknown, path: unknown, newName: unknown) => {

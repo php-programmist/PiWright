@@ -10,9 +10,13 @@ interface FileEditorProps {
   path: string
   content: string
   wordWrap: boolean
+  /** Явный язык Monaco (иначе выводится из расширения URI). */
+  language?: string
+  /** Доступ к редактору для надстроек (HTTP-клиент: запуск запросов). */
+  onReady?: (editor: monaco.editor.IStandaloneCodeEditor) => void
 }
 
-export function FileEditor({ project, path, content, wordWrap }: FileEditorProps): React.JSX.Element {
+export function FileEditor({ project, path, content, wordWrap, language, onReady }: FileEditorProps): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
   const modelRef = useRef<monaco.editor.ITextModel | null>(null)
@@ -42,6 +46,11 @@ export function FileEditor({ project, path, content, wordWrap }: FileEditorProps
     flushRef.current = flush
   }, [flush])
 
+  const onReadyRef = useRef(onReady)
+  useEffect(() => {
+    onReadyRef.current = onReady
+  }, [onReady])
+
   useEffect(() => {
     const editor = monaco.editor.create(containerRef.current!, {
       theme: 'vs-dark',
@@ -52,6 +61,7 @@ export function FileEditor({ project, path, content, wordWrap }: FileEditorProps
     })
     editorRef.current = editor
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => flushRef.current())
+    onReadyRef.current?.(editor)
     const disposable = editor.onDidChangeModelContent(() => {
       if (applyingRef.current) return
       const value = editor.getModel()?.getValue()
@@ -82,7 +92,7 @@ export function FileEditor({ project, path, content, wordWrap }: FileEditorProps
     if (modelRef.current?.uri.toString() !== uri.toString()) {
       flushRef.current()
       modelRef.current?.dispose()
-      const model = monaco.editor.createModel(content, undefined, uri)
+      const model = monaco.editor.createModel(content, language ?? undefined, uri)
       modelRef.current = model
       editor.setModel(model)
     } else if (modelRef.current.getValue() !== content) {
@@ -90,7 +100,7 @@ export function FileEditor({ project, path, content, wordWrap }: FileEditorProps
       modelRef.current.setValue(content)
       applyingRef.current = false
     }
-  }, [path, content])
+  }, [path, content, language])
 
   return <div ref={containerRef} className="file-editor" />
 }

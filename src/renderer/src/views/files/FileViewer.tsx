@@ -3,6 +3,7 @@
  *  кэш содержимого в files-сторе. */
 import { useEffect } from 'react'
 import { FileEditor } from '../../components/FileEditor'
+import { HttpFileEditor } from '../../components/HttpFileEditor'
 import { MarkdownLive } from '../../components/MarkdownLive'
 import { isImageFilePath } from '../../../../shared/attachments'
 import { useFilesStore } from '../../stores/files'
@@ -22,6 +23,7 @@ export function FileViewer({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const path = tab.path ?? ''
   const isImage = isImageFilePath(path)
   const isMd = /\.(md|markdown)$/i.test(path)
+  const isHttp = /\.(http|rest)$/i.test(path)
 
   useEffect(() => {
     const files = useFilesStore.getState()
@@ -59,6 +61,8 @@ export function FileViewer({ tab }: { tab: ProjectTab }): React.JSX.Element {
               <span className="file-image-empty">{t('Image is not loaded')}</span>
             )}
           </div>
+        ) : isHttp ? (
+          <HttpFileEditor tab={tab} wordWrap={wordWrap} />
         ) : isMd ? (
           mdPlain ? (
             <FileEditor project={tab.project} path={path} content={contents[path] ?? ''} wordWrap={wordWrap} />

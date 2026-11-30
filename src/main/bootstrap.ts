@@ -30,6 +30,7 @@ import { TerminalService, createSshPty } from './terminal/terminal-service'
 import { getSshService, initSshService } from './ssh/ssh-service'
 import { DbSecretsService } from './db/db-secrets'
 import { DbService } from './db/db-service'
+import { HttpService } from './http/http-service'
 import { PiHost } from './pi/pi-host'
 import { LoopController } from './pi/loop-controller'
 import { ScheduleService } from './schedule/schedule-service'
@@ -219,7 +220,8 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     onData: (id, data) => events.emit(TERM_DATA_CHANNEL, { id, data }),
     onExit: (id, code) => events.emit(TERM_EXIT_CHANNEL, { id, code })
   }, undefined, (server, cwd) => createSshPty(getSshService(), server, cwd))
-  registerIpc(router, settings, piHost, gitService, fileService, terminalService, loopController, kanbanService, kanbanThemes, dbService, host.ipc, {
+  const httpService = new HttpService(() => settings.get(), (url) => host.ipc.openExternal(url))
+  registerIpc(router, settings, piHost, gitService, fileService, terminalService, loopController, kanbanService, kanbanThemes, dbService, httpService, host.ipc, {
     tokenStore,
     bridge,
     onSettingsChanged: (next) => {

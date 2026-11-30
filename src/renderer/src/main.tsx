@@ -6,7 +6,10 @@ import htmlWorker from 'monaco-editor/language/html/html.worker?worker'
 import jsonWorker from 'monaco-editor/language/json/json.worker?worker'
 import tsWorker from 'monaco-editor/language/typescript/ts.worker?worker'
 import { ensurePiWrightApi } from './api/ensure-piwright'
+import { registerHttpLanguage } from './lib/monaco-http'
 import './app.css'
+
+registerHttpLanguage()
 
 ;(self as unknown as { MonacoEnvironment: monaco.Environment }).MonacoEnvironment = {
   getWorker(_workerId, label) {

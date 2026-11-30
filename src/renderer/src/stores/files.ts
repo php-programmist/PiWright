@@ -15,6 +15,8 @@ interface FilesData {
   contents: Record<string, string>
   /** Кэш картинок-вкладок (data URL) — те же ключи, что и contents. */
   images: Record<string, string>
+  /** Выбранное окружение .http файлов — ключи как у contents. */
+  httpEnv: Record<string, string | null>
   error: string | null
 }
 
@@ -47,6 +49,7 @@ interface FilesState extends FilesData {
   setError: (error: string | null) => void
   toggleWordWrap: () => void
   toggleMdPlain: () => void
+  setHttpEnv: (path: string, env: string | null) => void
   /** Оптимистичная запись md-файла (live-preview): контент сразу в сторе, при ошибке — перечит. */
   saveContent: (project: ProjectEntry, path: string, content: string) => Promise<boolean>
   applyFileChanged: (project: ProjectEntry, path: string) => Promise<void>
@@ -59,6 +62,7 @@ function resetState(): FilesData {
     expanded: {},
     contents: {},
     images: {},
+    httpEnv: {},
     error: null
   }
 }
@@ -315,6 +319,8 @@ export const useFilesStore = create<FilesState>((set, get) => ({
   toggleWordWrap: () => set((state) => ({ wordWrap: !state.wordWrap })),
 
   toggleMdPlain: () => set((state) => ({ mdPlain: !state.mdPlain })),
+
+  setHttpEnv: (path, env) => set((state) => ({ httpEnv: { ...state.httpEnv, [path]: env } })),
 
   saveContent: async (project, path, content) => {
     set((state) => ({ contents: { ...state.contents, [path]: content } }))

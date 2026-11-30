@@ -584,6 +584,69 @@ export interface FileRenameResult {
   error: string | null
 }
 
+/** HTTP-клиент: окружения из http-client.env.json / http-client.private.env.json. */
+export interface HttpEnvsResult {
+  ok: boolean
+  error: string | null
+  envs: string[]
+  hasPublic: boolean
+  hasPrivate: boolean
+}
+
+export interface HttpRunInput {
+  file: string
+  /** Контент из редактора; null — прочитать файл на хосте (перезапуск из истории). */
+  content: string | null
+  requestIndex: number
+  env: string | null
+}
+
+export interface HttpTestResult {
+  name: string
+  passed: boolean
+  error: string | null
+}
+
+export interface HttpRunResult {
+  ok: boolean
+  error: string | null
+  requestName: string
+  method: string
+  url: string
+  status: number | null
+  statusText: string
+  durationMs: number
+  headers: { name: string; value: string }[]
+  body: string
+  bodyTruncated: boolean
+  contentType: string
+  requestBody: string | null
+  logs: string[]
+  tests: HttpTestResult[]
+  scriptError: string | null
+  unresolved: string[]
+}
+
+export interface HttpHistoryEntry {
+  id: string
+  at: number
+  file: string
+  requestIndex: number
+  requestName: string
+  method: string
+  url: string
+  env: string | null
+  status: number | null
+  durationMs: number
+  error: string | null
+}
+
+export interface HttpHistoryResult {
+  ok: boolean
+  error: string | null
+  entries: HttpHistoryEntry[]
+}
+
 /** Канбан: сводка доски для списка. */
 export interface KanbanBoardSummary {
   id: string
@@ -1396,6 +1459,11 @@ export interface PiWrightApi {
   skillsList(project: ProjectEntry): Promise<SkillsListResult>
   skillsToggle(project: ProjectEntry, path: string, enabled: boolean): Promise<McpOpResult>
   skillsReveal(project: ProjectEntry, source: 'user' | 'project'): Promise<McpOpResult>
+  httpEnvs(project: ProjectEntry): Promise<HttpEnvsResult>
+  httpEnsureEnv(project: ProjectEntry, kind: 'public' | 'private'): Promise<{ ok: boolean; error: string | null; path: string }>
+  httpRun(project: ProjectEntry, input: HttpRunInput): Promise<HttpRunResult>
+  httpHistory(project: ProjectEntry): Promise<HttpHistoryResult>
+  httpHistoryClear(project: ProjectEntry): Promise<{ ok: boolean; error: string | null }>
   termProfiles(project: ProjectEntry): Promise<TerminalProfilesResult>
   termCreate(project: ProjectEntry, profileId: TerminalProfileId | null): Promise<TerminalCreateResult>
   termClose(id: string): Promise<TerminalOpResult>
@@ -1525,6 +1593,11 @@ export const FILES_MKDIR_CHANNEL = 'files:mkdir'
 export const FILES_WATCH_CHANNEL = 'files:watch'
 export const FILES_REVEAL_CHANNEL = 'files:reveal'
 export const SHELL_OPEN_EXTERNAL_CHANNEL = 'shell:open-external'
+export const HTTP_ENVS_CHANNEL = 'http:envs'
+export const HTTP_ENSURE_ENV_CHANNEL = 'http:ensure-env'
+export const HTTP_RUN_CHANNEL = 'http:run'
+export const HTTP_HISTORY_CHANNEL = 'http:history'
+export const HTTP_HISTORY_CLEAR_CHANNEL = 'http:history-clear'
 export const FILES_CHANGED_CHANNEL = 'files:changed'
 export const ATTACHMENTS_PUT_CHANNEL = 'attachments:put'
 export const ATTACHMENTS_CHOOSE_CHANNEL = 'attachments:choose'
