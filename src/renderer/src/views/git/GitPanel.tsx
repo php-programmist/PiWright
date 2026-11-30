@@ -278,6 +278,8 @@ export function GitPanel(): React.JSX.Element {
   const stage = useGitStore((s) => s.stage)
   const unstage = useGitStore((s) => s.unstage)
   const commit = useGitStore((s) => s.commit)
+  const amend = useGitStore((s) => s.amend)
+  const setAmend = useGitStore((s) => s.setAmend)
   const push = useGitStore((s) => s.push)
   const generate = useGitStore((s) => s.generate)
   const setMessage = useGitStore((s) => s.setMessage)
@@ -588,6 +590,17 @@ export function GitPanel(): React.JSX.Element {
                 />
               )}
             <div className="git-commit">
+              <label className="git-amend" title={t('Amend last commit (staged changes go into HEAD)')}>
+                <input
+                  type="checkbox"
+                  checked={amend}
+                  disabled={busy}
+                  onChange={(e) => {
+                    if (project !== null) void setAmend(project, e.target.checked)
+                  }}
+                />
+                <span>{t('Amend')}</span>
+              </label>
               <textarea
                 value={message}
                 placeholder={t('Commit message…')}
@@ -603,7 +616,7 @@ export function GitPanel(): React.JSX.Element {
                   disabled={busy || message.trim().length === 0 || staged.length === 0}
                   onClick={() => void commit(project)}
                 >
-                  {t('Commit')}
+                  {amend ? t('Amend') : t('Commit')}
                 </button>
                 <button className="push" disabled={busy} onClick={() => void push(project)}>Push</button>
               </div>

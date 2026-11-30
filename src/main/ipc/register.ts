@@ -41,6 +41,7 @@ import {
   GIT_BRANCH_RENAME_CHANNEL,
   GIT_CHECKOUT_CHANNEL,
   GIT_COMMIT_CHANNEL,
+  GIT_HEAD_MESSAGE_CHANNEL,
   GIT_FILE_DIFF_CHANNEL,
   GIT_GENERATE_MESSAGE_CHANNEL,
   GIT_LOG_CHANNEL,
@@ -1191,12 +1192,17 @@ export function registerIpc(
     return git.discard(project, paths)
   })
 
-  router.handle(GIT_COMMIT_CHANNEL, async (project: unknown, message: unknown) => {
+  router.handle(GIT_COMMIT_CHANNEL, async (project: unknown, message: unknown, amend: unknown) => {
     if (!isProjectEntry(project)) return { ok: false, error: 'Invalid project' }
     if (typeof message !== 'string' || message.trim().length === 0) {
       return { ok: false, error: 'Commit message is empty' }
     }
-    return git.commit(project, message)
+    return git.commit(project, message, amend === true)
+  })
+
+  router.handle(GIT_HEAD_MESSAGE_CHANNEL, async (project: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return { ok: false, error: 'Invalid project' }
+    return git.headMessage(project, parseRepo(repo))
   })
 
   router.handle(GIT_PUSH_CHANNEL, async (project: unknown) => {

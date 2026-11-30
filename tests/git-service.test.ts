@@ -150,6 +150,24 @@ describe('GitService against a real repository', () => {
     expect(result.error).toContain('nothing added to commit')
   })
 
+  it('commit with amend folds staged changes into HEAD without adding a commit', async () => {
+    const before = await git.log(project)
+    writeFileSync(join(dir, 'a.txt'), 'amended')
+    await git.stage(project, ['a.txt'])
+    expect((await git.commit(project, 'amended subject\n\namended body', true)).ok).toBe(true)
+    const after = await git.log(project)
+    expect(after.entries[0]?.subject).toBe('amended subject')
+    expect(after.entries.length).toBe(before.entries.length)
+    const status = await git.status(project)
+    expect(status.status?.entries.find((e) => e.path === 'a.txt')).toBeUndefined()
+  })
+
+  it('headMessage returns the HEAD commit message', async () => {
+    const result = await git.headMessage(project)
+    expect(result.ok).toBe(true)
+    expect(result.message).toBe('amended subject\n\namended body')
+  })
+
   it('push sends commits to the remote', async () => {
     writeFileSync(join(dir, 'a.txt'), 'third')
     await git.stage(project, ['a.txt'])
@@ -366,6 +384,17 @@ describe('GitService with a nested repository (bug 8)', () => {
     expect(status.status?.entries.find((e) => e.path === 'spec/new.txt')).toBeUndefined()
     const log = execSync('git log --oneline -n 1', { cwd: join(outer, 'spec'), encoding: 'utf8' })
     expect(log).toContain('nested commit')
+  })
+
+  it('commit with amend routes to the nested repository and headMessage reads its HEAD', async () => {
+    writeFileSync(join(outer, 'spec', 'extra.txt'), 'amended-nested')
+    await git.stage(project, ['spec/extra.txt'])
+    const before = await git.log(project, 0, { all: true, repo: 'spec' })
+    expect((await git.commit(project, 'nested amended', true)).ok).toBe(true)
+    const after = await git.log(project, 0, { all: true, repo: 'spec' })
+    expect(after.entries[0]?.subject).toBe('nested amended')
+    expect(after.entries.length).toBe(before.entries.length)
+    expect((await git.headMessage(project, 'spec')).message).toBe('nested amended')
   })
 
   it('repos lists the project and the nested repository', async () => {

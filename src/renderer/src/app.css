@@ -4463,6 +4463,16 @@ pre.code-block {
   font-size: 12px;
 }
 
+.git-amend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+  width: fit-content;
+}
+
 .git-buttons {
   display: flex;
   gap: 6px;

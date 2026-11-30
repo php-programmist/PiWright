@@ -1248,7 +1248,9 @@ export interface PiWrightApi {
   gitUnstage(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
   /** Откатить изменения рабочей копии к HEAD; untracked-файлы удаляются с диска. */
   gitDiscard(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
-  gitCommit(project: ProjectEntry, message: string): Promise<GitOpResult>
+  gitCommit(project: ProjectEntry, message: string, amend?: boolean): Promise<GitOpResult>
+  /** Сообщение HEAD-коммита (для префилла при amend); repo — вложенный репозиторий. */
+  gitHeadMessage(project: ProjectEntry, repo?: string): Promise<GitMessageResult>
   gitPush(project: ProjectEntry): Promise<GitOpResult>
   /** Push конкретной ветки в её upstream (нет upstream — `push -u origin <branch>`); forceWithLease — `--force-with-lease`. */
   gitPushBranch(project: ProjectEntry, branch: string, forceWithLease: boolean): Promise<GitOpResult>
@@ -1480,6 +1482,7 @@ export const GIT_STAGE_CHANNEL = 'git:stage'
 export const GIT_UNSTAGE_CHANNEL = 'git:unstage'
 export const GIT_DISCARD_CHANNEL = 'git:discard'
 export const GIT_COMMIT_CHANNEL = 'git:commit'
+export const GIT_HEAD_MESSAGE_CHANNEL = 'git:head-message'
 export const GIT_PUSH_CHANNEL = 'git:push'
 export const GIT_PUSH_BRANCH_CHANNEL = 'git:push-branch'
 export const GIT_PULL_BRANCH_CHANNEL = 'git:pull-branch'

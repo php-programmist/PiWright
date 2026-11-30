@@ -361,8 +361,9 @@ export class GitService {
     return OK
   }
 
-  /** Индексы репозиториев независимы: коммит с одним сообщением — в каждом репо со staged-файлами. */
-  async commit(project: ProjectEntry, message: string): Promise<GitOpResult> {
+  /** Индексы репозиториев независимы: коммит с одним сообщением — в каждом репо со staged-файлами.
+   *  amend — `commit --amend` в тех же репозиториях (staged вливаются в HEAD каждого). */
+  async commit(project: ProjectEntry, message: string, amend = false): Promise<GitOpResult> {
     const status = await this.status(project)
     if (!status.ok || status.status === null) return { ok: false, error: status.error }
     const dirs = new Set<string>()
@@ -375,10 +376,18 @@ export class GitService {
       return result.code === 0 ? OK : { ok: false, error: errorOf(result, ['commit']) }
     }
     for (const dir of dirs) {
-      const result = await this.run(project, ['commit', '-m', message], GIT_TIMEOUT_MS, dir)
+      const args = amend ? ['commit', '--amend', '-m', message] : ['commit', '-m', message]
+      const result = await this.run(project, args, GIT_TIMEOUT_MS, dir)
       if (result.code !== 0) return { ok: false, error: errorOf(result, ['commit']) }
     }
     return OK
+  }
+
+  /** Сообщение HEAD-коммита (префилл поля при amend); repo — вложенный репозиторий. */
+  async headMessage(project: ProjectEntry, repo?: string): Promise<GitMessageResult> {
+    const result = await this.run(project, ['log', '-1', '--pretty=%B'], GIT_TIMEOUT_MS, this.repoCwd(project, repo))
+    if (result.code !== 0) return { ok: false, error: errorOf(result, ['log']), message: '' }
+    return { ok: true, error: null, message: result.stdout.replace(/\n+$/, '') }
   }
 
   async push(project: ProjectEntry): Promise<GitOpResult> {

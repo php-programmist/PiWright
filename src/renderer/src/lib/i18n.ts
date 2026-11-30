@@ -264,6 +264,8 @@ const RU: Record<string, string> = {
   'Commit message…': 'Сообщение коммита…',
   'Generate commit message with pi': 'Сгенерировать сообщение коммита с pi',
   'Commit': 'Коммит',
+  'Amend': 'Исправить',
+  'Amend last commit (staged changes go into HEAD)': 'Исправить последний коммит (staged-изменения войдут в HEAD)',
   'Not a git repository': 'Не git-репозиторий',
   'Pick a session to see its git status': 'Выберите сессию, чтобы увидеть её git-статус',
 

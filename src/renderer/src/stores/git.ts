@@ -14,6 +14,7 @@ type GitData = Pick<
   | 'diff'
   | 'diffLoading'
   | 'message'
+  | 'amend'
   | 'generating'
   | 'busy'
   | 'branches'
@@ -38,6 +39,8 @@ interface GitState {
   diff: { original: string; modified: string } | null
   diffLoading: boolean
   message: string
+  /** Режим amend: кнопка коммита вливает staged в HEAD (`commit --amend`). */
+  amend: boolean
   generating: boolean
   busy: boolean
   branches: string[]
@@ -66,6 +69,8 @@ interface GitState {
   /** Удалить файлы с диска (массовое действие панели Git). */
   deleteFiles: (project: ProjectEntry, paths: string[]) => Promise<void>
   commit: (project: ProjectEntry) => Promise<void>
+  /** Включить/выключить режим amend; включение префиллит поле сообщением HEAD. */
+  setAmend: (project: ProjectEntry, value: boolean) => Promise<void>
   push: (project: ProjectEntry) => Promise<void>
   /** Push конкретной ветки (кнопки в подменю селектора веток). */
   pushBranch: (project: ProjectEntry, branch: string, forceWithLease: boolean) => Promise<void>
@@ -107,6 +112,7 @@ function resetState(): GitData {
     diff: null,
     diffLoading: false,
     message: '',
+    amend: false,
     generating: false,
     busy: false,
     branches: [],
@@ -235,16 +241,34 @@ export const useGitStore = create<GitState>((set, get) => {
   commit: async (project) => {
     const message = get().message.trim()
     if (message.length === 0) return
+    const amend = get().amend
     set({ busy: true, error: null })
-    const result = await window.piwright.gitCommit(project, message)
+    const result = await window.piwright.gitCommit(project, message, amend)
     if (result.ok) {
       const status = await window.piwright.gitStatus(project)
       const stillThere = status.ok && status.status !== null && status.status.entries.some((e) => e.path === get().selectedPath)
-      set({ busy: false, message: '', status: status.ok ? status.status : get().status })
+      set({ busy: false, message: '', amend: false, status: status.ok ? status.status : get().status })
       if (!stillThere) get().closeFile()
     } else {
       set({ busy: false, error: result.error })
     }
+  },
+
+  setAmend: async (project, value) => {
+    if (!value) {
+      set({ amend: false, message: '' })
+      return
+    }
+    set({ amend: true })
+    // Префилл сообщением HEAD репозитория первого staged-файла (при мульти-репо амендят каждый).
+    const entries = get().status?.entries ?? []
+    const first = entries.find((e) => e.index !== '.')
+    const repo =
+      first?.repoRoot !== undefined && first.repoRoot.startsWith(project.dir)
+        ? first.repoRoot.slice(project.dir.length).replace(/^[\\/]+/, '') || undefined
+        : undefined
+    const result = await window.piwright.gitHeadMessage(project, repo)
+    if (get().amend && result.ok && result.message.length > 0) set({ message: result.message })
   },
 
   push: async (project) => {
