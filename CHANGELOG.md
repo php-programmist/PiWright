@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.8.1 (2026-11-30)
+
+### Added
+- Chat: copy from agent replies — copy button under the reply (next to fork/rewind), right-click "Copy" context menu on selected text, optional auto-copy-on-selection setting in Settings → General, off by default (f6076dd)
+
+### Fix
+- Databases: changing any settings no longer wipes stored connection passwords (root cause: the settings handler cleared db-secrets by the merged connection map, which temporarily loses connections of unreachable native/WSL project dirs; secrets are now removed only explicitly — connection delete or project removal) (944f0b3)
+
 ## v0.8.0 (2026-11-29)
 
 ### Added
