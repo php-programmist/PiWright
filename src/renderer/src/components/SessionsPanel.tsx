@@ -29,7 +29,7 @@ function dirName(dir: string): string {
   return parts[parts.length - 1] || dir
 }
 
-function kindLabel(kind: BackendMode): string {
+export function kindLabel(kind: BackendMode): string {
   return kind === 'wsl' ? 'WSL' : kind === 'ssh' ? 'SSH' : isWindows ? 'Win' : 'Local'
 }
 
