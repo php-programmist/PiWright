@@ -1,7 +1,7 @@
 /** Попап веток (референс PHPStorm): поиск, «New branch...», клик по ветке — подменю
  *  (Pin/Unpin / Checkout / Push / Force push / Pull / New Branch from / Rename / Delete; у текущей — без Checkout и Delete).
  *  У веток с upstream — стрелки ahead/behind (зелёная ↑ / синяя ↓, данные с последнего fetch).
- *  Порядок: закреплённые → main/master → алфавит. Живёт в шапке приложения; данные — из git-стора проекта. */
+ *  Порядок: активная → закреплённые → main/master → алфавит. Живёт в шапке приложения; данные — из git-стора проекта. */
 import { useMemo, useState } from 'react'
 import { useGitStore } from '../stores/git'
 import { useT } from '../lib/i18n'
@@ -25,7 +25,7 @@ export function BranchSelect({ project, branch, detached }: { project: ProjectEn
   const settings = useSessionsStore((s) => s.settings)
   const pKey = projectKey(project)
   const pinned = useMemo(() => settings?.pinnedBranches[pKey] ?? [], [settings, pKey])
-  const sorted = useMemo(() => sortBranches(branches, pinned), [branches, pinned])
+  const sorted = useMemo(() => sortBranches(branches, pinned, branch), [branches, pinned, branch])
   const syncByName = useMemo(() => new Map(branchSync.map((b) => [b.name, b])), [branchSync])
   const [open, setOpen] = useState(false)
   const [mode, setMode] = useState<'list' | 'submenu' | 'new' | 'rename'>('list')

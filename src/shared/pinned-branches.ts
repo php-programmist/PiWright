@@ -25,11 +25,11 @@ export function setPinnedBranches(settings: Settings, key: string, names: string
   return { pinnedBranches: next }
 }
 
-/** Порядок списка веток: закреплённые (в порядке закрепления) → main/master → остальные по алфавиту. */
-export function sortBranches(branches: string[], pinned: readonly string[]): string[] {
+/** Порядок списка веток: активная → закреплённые (в порядке закрепления) → main/master → остальные по алфавиту. */
+export function sortBranches(branches: string[], pinned: readonly string[], current?: string | null): string[] {
   const pinIndex = new Map(pinned.map((name, index) => [name, index]))
   const isDefault = (name: string): boolean => name === 'main' || name === 'master'
-  return [...branches].sort((a, b) => {
+  const sorted = [...branches].sort((a, b) => {
     const pa = pinIndex.get(a)
     const pb = pinIndex.get(b)
     if (pa !== undefined || pb !== undefined) {
@@ -42,4 +42,7 @@ export function sortBranches(branches: string[], pinned: readonly string[]): str
     if (da !== db) return da - db
     return a.localeCompare(b)
   })
+  if (current == null) return sorted
+  const i = sorted.indexOf(current)
+  return i > 0 ? [current, ...sorted.slice(0, i), ...sorted.slice(i + 1)] : sorted
 }

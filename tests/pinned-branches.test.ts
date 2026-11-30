@@ -42,6 +42,19 @@ describe('sortBranches', () => {
     expect(sortBranches(['master', 'b', 'main', 'a'], [])).toEqual(['main', 'master', 'a', 'b'])
   })
 
+  it('активная ветка поднимается на первое место, даже если закреплена другая', () => {
+    expect(sortBranches(['zeta', 'feature', 'master', 'dev', 'main'], ['dev'], 'feature')).toEqual([
+      'feature',
+      'dev',
+      'main',
+      'master',
+      'zeta',
+    ])
+    expect(sortBranches(['a', 'b'], [], 'b')).toEqual(['b', 'a'])
+    expect(sortBranches(['a', 'b'], [], null)).toEqual(['a', 'b'])
+    expect(sortBranches(['a', 'b'], [], 'нет такой')).toEqual(['a', 'b'])
+  })
+
   it('не мутирует входной массив', () => {
     const list = ['main', 'x']
     sortBranches(list, [])
