@@ -37,6 +37,7 @@
 - Session history with subagent sessions nested under their parent, unread dots and busy badges per project; rename sessions via dialog, search across history
 - Live tok/s during streaming, turn timer, per-bucket context token breakdown popover
 - Copy button on code blocks, view-diff button for write tool blocks, full command shown when a tool block is expanded
+- Copy from agent replies: copy button under the reply, right-click "Copy" menu on selected text, optional auto-copy-on-selection setting
 
 ![Chat with todo widget and tool calls](docs/screenshots/chat.png)
 
