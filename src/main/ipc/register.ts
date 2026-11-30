@@ -640,13 +640,9 @@ export function registerIpc(
     } catch {
       // ssh-сервис мог не инициализироваться
     }
-    // Секреты и открытые соединения удалённых подключений БД — то же самое (id ищем по всем проектам).
-    try {
-      const known = new Set(Object.values(next.projectDbConnections).flat().map((c) => c.id))
-      for (const id of db.removedConnectionIds(known)) db.deleteSecrets(id)
-    } catch {
-      // db-сервис мог не инициализироваться
-    }
+    // Секреты БД здесь не чистим: merged-карта может временно не видеть подключения проекта
+    // (каталог недоступен, например выключенная WSL VM) — очистка стирала бы живые пароли.
+    // Секреты удаляются только явно: db:connection-delete и removeProject (перебор подключений).
     return next
   })
 

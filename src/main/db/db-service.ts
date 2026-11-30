@@ -683,11 +683,6 @@ export class DbService {
     this.secrets.remove(connectionId)
   }
 
-  /** id подключений, чьи секреты остались без записи в settings (для очистки). */
-  removedConnectionIds(known: Set<string>): string[] {
-    return this.secrets.ids().filter((id) => !known.has(id))
-  }
-
   async disposeAll(): Promise<void> {
     const pending = [...this.drivers.values()]
     this.drivers.clear()

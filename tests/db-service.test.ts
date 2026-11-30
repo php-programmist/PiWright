@@ -309,13 +309,6 @@ describe('DbService (fake drivers)', () => {
     await db.disposeAll()
     expect(state.closed).toBe(3)
   })
-
-  it('removedConnectionIds lists orphans', async () => {
-    const { db, secrets } = makeService([pgEntry], makeFakeFactory({ created: 0, closed: 0, sockets: [], passwords: [] }))
-    secrets.set('pg1', { password: 'p' })
-    secrets.set('ghost', { password: 'q' })
-    expect(db.removedConnectionIds(new Set(['pg1']))).toEqual(['ghost'])
-  })
 })
 
 describe('SQL builders', () => {

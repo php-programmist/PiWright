@@ -250,6 +250,11 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
 
   removeProject: async (project) => {
     const key = projectKey(project)
+    // Секреты подключений удаляем явно (settings:set их не чистит — см. register.ts):
+    // иначе после удаления проекта останутся сироты в db-secrets.json.
+    for (const connection of get().settings?.projectDbConnections[key] ?? []) {
+      await window.piwright.dbConnectionDelete(key, connection.id)
+    }
     const settings = await window.piwright.setSettings({
       projects: get().projects.map((p) => p.project).filter((p) => projectKey(p) !== key),
       projectDbConnections: Object.fromEntries(
