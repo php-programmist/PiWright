@@ -1,6 +1,7 @@
 /** Просмотр диффа — контент вкладки проекта (вкладками управляет TabBar): стрелки (кнопки
  *  и клавиши ↑/↓) листают файлы контекста — у коммита файлы коммита, у рабочей копии изменённые
- *  файлы статуса — открывая недостающие вкладки; переключение unified/side-by-side. */
+ *  файлы статуса — открывая недостающие вкладки; кнопка и F4 открывают сам файл;
+ *  переключение unified/side-by-side. */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { DiffEditor } from '../../components/DiffEditor'
 import { useGitStore } from '../../stores/git'
@@ -91,6 +92,22 @@ export function DiffOverlay({ tab }: { tab: ProjectTab }): React.JSX.Element | n
     return () => window.removeEventListener('keydown', onKey)
   }, [step])
 
+  const openFile = useCallback((): void => {
+    useTabsStore.getState().openTab(tab.project, { kind: 'file', path })
+  }, [tab.project, path])
+
+  // F4 открывает сам файл — работает и при фокусе в Monaco (у Monaco нет своей привязки F4).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return
+      if (e.key !== 'F4') return
+      e.preventDefault()
+      openFile()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [openFile])
+
   return (
     <div className="diff-overlay">
       <div className="diff-head">
@@ -98,6 +115,12 @@ export function DiffOverlay({ tab }: { tab: ProjectTab }): React.JSX.Element | n
         <button className="icon" title={t('Next file')} onClick={() => step(1)}>↓</button>
         <span className="diff-title" title={path}>{baseName(path)}</span>
         <span className="spacer" />
+        <button className="icon" title={t('Open file')} onClick={openFile}>
+          <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M4 1.5h5l3 3v10H4z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+            <path d="M9 1.5v3h3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+          </svg>
+        </button>
         <button className={`diff-mode${sideBySide ? '' : ' active'}`} title={t('Unified diff')} onClick={() => setSideBySide(false)}>
           {t('Unified')}
         </button>

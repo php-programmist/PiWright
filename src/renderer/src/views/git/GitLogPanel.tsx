@@ -134,9 +134,25 @@ function CommitRow({
   )
 }
 
-function FileRow({ entry, onOpen }: { entry: GitCommitFileEntry; onOpen: (path: string) => void }): React.JSX.Element {
+function FileRow({
+  entry,
+  onOpen,
+  onMenu
+}: {
+  entry: GitCommitFileEntry
+  onOpen: (path: string) => void
+  onMenu: (entry: GitCommitFileEntry, x: number, y: number) => void
+}): React.JSX.Element {
   return (
-    <div className="gitlog-file" onClick={() => onOpen(entry.path)} title={entry.origPath !== null ? `${entry.origPath} → ${entry.path}` : entry.path}>
+    <div
+      className="gitlog-file"
+      onClick={() => onOpen(entry.path)}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        onMenu(entry, e.clientX, e.clientY)
+      }}
+      title={entry.origPath !== null ? `${entry.origPath} → ${entry.path}` : entry.path}
+    >
       <span className={`git-badge ${BADGE_CLASS[entry.status] ?? 'mod'}`}>{entry.status}</span>
       <span className="gitlog-file-path">{entry.path}</span>
     </div>
@@ -147,6 +163,12 @@ interface MenuState {
   x: number
   y: number
   hash: string
+}
+
+interface FileMenuState {
+  x: number
+  y: number
+  path: string
 }
 
 export function GitLogPanel(): React.JSX.Element {
@@ -170,6 +192,7 @@ export function GitLogPanel(): React.JSX.Element {
 
   const [search, setSearch] = useState('')
   const [menu, setMenu] = useState<MenuState | null>(null)
+  const [fileMenu, setFileMenu] = useState<FileMenuState | null>(null)
   const [resetHash, setResetHash] = useState<string | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
 
@@ -201,17 +224,19 @@ export function GitLogPanel(): React.JSX.Element {
 
   // Закрытие контекстного меню: клик мимо или Escape.
   useEffect(() => {
-    if (menu === null) return
+    if (menu === null && fileMenu === null) return
     const onDown = (e: MouseEvent): void => {
       if (menuRef.current !== null && !menuRef.current.contains(e.target as Node)) {
         setMenu(null)
         setResetHash(null)
+        setFileMenu(null)
       }
     }
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         setMenu(null)
         setResetHash(null)
+        setFileMenu(null)
       }
     }
     window.addEventListener('mousedown', onDown)
@@ -220,7 +245,7 @@ export function GitLogPanel(): React.JSX.Element {
       window.removeEventListener('mousedown', onDown)
       window.removeEventListener('keydown', onKey)
     }
-  }, [menu])
+  }, [menu, fileMenu])
 
   const startResize = (down: React.MouseEvent): void => {
     down.preventDefault()
@@ -263,6 +288,11 @@ export function GitLogPanel(): React.JSX.Element {
   const openCommitDiff = (path: string): void => {
     if (project === null || selectedHash === null) return
     useTabsStore.getState().openTab(project, { kind: 'diff', path, hash: selectedHash, repo: repo.length > 0 ? repo : undefined })
+  }
+
+  const openCommitFile = (path: string): void => {
+    if (project === null) return
+    useTabsStore.getState().openTab(project, { kind: 'file', path })
   }
 
   const select = (hash: string | null): void => {
@@ -499,7 +529,12 @@ export function GitLogPanel(): React.JSX.Element {
                   {filesLoading && <div className="panel-hint">{t('loading…')}</div>}
                   {!filesLoading && files.length === 0 && <div className="panel-hint">{t('no files in commit')}</div>}
                   {files.map((f) => (
-                    <FileRow key={`${f.status}:${f.path}`} entry={f} onOpen={openCommitDiff} />
+                    <FileRow
+                      key={`${f.status}:${f.path}`}
+                      entry={f}
+                      onOpen={openCommitDiff}
+                      onMenu={(entry, x, y) => setFileMenu({ x, y, path: entry.path })}
+                    />
                   ))}
                 </div>
               </>
@@ -647,6 +682,36 @@ export function GitLogPanel(): React.JSX.Element {
               </button>
             </div>
           )}
+        </div>
+      )}
+      {fileMenu !== null && (
+        <div ref={menuRef}>
+          <div
+            className="files-menu gitlog-menu"
+            style={{
+              left: Math.max(4, Math.min(fileMenu.x, window.innerWidth - 240)),
+              top: Math.max(4, Math.min(fileMenu.y, window.innerHeight - 80))
+            }}
+          >
+            <button
+              className="project-menu-item"
+              onClick={() => {
+                openCommitFile(fileMenu.path)
+                setFileMenu(null)
+              }}
+            >
+              {t('Open file')}
+            </button>
+            <button
+              className="project-menu-item"
+              onClick={() => {
+                openCommitDiff(fileMenu.path)
+                setFileMenu(null)
+              }}
+            >
+              {t('Show changes')}
+            </button>
+          </div>
         </div>
       )}
     </aside>

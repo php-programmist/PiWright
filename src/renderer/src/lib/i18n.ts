@@ -349,6 +349,7 @@ const RU: Record<string, string> = {
   'Unified': 'Единый',
   'Split': 'Две колонки',
   'View diff': 'Показать дифф',
+  'Show changes': 'Показать изменения',
 
   // Терминал
   'Pick a project to open a terminal': 'Выберите проект, чтобы открыть терминал',
