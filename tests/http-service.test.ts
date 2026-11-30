@@ -269,7 +269,7 @@ describe('HttpService.run', () => {
 
   it('listEnvs merges public and private names', async () => {
     writeFileSync(join(dir, 'http-client.private.env.json'), JSON.stringify({ dev: { pass: 'real' }, staging: {} }))
-    const envs = await service.listEnvs(project)
+    const envs = await service.listEnvs(project, 'api.http')
     expect(envs.ok).toBe(true)
     expect(envs.envs).toEqual(['dev', 'staging'])
     expect(envs.hasPublic).toBe(true)
@@ -284,11 +284,41 @@ describe('HttpService.run', () => {
     expect(echoed.body).toBe('{"p": "real"}')
   })
 
+  it('env files resolve relative to the .http file directory (and parent fallback)', async () => {
+    mkdirSync(join(dir, 'http'), { recursive: true })
+    writeFileSync(join(dir, 'http', 'http-client.env.json'), JSON.stringify({ dev: { host: `127.0.0.1:${port}`, local: 'sub' } }))
+    const subContent = ['POST http://{{host}}/echo', 'Content-Type: application/json', '', '{"local": "{{local}}"}'].join('\n')
+    writeFileSync(join(dir, 'http', 'token.http'), subContent)
+    const envs = await service.listEnvs(project, 'http/token.http')
+    expect(envs.ok).toBe(true)
+    expect(envs.envs).toContain('dev')
+    const result = await service.run(project, { file: 'http/token.http', content: subContent, requestIndex: 0, env: 'dev' })
+    expect(result.ok).toBe(true)
+    const echoed = JSON.parse(result.body) as { body: string }
+    expect(echoed.body).toBe('{"local": "sub"}')
+    // Parent-dir env file is visible too; closer dir wins on key conflict.
+    writeFileSync(join(dir, 'http', 'http-client.private.env.json'), JSON.stringify({ dev: { local: 'private-sub' } }))
+    const result2 = await service.run(project, { file: 'http/token.http', content: subContent, requestIndex: 0, env: 'dev' })
+    const echoed2 = JSON.parse(result2.body) as { body: string }
+    expect(echoed2.body).toBe('{"local": "private-sub"}')
+    // Root .http file still sees root env files.
+    const rootEnvs = await service.listEnvs(project, 'api.http')
+    expect(rootEnvs.envs).toEqual(['dev', 'staging'])
+  })
+
+  it('ensureEnvFile creates missing files next to the .http file', async () => {
+    rmSync(join(dir, 'http', 'http-client.private.env.json'))
+    const created = await service.ensureEnvFile(project, 'private', 'http/token.http')
+    expect(created.ok).toBe(true)
+    expect(created.path).toBe('http/http-client.private.env.json')
+    expect((await service.listEnvs(project, 'http/token.http')).hasPrivate).toBe(true)
+  })
+
   it('ensureEnvFile creates missing files', async () => {
     rmSync(join(dir, 'http-client.private.env.json'))
-    const created = await service.ensureEnvFile(project, 'private')
+    const created = await service.ensureEnvFile(project, 'private', 'api.http')
     expect(created.ok).toBe(true)
     expect(created.path).toBe('http-client.private.env.json')
-    expect((await service.listEnvs(project)).hasPrivate).toBe(true)
+    expect((await service.listEnvs(project, 'api.http')).hasPrivate).toBe(true)
   })
 })

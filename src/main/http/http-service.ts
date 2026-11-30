@@ -148,9 +148,23 @@ export class HttpService {
     return resolved
   }
 
-  private async readEnvFiles(project: ProjectEntry): Promise<{
-    publicData: Record<string, unknown> | null
-    privateData: Record<string, unknown> | null
+  /** Каталог файла и его родители до корня проекта ('' последним): ближайший env-файл
+   *  перекрывает родительский (как «For File» в PHPStorm). */
+  private envDirs(file: string): string[] {
+    const dir = fsDirname(file)
+    const dirs: string[] = []
+    let current = dir === '' || dir === '.' ? '' : dir
+    while (true) {
+      dirs.push(current)
+      if (current === '') break
+      const parent = fsDirname(current)
+      current = parent === current || parent === '' || parent === '.' ? '' : parent
+    }
+    return dirs
+  }
+
+  private async readEnvFiles(project: ProjectEntry, file: string): Promise<{
+    layers: { publicData: Record<string, unknown> | null; privateData: Record<string, unknown> | null }[]
     error: string | null
   }> {
     const fs = this.fs(project)
@@ -165,35 +179,46 @@ export class HttpService {
         return 'error'
       }
     }
-    const publicData = await read(PUBLIC_ENV_FILE)
-    const privateData = await read(PRIVATE_ENV_FILE)
-    if (publicData === 'error' || privateData === 'error') {
-      return { publicData: null, privateData: null, error: 'Invalid environment file (JSON parse error)' }
+    const layers: { publicData: Record<string, unknown> | null; privateData: Record<string, unknown> | null }[] = []
+    for (const dir of this.envDirs(file)) {
+      const prefix = dir === '' ? '' : `${dir}/`
+      const publicData = await read(`${prefix}${PUBLIC_ENV_FILE}`)
+      const privateData = await read(`${prefix}${PRIVATE_ENV_FILE}`)
+      if (publicData === 'error' || privateData === 'error') {
+        return { layers: [], error: 'Invalid environment file (JSON parse error)' }
+      }
+      layers.push({ publicData, privateData })
     }
-    return { publicData, privateData, error: null }
+    return { layers, error: null }
   }
 
-  async listEnvs(project: ProjectEntry): Promise<HttpEnvsResult> {
+  async listEnvs(project: ProjectEntry, file: string): Promise<HttpEnvsResult> {
     try {
-      const { publicData, privateData, error } = await this.readEnvFiles(project)
+      const { layers, error } = await this.readEnvFiles(project, file)
       if (error !== null) return { ok: false, error, envs: [], hasPublic: false, hasPrivate: false }
       const names = new Set<string>()
-      if (publicData !== null) for (const key of Object.keys(publicData)) names.add(key)
-      if (privateData !== null) for (const key of Object.keys(privateData)) names.add(key)
-      return {
-        ok: true,
-        error: null,
-        envs: [...names].sort(),
-        hasPublic: publicData !== null,
-        hasPrivate: privateData !== null
+      let hasPublic = false
+      let hasPrivate = false
+      for (const layer of layers) {
+        if (layer.publicData !== null) {
+          hasPublic = true
+          for (const key of Object.keys(layer.publicData)) names.add(key)
+        }
+        if (layer.privateData !== null) {
+          hasPrivate = true
+          for (const key of Object.keys(layer.privateData)) names.add(key)
+        }
       }
+      return { ok: true, error: null, envs: [...names].sort(), hasPublic, hasPrivate }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err), envs: [], hasPublic: false, hasPrivate: false }
     }
   }
 
-  async ensureEnvFile(project: ProjectEntry, kind: 'public' | 'private'): Promise<{ ok: boolean; error: string | null; path: string }> {
-    const path = kind === 'public' ? PUBLIC_ENV_FILE : PRIVATE_ENV_FILE
+  async ensureEnvFile(project: ProjectEntry, kind: 'public' | 'private', file: string): Promise<{ ok: boolean; error: string | null; path: string }> {
+    const dir = fsDirname(file)
+    const prefix = dir === '' || dir === '.' ? '' : `${dir}/`
+    const path = `${prefix}${kind === 'public' ? PUBLIC_ENV_FILE : PRIVATE_ENV_FILE}`
     try {
       const fs = this.fs(project)
       const abs = this.requirePath(project, path)
@@ -211,16 +236,19 @@ export class HttpService {
   }
 
   private mergedEnv(
-    publicData: Record<string, unknown> | null,
-    privateData: Record<string, unknown> | null,
+    layers: { publicData: Record<string, unknown> | null; privateData: Record<string, unknown> | null }[],
     envName: string | null
   ): Record<string, unknown> {
     if (envName === null || envName.length === 0) return {}
-    const publicEnv = publicData?.[envName]
-    const privateEnv = privateData?.[envName]
     const merged: Record<string, unknown> = {}
-    if (publicEnv !== null && typeof publicEnv === 'object') Object.assign(merged, publicEnv)
-    if (privateEnv !== null && typeof privateEnv === 'object') Object.assign(merged, privateEnv)
+    // От дальнего каталога к ближнему: ближний слой перекрывает ключи.
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const { publicData, privateData } = layers[i]
+      const publicEnv = publicData?.[envName]
+      const privateEnv = privateData?.[envName]
+      if (publicEnv !== null && typeof publicEnv === 'object') Object.assign(merged, publicEnv)
+      if (privateEnv !== null && typeof privateEnv === 'object') Object.assign(merged, privateEnv)
+    }
     return merged
   }
 
@@ -350,9 +378,9 @@ export class HttpService {
         return { ...base, error: `Request #${input.requestIndex + 1} not found in ${input.file}` }
       }
       const name = requestDisplayName(request)
-      const { publicData, privateData, error: envError } = await this.readEnvFiles(project)
+      const { layers, error: envError } = await this.readEnvFiles(project, input.file)
       if (envError !== null) return { ...base, requestName: name, error: envError }
-      const env = this.mergedEnv(publicData, privateData, input.env)
+      const env = this.mergedEnv(layers, input.env)
       const state = this.state(project)
 
       const fileVars: Record<string, string> = {}
@@ -603,4 +631,10 @@ function tryParseJson(text: string): unknown {
   } catch {
     return text
   }
+}
+
+/** dirname для project-relative путей со слэшами вперёд: 'a/b.http' → 'a', 'b.http' → '.'. */
+function fsDirname(file: string): string {
+  const idx = file.lastIndexOf('/')
+  return idx <= 0 ? '.' : file.slice(0, idx)
 }

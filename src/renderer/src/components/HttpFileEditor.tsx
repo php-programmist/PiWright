@@ -71,13 +71,13 @@ export function HttpFileEditor({ tab, wordWrap }: { tab: ProjectTab; wordWrap: b
   useEffect(() => {
     let cancelled = false
     void (async () => {
-      const list = await window.piwright.httpEnvs(project)
+      const list = await window.piwright.httpEnvs(project, path)
       if (!cancelled && list.ok) setEnvs(list.envs)
     })()
     return () => {
       cancelled = true
     }
-  }, [project])
+  }, [project, path])
 
   useEffect(() => {
     editorRef.current?.updateOptions({ wordWrap: wordWrap ? 'on' : 'off' })
@@ -238,16 +238,16 @@ export function HttpFileEditor({ tab, wordWrap }: { tab: ProjectTab; wordWrap: b
   const addEnv = useCallback(
     async (kind: 'public' | 'private'): Promise<void> => {
       setEnvMenuOpen(false)
-      const created = await window.piwright.httpEnsureEnv(project, kind)
+      const created = await window.piwright.httpEnsureEnv(project, kind, path)
       if (created.ok) {
         openTab(project, { kind: 'file', path: created.path })
-        const list = await window.piwright.httpEnvs(project)
+        const list = await window.piwright.httpEnvs(project, path)
         if (list.ok) setEnvs(list.envs)
       } else {
         setError(created.error)
       }
     },
-    [openTab, project]
+    [openTab, path, project]
   )
 
   const status =

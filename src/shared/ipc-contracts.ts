@@ -1459,8 +1459,8 @@ export interface PiWrightApi {
   skillsList(project: ProjectEntry): Promise<SkillsListResult>
   skillsToggle(project: ProjectEntry, path: string, enabled: boolean): Promise<McpOpResult>
   skillsReveal(project: ProjectEntry, source: 'user' | 'project'): Promise<McpOpResult>
-  httpEnvs(project: ProjectEntry): Promise<HttpEnvsResult>
-  httpEnsureEnv(project: ProjectEntry, kind: 'public' | 'private'): Promise<{ ok: boolean; error: string | null; path: string }>
+  httpEnvs(project: ProjectEntry, file: string): Promise<HttpEnvsResult>
+  httpEnsureEnv(project: ProjectEntry, kind: 'public' | 'private', file: string): Promise<{ ok: boolean; error: string | null; path: string }>
   httpRun(project: ProjectEntry, input: HttpRunInput): Promise<HttpRunResult>
   httpHistory(project: ProjectEntry): Promise<HttpHistoryResult>
   httpHistoryClear(project: ProjectEntry): Promise<{ ok: boolean; error: string | null }>

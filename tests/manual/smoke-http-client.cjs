@@ -69,6 +69,14 @@ async function main() {
   fs.writeFileSync(path.join(dir, 'api.http'), httpContent)
   fs.writeFileSync(path.join(dir, 'http-client.env.json'), JSON.stringify({ dev: { name: 'smoke-name' } }))
   fs.writeFileSync(path.join(dir, 'bad.http'), 'GET http://127.0.0.1:1/nope')
+
+  // Subdir-кейс: env рядом с файлом в подкаталоге (PHPStorm «For File»)
+  fs.mkdirSync(path.join(dir, 'sub'))
+  fs.writeFileSync(path.join(dir, 'sub', 'http-client.env.json'), JSON.stringify({ dev: { name: 'sub-name' } }))
+  fs.writeFileSync(
+    path.join(dir, 'sub', 'inner.http'),
+    ['### inner echo', `POST http://127.0.0.1:${port}/echo`, 'Content-Type: application/json', '', '{"name": "{{name}}"}'].join('\n')
+  )
   const project = { kind: 'native', dir }
 
   // Бутстрап: проект в настройках + сессия
@@ -210,6 +218,23 @@ async function main() {
     return { toolbar: overflow(toolbar), response: overflow(response), view: overflow(view) }
   })
   check('no horizontal overflow', layout.toolbar <= 1 && layout.response <= 1 && layout.view <= 1, JSON.stringify(layout))
+
+  // Subdir: inner.http видит env из своего каталога
+  const subRow = page.locator('.files-body .tree-row', { hasText: 'sub' }).first()
+  await subRow.click()
+  await page.waitForSelector('.files-body .tree-row:has-text("inner.http")', { timeout: 10000 })
+  const innerRow = page.locator('.files-body .tree-row', { hasText: 'inner.http' }).first()
+  await innerRow.click()
+  await page.waitForSelector('.http-view', { timeout: 10000 })
+  await page.waitForTimeout(1200)
+  const innerEnvs = await page.evaluate(() => [...document.querySelectorAll('.http-env-select option')].map((o) => o.textContent))
+  check('subdir file sees its env', innerEnvs.includes('dev'), JSON.stringify(innerEnvs))
+  await page.selectOption('.http-env-select', 'dev')
+  await page.locator('.http-toolbar button', { hasText: 'Run' }).first().click()
+  await page.waitForSelector('.http-response .http-body', { timeout: 15000 })
+  await page.waitForTimeout(500)
+  const innerBody = await page.locator('.http-response .http-body').textContent()
+  check('subdir env variable resolved', innerBody.includes('sub-name'), innerBody.slice(0, 120))
 
   // Скриншот чистого состояния: обратно на api.http
   const apiRow = page.locator('.files-body .tree-row', { hasText: 'api.http' }).first()

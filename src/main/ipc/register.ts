@@ -1422,16 +1422,18 @@ export function registerIpc(
     return files.write(project, path, content)
   })
 
-  router.handle(HTTP_ENVS_CHANNEL, async (project: unknown) => {
-    if (!isProjectEntry(project)) return { ok: false, error: 'Invalid request', envs: [], hasPublic: false, hasPrivate: false }
-    return http.listEnvs(project)
+  router.handle(HTTP_ENVS_CHANNEL, async (project: unknown, file: unknown) => {
+    if (!isProjectEntry(project) || typeof file !== 'string') {
+      return { ok: false, error: 'Invalid request', envs: [], hasPublic: false, hasPrivate: false }
+    }
+    return http.listEnvs(project, file)
   })
 
-  router.handle(HTTP_ENSURE_ENV_CHANNEL, async (project: unknown, kind: unknown) => {
-    if (!isProjectEntry(project) || (kind !== 'public' && kind !== 'private')) {
+  router.handle(HTTP_ENSURE_ENV_CHANNEL, async (project: unknown, kind: unknown, file: unknown) => {
+    if (!isProjectEntry(project) || (kind !== 'public' && kind !== 'private') || typeof file !== 'string') {
       return { ok: false, error: 'Invalid request', path: '' }
     }
-    return http.ensureEnvFile(project, kind)
+    return http.ensureEnvFile(project, kind, file)
   })
 
   router.handle(HTTP_RUN_CHANNEL, async (project: unknown, input: unknown) => {
