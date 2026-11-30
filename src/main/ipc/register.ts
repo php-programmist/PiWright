@@ -15,6 +15,7 @@ import {
   FILES_READ_CHANNEL,
   FILES_READ_IMAGE_CHANNEL,
   FILES_RENAME_CHANNEL,
+  FILES_MOVE_CHANNEL,
   FILES_DELETE_CHANNEL,
   FILES_DELETE_MANY_CHANNEL,
   FILES_MKDIR_CHANNEL,
@@ -1390,6 +1391,13 @@ export function registerIpc(
       return { ok: false, error: 'Invalid request' }
     }
     return files.rename(project, path, newName)
+  })
+
+  router.handle(FILES_MOVE_CHANNEL, async (project: unknown, path: unknown, newParentDir: unknown) => {
+    if (!isProjectEntry(project) || typeof path !== 'string' || typeof newParentDir !== 'string') {
+      return { ok: false, error: 'Invalid request' }
+    }
+    return files.move(project, path, newParentDir)
   })
 
   router.handle(FILES_DELETE_CHANNEL, async (project: unknown, path: unknown) => {

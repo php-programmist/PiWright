@@ -1309,6 +1309,8 @@ export interface PiWrightApi {
   filesReadImage(project: ProjectEntry, path: string): Promise<FileReadImageResult>
   filesWrite(project: ProjectEntry, path: string, content: string): Promise<FileWriteResult>
   filesRename(project: ProjectEntry, path: string, newName: string): Promise<FileRenameResult>
+  /** Переместить файл/папку в другой каталог проекта (newParentDir — относительный путь, '' — корень). */
+  filesMove(project: ProjectEntry, path: string, newParentDir: string): Promise<FileRenameResult>
   filesDelete(project: ProjectEntry, path: string): Promise<FileWriteResult>
   filesDeleteMany(project: ProjectEntry, paths: string[]): Promise<FileWriteResult>
   filesMkdir(project: ProjectEntry, path: string): Promise<FileWriteResult>
@@ -1513,6 +1515,7 @@ export const FILES_READ_CHANNEL = 'files:read'
 export const FILES_READ_IMAGE_CHANNEL = 'files:read-image'
 export const FILES_WRITE_CHANNEL = 'files:write'
 export const FILES_RENAME_CHANNEL = 'files:rename'
+export const FILES_MOVE_CHANNEL = 'files:move'
 export const FILES_DELETE_CHANNEL = 'files:delete'
 export const FILES_DELETE_MANY_CHANNEL = 'files:delete-many'
 export const FILES_MKDIR_CHANNEL = 'files:mkdir'

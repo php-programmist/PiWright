@@ -310,6 +310,8 @@ const RU: Record<string, string> = {
   'New file': 'Новый файл',
   'Create': 'Создать',
   'Delete "{name}"?': 'Удалить "{name}"?',
+  'Move "{name}" to "{dir}"?': 'Переместить "{name}" в "{dir}"?',
+  'Move "{name}" to project root?': 'Переместить "{name}" в корень проекта?',
   'Copy path': 'Копировать путь',
   'Copy task link': 'Копировать ссылку на задачу',
   'Open in separate tab': 'Открыть в отдельной вкладке',

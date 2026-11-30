@@ -16,6 +16,11 @@ import type { GitStatus, ProjectEntry } from '../../../../shared/ipc-contracts'
 
 type EntryKind = 'dir' | 'file'
 
+/** MIME-тип для drag&drop перемещения внутри панели файлов (text/plain остаётся для чата). */
+const FILES_MOVE_TYPE = 'application/x-piwright-files-move'
+/** Источник текущего drag&drop; в dragover данные dataTransfer недоступны. */
+let dragMovePath: string | null = null
+
 interface MenuState {
   x: number
   y: number
@@ -69,18 +74,52 @@ function TreeLevel({ project, dir, depth, onMenu }: { project: ProjectEntry; dir
 }
 
 function DirRow({ project, parentDir, name, depth, onMenu }: { project: ProjectEntry; parentDir: string; name: string; depth: number; onMenu: (path: string, kind: EntryKind, x: number, y: number) => void }): React.JSX.Element {
+  const t = useT()
   const path = parentDir === '' ? name : `${parentDir}/${name}`
   const expanded = useFilesStore((s) => s.expanded[path] ?? false)
   const toggleDir = useFilesStore((s) => s.toggleDir)
+  const [dropActive, setDropActive] = useState(false)
+  const parentOf = (p: string): string => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '')
   return (
     <>
       <div
-        className="tree-row"
+        className={`tree-row${dropActive ? ' drop-target' : ''}`}
         style={{ paddingLeft: 6 + depth * 14 }}
         draggable
         onDragStart={(e) => {
           e.dataTransfer.setData('text/plain', `@${path}`)
-          e.dataTransfer.effectAllowed = 'copy'
+          e.dataTransfer.setData(FILES_MOVE_TYPE, path)
+          e.dataTransfer.effectAllowed = 'copyMove'
+          dragMovePath = path
+        }}
+        onDragEnd={() => {
+          dragMovePath = null
+          setDropActive(false)
+        }}
+        onDragOver={(e) => {
+          if (dragMovePath === null) return
+          if (path === dragMovePath || path.startsWith(`${dragMovePath}/`) || path === parentOf(dragMovePath)) return
+          e.preventDefault()
+          e.dataTransfer.dropEffect = 'move'
+          setDropActive(true)
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node)) return
+          setDropActive(false)
+        }}
+        onDrop={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          setDropActive(false)
+          const source = e.dataTransfer.getData(FILES_MOVE_TYPE)
+          dragMovePath = null
+          if (source.length === 0 || path === parentOf(source)) return
+          const moved = source.slice(source.lastIndexOf('/') + 1)
+          void confirmDialog({ message: t('Move "{name}" to "{dir}"?', { name: moved, dir: path }), confirmLabel: t('Move') }).then(
+            (ok) => {
+              if (ok) void useFilesStore.getState().move(project, source, path)
+            }
+          )
         }}
         onClick={() => void toggleDir(project, path)}
         onContextMenu={(e) => {
@@ -111,7 +150,12 @@ function FileRow({ project, dir, name, depth, onMenu }: { project: ProjectEntry;
       draggable
       onDragStart={(e) => {
         e.dataTransfer.setData('text/plain', `@${path}`)
-        e.dataTransfer.effectAllowed = 'copy'
+        e.dataTransfer.setData(FILES_MOVE_TYPE, path)
+        e.dataTransfer.effectAllowed = 'copyMove'
+        dragMovePath = path
+      }}
+      onDragEnd={() => {
+        dragMovePath = null
       }}
       onClick={() => {
         useTabsStore.getState().openTab(project, { kind: 'file', path })
@@ -233,6 +277,27 @@ export function FilesPanel(): React.JSX.Element {
       <FilesError />
       <div
         className="files-body"
+        onDragOver={(e) => {
+          if (dragMovePath === null) return
+          const parent = dragMovePath.includes('/') ? dragMovePath.slice(0, dragMovePath.lastIndexOf('/')) : ''
+          if (parent === '') return
+          e.preventDefault()
+          e.dataTransfer.dropEffect = 'move'
+        }}
+        onDrop={(e) => {
+          if (dragMovePath === null) return
+          const source = dragMovePath
+          dragMovePath = null
+          const parent = source.includes('/') ? source.slice(0, source.lastIndexOf('/')) : ''
+          if (parent === '') return
+          e.preventDefault()
+          const name = source.slice(source.lastIndexOf('/') + 1)
+          void confirmDialog({ message: t('Move "{name}" to project root?', { name }), confirmLabel: t('Move') }).then(
+            (ok) => {
+              if (ok) void useFilesStore.getState().move(project, source, '')
+            }
+          )
+        }}
         onContextMenu={(e) => {
           if (e.defaultPrevented) return
           e.preventDefault()

@@ -35,6 +35,8 @@ interface FilesState extends FilesData {
   /** Загрузка содержимого файла (идемпотентно; картинки — data URL в images) + watch открытых. */
   openFile: (project: ProjectEntry, path: string) => Promise<void>
   rename: (project: ProjectEntry, path: string, newName: string) => Promise<boolean>
+  /** Переместить файл/папку в другой каталог ('' — корень). */
+  move: (project: ProjectEntry, path: string, newParentDir: string) => Promise<boolean>
   remove: (project: ProjectEntry, path: string) => Promise<boolean>
   createDir: (project: ProjectEntry, parentDir: string, name: string) => Promise<boolean>
   createFile: (project: ProjectEntry, parentDir: string, name: string) => Promise<boolean>
@@ -173,6 +175,41 @@ export const useFilesStore = create<FilesState>((set, get) => ({
       for (const [p, url] of Object.entries(state.images)) images[remap(p)] = url
       return { tree, expanded, contents, images }
     })
+    void window.piwright.filesWatch(project, watchedPaths(get()))
+    return true
+  },
+
+  move: async (project, path, newParentDir) => {
+    if (projectKey(project) !== get().projectKey) return false
+    const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+    if (newParentDir === parent) return true
+    const result = await window.piwright.filesMove(project, path, newParentDir)
+    if (!result.ok) {
+      set({ error: result.error })
+      return false
+    }
+    const name = path.slice(path.lastIndexOf('/') + 1)
+    const newPath = newParentDir === '' ? name : `${newParentDir}/${name}`
+    const remap = (p: string): string =>
+      p === path ? newPath : p.startsWith(`${path}/`) ? `${newPath}${p.slice(path.length)}` : p
+    set((state) => {
+      const tree: FilesState['tree'] = {}
+      for (const [dir, listing] of Object.entries(state.tree)) {
+        if (dir === path || dir.startsWith(`${path}/`)) {
+          tree[remap(dir)] = listing
+          continue
+        }
+        tree[dir] = listing
+      }
+      const expanded: Record<string, boolean> = {}
+      for (const [dir, value] of Object.entries(state.expanded)) expanded[remap(dir)] = value
+      const contents: Record<string, string> = {}
+      for (const [p, content] of Object.entries(state.contents)) contents[remap(p)] = content
+      const images: Record<string, string> = {}
+      for (const [p, url] of Object.entries(state.images)) images[remap(p)] = url
+      return { tree, expanded, contents, images }
+    })
+    await Promise.all([get().loadDir(project, parent), get().loadDir(project, newParentDir)])
     void window.piwright.filesWatch(project, watchedPaths(get()))
     return true
   },

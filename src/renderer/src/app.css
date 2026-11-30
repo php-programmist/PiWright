@@ -4619,6 +4619,12 @@ pre.code-block {
   background: var(--active);
 }
 
+.tree-row.drop-target {
+  background: var(--active);
+  outline: 1px dashed var(--accent, #4a9eff);
+  outline-offset: -1px;
+}
+
 .tree-row.current .tree-name {
   color: var(--text);
 }

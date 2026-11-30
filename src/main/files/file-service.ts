@@ -224,6 +224,30 @@ export class FileService {
     }
   }
 
+  /** Переместить файл/папку в каталог newParentDir ('' — корень); имя сохраняется. */
+  async move(project: ProjectEntry, relPath: string, newParentDir: string): Promise<FileRenameResult> {
+    if (relPath.length === 0 || relPath === '.' || relPath === '..') return { ok: false, error: 'Invalid path' }
+    const segments = newParentDir.split('/')
+    if (newParentDir.length > 0 && segments.some((s) => s.length === 0 || s === '.' || s === '..' || s.includes('\\'))) {
+      return { ok: false, error: 'Invalid path' }
+    }
+    const name = relPath.slice(relPath.lastIndexOf('/') + 1)
+    const targetRel = newParentDir === '' ? name : `${newParentDir}/${name}`
+    if (targetRel === relPath) return { ok: true, error: null }
+    if (relPath.startsWith(`${targetRel}/`)) return { ok: false, error: 'Cannot move a folder into itself' }
+    const pfs = this.pfs(project)
+    const abs = resolveRootPath(pfs, project.dir, relPath)
+    const targetAbs = resolveRootPath(pfs, project.dir, targetRel)
+    if (abs === null || targetAbs === null) return { ok: false, error: 'Path is outside the project' }
+    if (await pfs.exists(targetAbs)) return { ok: false, error: 'Target already exists' }
+    try {
+      await pfs.rename(abs, targetAbs)
+      return { ok: true, error: null }
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) }
+    }
+  }
+
   async delete(project: ProjectEntry, relPath: string): Promise<FileWriteResult> {
     if (relPath.length === 0 || relPath === '.' || relPath === '..') return { ok: false, error: 'Invalid path' }
     const pfs = this.pfs(project)
