@@ -603,6 +603,7 @@ const RU: Record<string, string> = {
   '— Pick provider —': '— Выберите провайдера —',
   'Copy': 'Копировать',
   'Copied': 'Скопировано',
+  'Automatically copy selected text in chat': 'Автоматическое копирование выделенного текста в чате',
   'API key set': 'API-ключ задан',
   'API key is empty': 'API-ключ пуст',
   'Edit': 'Изменить',

@@ -124,6 +124,14 @@ function SettingsForm({ settings, onClose }: { settings: Settings; onClose: () =
                     <option value="ctrlEnter">Ctrl+Enter</option>
                   </select>
                 </label>
+                <label className="settings-check">
+                  <input
+                    type="checkbox"
+                    checked={draft.autoCopySelection}
+                    onChange={(e) => update({ autoCopySelection: e.target.checked })}
+                  />
+                  {t('Automatically copy selected text in chat')}
+                </label>
                 <label>
                   {t('Interface language')}
                   <select

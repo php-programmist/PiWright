@@ -88,9 +88,9 @@ async function main() {
   })
   console.log('layout:', JSON.stringify(layout))
   if (layout.display !== 'flex') throw new Error(`row display is ${layout.display}, expected flex`)
-  if (layout.count !== 2) throw new Error(`expected 2 buttons in row, got ${layout.count}`)
-  if (layout.tops[0] !== layout.tops[1]) throw new Error(`buttons not on one line: tops ${layout.tops}`)
-  if (!layout.titles.some((t) => t.includes('Rewind')) || !layout.titles.some((t) => t.includes('Fork'))) {
+  if (layout.count !== 3) throw new Error(`expected 3 buttons in row, got ${layout.count}`)
+  if (layout.tops[0] !== layout.tops[2]) throw new Error(`buttons not on one line: tops ${layout.tops}`)
+  if (!layout.titles.some((t) => t.includes('Rewind')) || !layout.titles.some((t) => t.includes('Fork')) || !layout.titles.some((t) => t === 'Copy')) {
     throw new Error(`unexpected buttons: ${layout.titles}`)
   }
 

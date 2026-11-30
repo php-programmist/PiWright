@@ -40,6 +40,7 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: 'dark',
   chatFontSize: 14,
   sendOnEnter: true,
+  autoCopySelection: false,
   loopsEnabled: false,
   loopCloseSession: false,
   kanbanEnabled: false,

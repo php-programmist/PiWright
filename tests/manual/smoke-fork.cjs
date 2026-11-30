@@ -40,7 +40,7 @@ async function main() {
   console.log('assistant messages:', count, 'always-visible fork buttons:', forkVisible)
 
   const msg = await page.$('.transcript .assistant-message')
-  await page.click('.transcript .assistant-message .msg-action')
+  await page.click('.transcript .assistant-message button.msg-action[title="Fork into a new session from this point"]')
 
   // wait for the forked session to appear and become active
   await page.waitForFunction(

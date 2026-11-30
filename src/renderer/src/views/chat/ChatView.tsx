@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DialogCard } from '../../components/DialogCard'
 import { confirmDialog } from '../../components/ConfirmDialog'
 import { Markdown } from '../../components/Markdown'
-import { RichText, SessionTaskChips } from '../../components/LinkChips'
+import { RichText, SessionTaskChips, copyText } from '../../components/LinkChips'
 import { TokenField } from '../../components/TokenField'
 import { Lightbox } from '../../components/Lightbox'
 import { QueuePanel } from '../../components/QueuePanel'
@@ -111,16 +111,35 @@ export function ChatThinkingSummary({ tps }: { tps?: number | null }): React.JSX
   )
 }
 
-/** Ответ агента; кнопка под сообщением форкает сессию в новую с этого места (порт MessageActions из jb-pi). */
-/** Ответ агента; кнопки под сообщением: форк в новую сессию и откат сессии и кода к чекпоинту
+/** Ответ агента; кнопки под сообщением: копирование, форк в новую сессию и откат сессии и кода к чекпоинту
  *  (порт MessageActions из jb-pi + откат кода). */
 function AssistantMessage({ entry, project, onFork, onRewind }: { entry: TextEntry; project: ProjectEntry | null; onFork?: (entry: TextEntry) => void; onRewind?: (entry: TextEntry) => void }): React.JSX.Element {
   const t = useT()
+  const [copied, setCopied] = useState(false)
+  const copiedTimer = useRef<number | null>(null)
+  useEffect(() => () => { if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current) }, [])
+  const copyMessage = (): void => {
+    copyText(entry.text)
+    setCopied(true)
+    if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current)
+    copiedTimer.current = window.setTimeout(() => setCopied(false), 1500)
+  }
   return (
     <div className="assistant-message">
       <RichText text={entry.text} project={project} renderText={(chunk) => <Markdown text={chunk} />} />
-      {(onRewind !== undefined || onFork !== undefined) && (
-        <div className="msg-actions-row">
+      <div className="msg-actions-row">
+        <button className="msg-action" title={t('Copy')} onClick={copyMessage}>
+          {copied ? (
+            <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
+              <polyline points="4 12.5 10 18.5 20 6.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          ) : (
+            <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" strokeWidth="1.8" />
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            </svg>
+          )}
+        </button>
           {onRewind !== undefined && (
             <button
               className="msg-action"
@@ -149,8 +168,7 @@ function AssistantMessage({ entry, project, onFork, onRewind }: { entry: TextEnt
               </svg>
             </button>
           )}
-        </div>
-      )}
+      </div>
     </div>
   )
 }
@@ -310,6 +328,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
   const sendOnEnter = useSessionsStore((s) => s.settings?.sendOnEnter ?? true)
   const loopsEnabled = useSessionsStore((s) => s.settings?.loopsEnabled ?? false)
   const backgroundSessions = useSessionsStore((s) => s.settings?.backgroundSessions ?? false)
+  const autoCopySelection = useSessionsStore((s) => s.settings?.autoCopySelection ?? false)
   const t = useT()
   const status = chat?.status ?? null
   const entries = useMemo(() => chat?.entries ?? [], [chat])
@@ -582,6 +601,43 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
     document.addEventListener('mousedown', onDown)
     return () => document.removeEventListener('mousedown', onDown)
   }, [schedMenuOpen])
+
+  // Контекстное меню «Копировать» на выделении в чате + авто-копирование выделения (настройка autoCopySelection).
+  const [selMenu, setSelMenu] = useState<{ x: number; y: number; text: string } | null>(null)
+  const selMenuRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (selMenu === null) return
+    const onDown = (e: MouseEvent): void => {
+      if (selMenuRef.current !== null && !selMenuRef.current.contains(e.target as Node)) setSelMenu(null)
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setSelMenu(null)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [selMenu])
+  const [copyToast, setCopyToast] = useState<{ x: number; y: number; key: number } | null>(null)
+  const copyToastTimer = useRef<number | null>(null)
+  useEffect(() => () => { if (copyToastTimer.current !== null) window.clearTimeout(copyToastTimer.current) }, [])
+  const selectionTextIn = (container: HTMLElement): string => {
+    const sel = window.getSelection()
+    if (sel === null || sel.isCollapsed) return ''
+    if (!container.contains(sel.anchorNode) || !container.contains(sel.focusNode)) return ''
+    return sel.toString()
+  }
+  const autoCopySelectionIn = (container: HTMLElement): void => {
+    const text = selectionTextIn(container)
+    if (text === '') return
+    copyText(text)
+    const rect = container.getBoundingClientRect()
+    if (copyToastTimer.current !== null) window.clearTimeout(copyToastTimer.current)
+    setCopyToast({ x: rect.left + rect.width / 2, y: rect.bottom - 44, key: Date.now() })
+    copyToastTimer.current = window.setTimeout(() => setCopyToast(null), 1500)
+  }
 
   const activeHostRef = useRef(activeHostId ?? '')
   useEffect(() => {
@@ -1191,7 +1247,21 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
       )}
       <ScheduledPanel items={scheduledForHost} onCancel={(id) => void useScheduledStore.getState().cancel(id)} />
       {todoItems.length > 0 && <TodoPanel items={todoItems} />}
-      <main className="transcript" ref={transcriptRef} onScroll={feed.handleScroll}>
+      <main
+        className="transcript"
+        ref={transcriptRef}
+        onScroll={feed.handleScroll}
+        onMouseUp={(e) => {
+          if (!autoCopySelection || e.button !== 0) return
+          autoCopySelectionIn(e.currentTarget)
+        }}
+        onContextMenu={(e) => {
+          const text = selectionTextIn(e.currentTarget)
+          if (text === '') return
+          e.preventDefault()
+          setSelMenu({ x: Math.min(e.clientX, window.innerWidth - 180), y: Math.min(e.clientY, window.innerHeight - 60), text })
+        }}
+      >
         {visibleEntries.map((entry) => (
           <EntryView
             key={entry.id}
@@ -1206,6 +1276,24 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
         {streaming && <div className="cursor">▍</div>}
         <div ref={bottomRef} />
       </main>
+      {selMenu !== null && (
+        <div className="chat-sel-menu" ref={selMenuRef} style={{ left: selMenu.x, top: selMenu.y }}>
+          <button
+            className="project-menu-item"
+            onClick={() => {
+              copyText(selMenu.text)
+              setSelMenu(null)
+            }}
+          >
+            {t('Copy')}
+          </button>
+        </div>
+      )}
+      {copyToast !== null && (
+        <div key={copyToast.key} className="copy-toast" style={{ left: copyToast.x, top: copyToast.y }}>
+          {t('Copied')}
+        </div>
+      )}
       {placement === 'bottom' ? (
         <div className="selector-bar">{controls}{loopsEnabled && loopControls}<span className="spacer" />{turnTicker}</div>
       ) : loopsEnabled || turnTicker !== null ? (

@@ -46,7 +46,7 @@ async function main() {
   check('assistant answered', true)
 
   // Форк по ответу
-  await page.click('.transcript .assistant-message .msg-action')
+  await page.click('.transcript .assistant-message button.msg-action[title="Fork into a new session from this point"]')
   await page.waitForFunction(
     () => {
       const rows = Array.from(document.querySelectorAll('.session-row'))

@@ -21,6 +21,7 @@ const baseSettings: Settings = {
   theme: 'dark',
   chatFontSize: 14,
   sendOnEnter: false,
+  autoCopySelection: false,
   loopsEnabled: false,
   loopCloseSession: false,
   kanbanEnabled: false,

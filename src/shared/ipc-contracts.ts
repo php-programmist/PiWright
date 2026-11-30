@@ -97,6 +97,8 @@ export interface Settings {
   chatFontSize: number
   /** Отправка по Enter (иначе Ctrl+Enter, дефолт как в jb-pi). */
   sendOnEnter: boolean
+  /** Автоматически копировать выделенный в чате текст в буфер обмена (с тостом «Скопировано»). */
+  autoCopySelection: boolean
   /** Петли (авто-продолжение промпта в новых сессиях): чекбокс у поля промпта, Remote-петля, loop-stop расширение. */
   loopsEnabled: boolean
   /** Закрывать родительскую сессию после того, как петля открыла новую вкладку. */

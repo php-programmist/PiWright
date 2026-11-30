@@ -531,6 +531,9 @@ export function registerIpc(
       if (typeof raw['sendOnEnter'] === 'boolean') {
         safe.sendOnEnter = raw['sendOnEnter']
       }
+      if (typeof raw['autoCopySelection'] === 'boolean') {
+        safe.autoCopySelection = raw['autoCopySelection']
+      }
       if (typeof raw['loopsEnabled'] === 'boolean') {
         safe.loopsEnabled = raw['loopsEnabled']
       }
