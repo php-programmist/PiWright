@@ -113,7 +113,6 @@ export type DeploySyncOp = 'upload' | 'download' | 'delete-remote' | 'delete-loc
 /** Строка сравнения локальной папки с внешним хостом (deploy:compare). path — rel от корня проекта. */
 export interface DeployCompareRow {
   path: string
-  isDir: boolean
   localSize: number | null
   localMtime: number | null
   remoteSize: number | null

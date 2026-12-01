@@ -7402,7 +7402,7 @@ pre.code-block {
 .http-status-err { color: #e06c75; }
 .http-status-none { color: var(--fg-dim); }
 /* Deploy sync tab (Sync With…, PHPStorm folder compare). */
-.deploy-sync {
+.deploy-sync-view {
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -7416,6 +7416,11 @@ pre.code-block {
   padding: 6px 10px;
   border-bottom: 1px solid var(--border);
   flex: none;
+  flex-wrap: wrap;
+}
+
+.deploy-sync-head .diff-title {
+  min-width: 80px;
 }
 
 .deploy-sync-phase {
@@ -7449,6 +7454,7 @@ pre.code-block {
   line-height: 20px;
   white-space: nowrap;
   cursor: default;
+  align-items: center;
 }
 
 .deploy-sync-row span {
@@ -7475,6 +7481,10 @@ pre.code-block {
   background: var(--active-bg, rgba(96, 96, 255, 0.15));
 }
 
+/* Подсветка строк по статусу: нет на сервере / нет локально / различаются. */
+.deploy-sync-row.local-only { background: rgba(224, 178, 62, 0.09); }
+.deploy-sync-row.remote-only { background: rgba(90, 162, 224, 0.1); }
+
 .deploy-sync-row.local-only .deploy-sync-name:first-child,
 .deploy-sync-row.differ .deploy-sync-name:first-child {
   color: var(--yellow);
@@ -7486,9 +7496,19 @@ pre.code-block {
 }
 
 .deploy-sync-op {
-  text-align: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
   border-radius: 3px;
+}
+
+.deploy-sync-row.deploy-sync-header .deploy-sync-op {
+  cursor: default;
+}
+
+.deploy-sync-row.deploy-sync-header .deploy-sync-op:hover {
+  background: none;
 }
 
 .deploy-sync-op:hover {
@@ -7500,6 +7520,32 @@ pre.code-block {
 .deploy-sync-op.op-delete-remote,
 .deploy-sync-op.op-delete-local { color: var(--red); }
 .deploy-sync-op.op-none { color: var(--faint); }
+
+.deploy-sync-legend {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.deploy-sync-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.legend-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.legend-dot.local-only { background: var(--yellow); }
+.legend-dot.remote-only { background: var(--blue); }
+.legend-dot.differ { background: linear-gradient(90deg, var(--yellow) 50%, var(--blue) 50%); }
 
 .deploy-sync-diff {
   flex: 1 1 50%;
@@ -7520,6 +7566,14 @@ pre.code-block {
 .deploy-sync-diff-body {
   flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.deploy-sync-diff-body .diff-editor {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
 }
 
 .deploy-sync-targets {

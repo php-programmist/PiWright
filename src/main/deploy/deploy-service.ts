@@ -323,7 +323,7 @@ export class DeployService {
         if (relPath === '') continue
         row.path = row.path === '' ? relPath : `${relPath}/${row.path}`
       }
-      rows.sort((a, b) => (a.isDir === b.isDir ? a.path.localeCompare(b.path) : a.isDir ? -1 : 1))
+      rows.sort((a, b) => a.path.localeCompare(b.path))
       return { ok: true, error: null, rootRel: relPath, remoteRoot, rows }
     } catch (err) {
       return { ...empty, error: errorMessage(err) }
@@ -426,34 +426,19 @@ export class DeployService {
     }
   }
 
-  /** Слияние двух деревьев: только различия. Файлы на обеих сторонах — по размеру, при равенстве — по содержимому (md5).
-   *  Содержимое односторонних папок не дублируется строками — папка уже в списке. */
+  /** Слияние двух деревьев: только файлы и только различия. Файлы на обеих сторонах — по размеру,
+   *  при равенстве — по содержимому (md5). Папки в список не попадают: односторонняя папка видна
+   *  через свои файлы, пустые папки не видны вовсе. */
   private async mergeCompareRows(local: Map<string, WalkEntry>, remote: Map<string, WalkEntry>, absRoot: string, remoteRoot: string, pfs: SshProjectFs): Promise<DeployCompareRow[]> {
     const paths = new Set([...local.keys(), ...remote.keys()])
-    const oneSidedDirs = new Set<string>()
-    for (const path of paths) {
-      const l = local.get(path)
-      const r = remote.get(path)
-      if ((l === undefined || r === undefined) && (l ?? r as WalkEntry).isDir) oneSidedDirs.add(path)
-    }
-    const underOneSidedDir = (path: string): boolean => {
-      for (const dir of oneSidedDirs) {
-        if (path.startsWith(`${dir}/`)) return true
-      }
-      return false
-    }
     const rows: DeployCompareRow[] = []
     for (const path of paths) {
-      if (underOneSidedDir(path)) continue
       const l = local.get(path)
       const r = remote.get(path)
-      if (l !== undefined && r !== undefined) {
-        if (l.isDir && r.isDir) continue
-        if (!l.isDir && !r.isDir && await this.filesEqual(absRoot, remoteRoot, path, pfs, l, r)) continue
-      }
+      if (l?.isDir === true || r?.isDir === true) continue
+      if (l !== undefined && r !== undefined && await this.filesEqual(absRoot, remoteRoot, path, pfs, l, r)) continue
       rows.push({
         path,
-        isDir: l !== undefined ? l.isDir : (r as WalkEntry).isDir,
         localSize: l?.size ?? null,
         localMtime: l?.mtimeMs ?? null,
         remoteSize: r?.size ?? null,

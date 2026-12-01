@@ -75,14 +75,14 @@ async function main() {
     )
     item?.click()
   })
-  await until(async () => (await page.locator('.deploy-sync').count()) > 0, 10000, 'deploy-sync tab')
+  await until(async () => (await page.locator('.deploy-sync-view').count()) > 0, 10000, 'deploy-sync tab')
   check('sync tab opens without target picker', true)
 
   // 3. Compare rows: only differences, project-relative paths.
-  await until(async () => (await page.locator('.deploy-sync .deploy-sync-row:not(.deploy-sync-header)').count()) > 0, 20000, 'compare rows')
+  await until(async () => (await page.locator('.deploy-sync-view .deploy-sync-row:not(.deploy-sync-header)').count()) > 0, 20000, 'compare rows')
   await page.waitForTimeout(500)
   const rowNames = await page.evaluate(() =>
-    [...document.querySelectorAll('.deploy-sync .deploy-sync-row:not(.deploy-sync-header)')].map((r) => r.querySelector('.deploy-sync-name')?.textContent?.trim())
+    [...document.querySelectorAll('.deploy-sync-view .deploy-sync-row:not(.deploy-sync-header)')].map((r) => r.querySelector('.deploy-sync-name')?.textContent?.trim())
   )
   check('rows are differences only', rowNames.length === 3 && rowNames.includes('diff.txt') && rowNames.includes('local-only.txt') && rowNames.includes('remote-only.txt'), rowNames.join('|'))
 
@@ -93,7 +93,7 @@ async function main() {
   // 5. Default ops: upload for differ/local-only, none for remote-only.
   const ops = await page.evaluate(() => {
     const out = {}
-    for (const row of document.querySelectorAll('.deploy-sync .deploy-sync-row:not(.deploy-sync-header)')) {
+    for (const row of document.querySelectorAll('.deploy-sync-view .deploy-sync-row:not(.deploy-sync-header)')) {
       const name = row.querySelector('.deploy-sync-name')?.textContent?.trim()
       const op = row.querySelector('.deploy-sync-op')
       out[name] = { icon: op?.textContent?.trim(), cls: op?.className ?? '' }
@@ -106,7 +106,7 @@ async function main() {
 
   // 6. Click a differing row → diff viewer shows local vs remote content.
   await page.evaluate(() => {
-    const row = [...document.querySelectorAll('.deploy-sync .deploy-sync-row')].find((r) => r.textContent?.includes('diff.txt'))
+    const row = [...document.querySelectorAll('.deploy-sync-view .deploy-sync-row')].find((r) => r.textContent?.includes('diff.txt'))
     row?.click()
   })
   await until(async () => (await page.locator('.deploy-sync-diff .view-lines, .deploy-sync-diff .monaco-diff-editor').count()) > 0, 15000, 'diff editor')
@@ -116,7 +116,7 @@ async function main() {
   const cycleOp = (fileName, times) =>
     page.evaluate(
       ({ fileName, times }) => {
-        const row = [...document.querySelectorAll('.deploy-sync .deploy-sync-row')].find((r) => r.textContent?.includes(fileName))
+        const row = [...document.querySelectorAll('.deploy-sync-view .deploy-sync-row')].find((r) => r.textContent?.includes(fileName))
         for (let i = 0; i < times; i += 1) row?.querySelector('.deploy-sync-op')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
       },
       { fileName, times }
@@ -126,7 +126,7 @@ async function main() {
   await cycleOp('local-only.txt', 2)
   await until(async () => {
     const icons = await page.evaluate(() =>
-      [...document.querySelectorAll('.deploy-sync .deploy-sync-row:not(.deploy-sync-header) .deploy-sync-op')].map((el) => el.className)
+      [...document.querySelectorAll('.deploy-sync-view .deploy-sync-row:not(.deploy-sync-header) .deploy-sync-op')].map((el) => el.className)
     )
     return icons.filter((c) => c.includes('op-none')).length === 2 && icons.filter((c) => c.includes('op-download')).length === 1
   }, 5000, 'ops cycled')
@@ -154,12 +154,12 @@ async function main() {
   check('remote local-only.txt uploaded', fs.existsSync(remotePath('www', 'local-only.txt')))
 
   // 9. "Nothing to sync" hint in the emptied list.
-  const hint = await page.locator('.deploy-sync .panel-hint').first().textContent()
+  const hint = await page.locator('.deploy-sync-view .panel-hint').first().textContent()
   check('nothing to sync hint', hint !== null && (hint.includes('Nothing to sync') || hint.includes('Нет различий')), hint ?? '')
 
   // 10. Layout: no horizontal overflow.
   const overflow = await page.evaluate(() => {
-    const els = [...document.querySelectorAll('.deploy-sync')]
+    const els = [...document.querySelectorAll('.deploy-sync-view')]
     return els.filter((el) => el.scrollWidth > el.clientWidth + 1).length
   })
   check('no horizontal overflow', overflow === 0)

@@ -8,7 +8,7 @@ import { parentTabKey, tabId, type ProjectTab } from '../../stores/tabs'
 import { useSessionsStore } from '../../stores/sessions'
 import { useDeploySyncStore, type DeploySyncTabState } from '../../stores/deploy-sync'
 import { useT } from '../../lib/i18n'
-import type { DeployTargetEntry } from '../../../../shared/ipc-contracts'
+import type { DeploySyncOp, DeployTargetEntry } from '../../../../shared/ipc-contracts'
 
 function formatSize(size: number | null): string {
   if (size === null) return ''
@@ -22,7 +22,41 @@ function formatDate(mtimeMs: number | null): string {
   return new Date(mtimeMs).toLocaleString()
 }
 
-const OP_ICON: Record<string, string> = { upload: '→', download: '←', 'delete-remote': '✕', 'delete-local': '✕', none: '—' }
+const OP_ICON: Record<DeploySyncOp, React.JSX.Element> = {
+  upload: (
+    <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M2.5 8h10M9 4.5 12.5 8 9 11.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+  download: (
+    <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M13.5 8h-10M7 4.5 3.5 8 7 11.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
+  'delete-remote': (
+    <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  ),
+  'delete-local': (
+    <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  ),
+  none: (
+    <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M3.5 8h9" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+    </svg>
+  )
+}
+
+const OP_TITLE: Record<DeploySyncOp, string> = {
+  upload: 'Upload to server',
+  download: 'Download from server',
+  'delete-remote': 'Delete on server',
+  'delete-local': 'Delete locally',
+  none: 'No operation'
+}
 
 /** rel строки от корня сравнения + удалённый путь строки. */
 function rowPaths(state: DeploySyncTabState, rowPath: string): { rel: string; remote: string } {
@@ -56,7 +90,7 @@ export function DeploySyncTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const selectedRow = state?.rows.find((r) => r.path === state.selected) ?? null
 
   useEffect(() => {
-    if (target === null || state === undefined || selectedRow === null || selectedRow.isDir) return
+    if (target === null || state === undefined || selectedRow === null) return
     let cancelled = false
     const { remote } = rowPaths(state, selectedRow.path)
     void (async () => {
@@ -103,13 +137,18 @@ export function DeploySyncTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   }
 
   return (
-    <div className="deploy-sync">
+    <div className="deploy-sync-view">
       <div className="deploy-sync-head">
         <span className="diff-title" title={state.rootRel}>{state.rootRel === '' ? t('Whole project') : state.rootRel}</span>
         <span className="diff-title diff-sub" title={state.remoteRoot}>{state.remoteRoot}</span>
         <span className="spacer" />
         {state.error !== null && <span className="deploy-sync-error" title={state.error}>{state.error.split('\n')[0]}</span>}
         <span className="deploy-sync-phase">{phaseLabel}</span>
+        <span className="deploy-sync-legend" title={t('Rows are files only — folders are not listed')}>
+          <span className="deploy-sync-legend-item"><span className="legend-dot local-only" />{t('Missing on server')}</span>
+          <span className="deploy-sync-legend-item"><span className="legend-dot remote-only" />{t('Missing locally')}</span>
+          <span className="deploy-sync-legend-item"><span className="legend-dot differ" />{t('Different')}</span>
+        </span>
         <button
           className="diff-mode"
           title={t('Refresh')}
@@ -132,7 +171,12 @@ export function DeploySyncTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
           <span>{t('Name')}</span>
           <span>{t('Size')}</span>
           <span>{t('Date')}</span>
-          <span title={t('Space — change operation, Enter — apply')}>⇄</span>
+          <span className="deploy-sync-op" title={t('Space — change operation, Enter — apply')}>
+            <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M2 5.5h8.5M8 3l2.5 2.5L8 8" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M14 10.5H5.5M8 13 5.5 10.5 8 8" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </span>
           <span>{t('Date')}</span>
           <span>{t('Size')}</span>
           <span>{t('Name')}</span>
@@ -149,12 +193,12 @@ export function DeploySyncTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
               className={`deploy-sync-row ${row.status}${selected ? ' selected' : ''}`}
               onClick={() => select(id, row.path)}
             >
-              <span className="deploy-sync-name" title={rel}>{row.isDir ? '▸ ' : ''}{name}</span>
+              <span className="deploy-sync-name" title={rel}>{name}</span>
               <span>{formatSize(row.localSize)}</span>
               <span>{formatDate(row.localMtime)}</span>
               <span
                 className={`deploy-sync-op op-${op}`}
-                title={t('Click to change operation')}
+                title={`${t(OP_TITLE[op])} — ${t('Click to change operation')}`}
                 onClick={(e) => {
                   e.stopPropagation()
                   select(id, row.path)
@@ -171,8 +215,8 @@ export function DeploySyncTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
         })}
       </div>
       <div className="deploy-sync-diff">
-        {selectedRow === null || selectedRow.isDir ? (
-          <div className="panel-hint">{selectedRow !== null ? t('Folder — no diff') : t('Select a file to see the diff')}</div>
+        {selectedRow === null ? (
+          <div className="panel-hint">{t('Select a file to see the diff')}</div>
         ) : diff.error !== null ? (
           <div className="panel-hint">{diff.error}</div>
         ) : (

@@ -837,13 +837,32 @@ describe('DeployService compare/syncApply', () => {
     expect(result.ok).toBe(true)
     expect(result.remoteRoot).toBe('/var/www')
     const paths = result.rows.map((r) => r.path).sort()
-    expect(paths).toEqual(['diff-size.txt', 'ghost-dir-marker', 'local-only.txt', 'remote-only.txt', 'sub'])
+    expect(paths).toEqual(['diff-size.txt', 'ghost-dir-marker', 'local-only.txt', 'remote-only.txt', 'sub/nested.txt'])
     const differ = result.rows.find((r) => r.path === 'diff-size.txt')
     expect(differ).toMatchObject({ status: 'differ', localSize: 'local long text'.length, remoteSize: 5 })
     const localOnly = result.rows.find((r) => r.path === 'local-only.txt')
     expect(localOnly).toMatchObject({ status: 'local-only', remoteSize: null })
     const remoteOnly = result.rows.find((r) => r.path === 'remote-only.txt')
     expect(remoteOnly).toMatchObject({ status: 'remote-only', localSize: null })
+  })
+
+  it('compare lists files only: no folder rows, one-sided folders expand to their files, empty folders vanish', async () => {
+    const { deploy, target, project, projectDir } = makeSyncService()
+    mkdirSync(join(projectDir, 'local-dir', 'deep'), { recursive: true })
+    mkdirSync(join(projectDir, 'empty-local-dir'))
+    writeFileSync(join(projectDir, 'local-dir', 'a.txt'), 'a')
+    writeFileSync(join(projectDir, 'local-dir', 'deep', 'b.txt'), 'b')
+    server.dirs.add('/var/www')
+    server.dirs.add('/var/www/remote-dir')
+    server.dirs.add('/var/www/empty-remote-dir')
+    server.files.set('/var/www/remote-dir/c.txt', { data: Buffer.from('c'), mtime: 1 })
+
+    const result = await deploy.compare(project, target, '')
+    expect(result.ok).toBe(true)
+    const paths = result.rows.map((r) => r.path).sort()
+    expect(paths).toEqual(['local-dir/a.txt', 'local-dir/deep/b.txt', 'remote-dir/c.txt'])
+    expect(result.rows.find((r) => r.path === 'local-dir/a.txt')).toMatchObject({ status: 'local-only' })
+    expect(result.rows.find((r) => r.path === 'remote-dir/c.txt')).toMatchObject({ status: 'remote-only' })
   })
 
   it('compare treats equal size with different content as differ (md5)', async () => {
@@ -864,7 +883,7 @@ describe('DeployService compare/syncApply', () => {
     const result = await deploy.compare(project, target, 'f.txt')
     expect(result.ok).toBe(true)
     expect(result.rows).toHaveLength(1)
-    expect(result.rows[0]).toMatchObject({ path: 'f.txt', status: 'differ', isDir: false })
+    expect(result.rows[0]).toMatchObject({ path: 'f.txt', status: 'differ' })
   })
 
   it('compare rejects paths outside mappings and missing remote roots', async () => {
