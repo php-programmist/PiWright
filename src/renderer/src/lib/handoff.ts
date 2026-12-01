@@ -7,21 +7,21 @@ export interface HandoffSelection {
   project: string | null
 }
 
+function bullet(value: string): string {
+  return value.replace(/\r?\n/g, '\n  ')
+}
+
 export function handoffPromptText(sel: HandoffSelection): string {
-  const lines = [
-    'Hand this task off to a new session by calling the handoff tool with these parameters:',
-    `- model: ${sel.model}`,
-    `- thinkingLevel: ${sel.thinkingLevel ?? '<omit — use the default for the model>'}`,
-    `- project: ${sel.project ?? '<omit — use the current project>'}`
-  ]
   const instructions = sel.instructions.trim()
-  if (instructions.length > 0) {
-    lines.push('', 'prompt for the new session (pass it to the tool as-is):', instructions)
-  } else {
-    lines.push(
-      '',
-      'prompt: compose it yourself from this conversation so the new session can continue the work without this context (relevant decisions, files, next steps). If the goal is ambiguous, ask a clarifying question instead of calling the tool.'
-    )
-  }
-  return lines.join('\n')
+  const promptParam =
+    instructions.length > 0
+      ? bullet(instructions)
+      : '<compose it yourself from this conversation: relevant context, decisions, files, next steps; if the goal is ambiguous, ask a clarifying question instead of calling the tool>'
+  return [
+    'Hand this task off to a new session: call the handoff tool once with these exact parameters (copy the prompt parameter verbatim, do not add anything to it):',
+    `- prompt: ${promptParam}`,
+    `- model: ${sel.model}`,
+    `- thinkingLevel: ${sel.thinkingLevel ?? '<omit>'}`,
+    `- project: ${sel.project ?? '<omit>'}`
+  ].join('\n')
 }
