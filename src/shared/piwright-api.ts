@@ -188,6 +188,8 @@ import {
   DEPLOY_CHMOD_CHANNEL,
   DEPLOY_STAT_CHANNEL,
   DEPLOY_COPY_CHANNEL,
+  DEPLOY_COMPARE_CHANNEL,
+  DEPLOY_SYNC_APPLY_CHANNEL,
   SSH_LIST_DIR_CHANNEL,
   SSH_SECRET_STATUS_CHANNEL,
   SSH_SET_SECRET_CHANNEL,
@@ -291,6 +293,8 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     deployChmod: (target, path, mode) => invoke(DEPLOY_CHMOD_CHANNEL, target, path, mode),
     deployStat: (target, path) => invoke(DEPLOY_STAT_CHANNEL, target, path),
     deployCopy: (target, from, to) => invoke(DEPLOY_COPY_CHANNEL, target, from, to),
+    deployCompare: (project: ProjectEntry, target, relPath) => invoke(DEPLOY_COMPARE_CHANNEL, project, target, relPath),
+    deploySyncApply: (project: ProjectEntry, target, rootRel, items) => invoke(DEPLOY_SYNC_APPLY_CHANNEL, project, target, rootRel, items),
     revealProject: (project: ProjectEntry) => invoke(PROJECTS_REVEAL_CHANNEL, project),
     prompt: (hostId: string, text: string, images?: string[], behavior?: PromptBehavior) =>
       invoke(SESSION_PROMPT_CHANNEL, hostId, text, images ?? [], behavior),

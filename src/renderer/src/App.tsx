@@ -21,6 +21,7 @@ import { DeployPanel } from './views/deploy/DeployPanel'
 import { DeploySettingsTab } from './views/deploy/DeploySettingsTab'
 import { RemoteFileViewer } from './views/deploy/RemoteFileViewer'
 import { RemoteDiffTab } from './views/deploy/RemoteDiffTab'
+import { DeploySyncTab } from './views/deploy/DeploySyncTab'
 import { termWrite, termWriteExit } from './views/terminal/term-registry'
 import { ChatView } from './views/chat/ChatView'
 import { TranscriptView } from './views/chat/TranscriptView'
@@ -477,6 +478,8 @@ export function App(): React.JSX.Element {
                   <RemoteFileViewer key={tabId(activeTab)} tab={activeTab} />
                 ) : activeTab.kind === 'remote-diff' ? (
                   <RemoteDiffTab key={tabId(activeTab)} tab={activeTab} />
+                ) : activeTab.kind === 'deploy-sync' ? (
+                  <DeploySyncTab key={tabId(activeTab)} tab={activeTab} />
                 ) : (
                   <TranscriptView key={activeTab.path} project={activeTab.project} summary={activeTab.summary!} />
                 )}

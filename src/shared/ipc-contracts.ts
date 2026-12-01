@@ -107,6 +107,46 @@ export interface DeployOpResult {
   deleted: number
 }
 
+/** Операция синхронизации одной строки сравнения (deploy:sync-apply). */
+export type DeploySyncOp = 'upload' | 'download' | 'delete-remote' | 'delete-local' | 'none'
+
+/** Строка сравнения локальной папки с внешним хостом (deploy:compare). path — rel от корня проекта. */
+export interface DeployCompareRow {
+  path: string
+  isDir: boolean
+  localSize: number | null
+  localMtime: number | null
+  remoteSize: number | null
+  remoteMtime: number | null
+  status: 'local-only' | 'remote-only' | 'differ'
+}
+
+export interface DeployCompareResult {
+  ok: boolean
+  error: string | null
+  /** rel-путь сравниваемого корня ('' = корень проекта). */
+  rootRel: string
+  /** Удалённый корень (абсолютный POSIX-путь). */
+  remoteRoot: string
+  rows: DeployCompareRow[]
+}
+
+export interface DeploySyncApplyItem {
+  path: string
+  op: DeploySyncOp
+}
+
+export interface DeploySyncApplyResult {
+  ok: boolean
+  error: string | null
+  uploaded: number
+  downloaded: number
+  deletedRemote: number
+  deletedLocal: number
+  /** Ошибки по конкретным путям (path: message). */
+  failures: string[]
+}
+
 /** Стат файла/каталога на внешнем хосте (deploy:stat, для диалога прав). */
 export interface DeployStatResult {
   ok: boolean
@@ -1340,6 +1380,10 @@ export interface PiWrightApi {
   deployStat(target: DeployTargetEntry, path: string): Promise<DeployStatResult>
   /** Копирование файла/каталога на сервере (from/to — в пределах маппингов цели). */
   deployCopy(target: DeployTargetEntry, from: string, to: string): Promise<SshOpResult>
+  /** Сравнение локального файла/папки с внешним хостом (relPath — rel от корня проекта, в пределах маппингов). */
+  deployCompare(project: ProjectEntry, target: DeployTargetEntry, relPath: string): Promise<DeployCompareResult>
+  /** Пакетное применение операций синхронизации (пути — rel от корня проекта, внутри сравниваемого корня). */
+  deploySyncApply(project: ProjectEntry, target: DeployTargetEntry, rootRel: string, items: DeploySyncApplyItem[]): Promise<DeploySyncApplyResult>
   /** Показать каталог проекта в проводнике (WSL POSIX-путь конвертируется в UNC). */
   revealProject(project: ProjectEntry): Promise<{ ok: boolean; error: string | null }>
   prompt(hostId: string, text: string, images?: string[], behavior?: PromptBehavior): Promise<PromptResult>
@@ -1615,6 +1659,8 @@ export const DEPLOY_DOWNLOAD_HERE_CHANNEL = 'deploy:download-here'
 export const DEPLOY_CHMOD_CHANNEL = 'deploy:chmod'
 export const DEPLOY_STAT_CHANNEL = 'deploy:stat'
 export const DEPLOY_COPY_CHANNEL = 'deploy:copy'
+export const DEPLOY_COMPARE_CHANNEL = 'deploy:compare'
+export const DEPLOY_SYNC_APPLY_CHANNEL = 'deploy:sync-apply'
 export const PROJECTS_REVEAL_CHANNEL = 'projects:reveal'
 export const SESSION_PROMPT_CHANNEL = 'session:prompt'
 export const SESSION_EDIT_PROMPT_CHANNEL = 'session:edit-prompt'

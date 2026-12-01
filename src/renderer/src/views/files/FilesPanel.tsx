@@ -4,7 +4,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { useFilesStore } from '../../stores/files'
 import { useGitStore } from '../../stores/git'
-import { useTabsStore, useCenterProject } from '../../stores/tabs'
+import { useTabsStore, useCenterProject, parentTabKey, tabId } from '../../stores/tabs'
+import { useSessionsStore } from '../../stores/sessions'
+import { useDeploySyncStore } from '../../stores/deploy-sync'
+import { mapDeployPath } from '../../../../shared/deploy-paths'
 import { persistPanel } from '../../stores/panels-prefs'
 import { confirmDialog } from '../../components/ConfirmDialog'
 import { useT } from '../../lib/i18n'
@@ -12,7 +15,7 @@ import { isWindows } from '../../lib/platform'
 import { canReveal } from '../../api/web'
 import { injectIntoPrompt } from '../../lib/prompt-inject'
 import { fileStatusClass } from '../../lib/git-file-class'
-import type { GitStatus, ProjectEntry } from '../../../../shared/ipc-contracts'
+import type { DeployTargetEntry, GitStatus, ProjectEntry } from '../../../../shared/ipc-contracts'
 
 type EntryKind = 'dir' | 'file'
 
@@ -201,6 +204,8 @@ export function FilesPanel(): React.JSX.Element {
   const t = useT()
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [dialog, setDialog] = useState<DialogState | null>(null)
+  const [pickTarget, setPickTarget] = useState<{ path: string; targets: DeployTargetEntry[] } | null>(null)
+  const settings = useSessionsStore((s) => s.settings)
   const menuRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -247,6 +252,16 @@ export function FilesPanel(): React.JSX.Element {
         <div className="panel-hint">{t('Pick a session to browse its files')}</div>
       </aside>
     )
+  }
+
+  const syncTargets =
+    project.kind !== 'ssh'
+      ? (settings?.projectDeployTargets[parentTabKey(project)] ?? []).filter((target) => mapDeployPath(target.mappings, menu?.path ?? '') !== null)
+      : []
+
+  const openSync = (target: DeployTargetEntry, path: string): void => {
+    useTabsStore.getState().openTab(project, { kind: 'deploy-sync', path, connectionId: target.id, title: target.name })
+    void useDeploySyncStore.getState().start(project, target, path, tabId({ kind: 'deploy-sync', path, connectionId: target.id }))
   }
 
   return (
@@ -391,6 +406,20 @@ export function FilesPanel(): React.JSX.Element {
               {t('Add to chat context')}
             </button>
           )}
+          {syncTargets.length > 0 && (
+            <button
+              className="project-menu-item"
+              onClick={() => {
+                const path = menu.path
+                const targets = syncTargets
+                setMenu(null)
+                if (targets.length === 1) openSync(targets[0], path)
+                else setPickTarget({ path, targets })
+              }}
+            >
+              {t('Sync with…')}
+            </button>
+          )}
           {menu.kind !== 'root' && (
             <button
               className="project-menu-item"
@@ -453,6 +482,35 @@ export function FilesPanel(): React.JSX.Element {
               <button className="primary" onClick={() => void submitDialog()}>
                 {dialog.mode === 'rename' ? t('Rename') : t('Create')}
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {pickTarget !== null && (
+        <div
+          className="files-rename-overlay"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setPickTarget(null)
+          }}
+        >
+          <div className="files-rename-box">
+            <div className="files-rename-title">{t('Choose deployment target')}</div>
+            <div className="deploy-sync-targets">
+              {pickTarget.targets.map((target) => (
+                <button
+                  key={target.id}
+                  onClick={() => {
+                    const path = pickTarget.path
+                    setPickTarget(null)
+                    openSync(target, path)
+                  }}
+                >
+                  {target.name}
+                </button>
+              ))}
+            </div>
+            <div className="files-rename-actions">
+              <button onClick={() => setPickTarget(null)}>{t('Cancel')}</button>
             </div>
           </div>
         </div>

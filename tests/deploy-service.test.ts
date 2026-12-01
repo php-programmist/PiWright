@@ -221,6 +221,14 @@ class FakeSftpServer {
     sftp.on('REALPATH', (reqid: number, path: string) => {
       sftp.name(reqid, [{ filename: path, longname: path, attrs: { mode: 0o040755, size: 0, mtime: 1 } }])
     })
+    sftp.on('RMDIR', (reqid: number, path: string) => {
+      if (!this.dirs.has(path)) {
+        noSuch(reqid)
+        return
+      }
+      this.dirs.delete(path)
+      ok(reqid)
+    })
   }
 }
 
@@ -791,5 +799,133 @@ describe('DeployService upload/download/permissions/copy', () => {
     server.dirs.add('/var/www')
     const result = await deploy.copyPath(target, '/var/www/nope', '/var/www/x')
     expect(result.ok).toBe(false)
+  })
+})
+
+describe('DeployService compare/syncApply', () => {
+  function makeSyncService(): { deploy: DeployService; target: DeployTargetEntry; project: ProjectEntry; projectDir: string } {
+    const projectDir = tempDir('piwright-deploy-')
+    const project: ProjectEntry = { kind: 'native', dir: projectDir }
+    const target: DeployTargetEntry = {
+      id: 'dep-sync', name: 'prod', serverId: 'srv-1',
+      mappings: [{ local: '', remote: '/var/www' }],
+      deployMode: 'off', watchMode: 'watcher', deleteRemote: true
+    }
+    const { deploy } = makeDeployService({
+      projects: [project],
+      servers: [makeServerEntry('srv-1')],
+      targets: {},
+      secretsDir: tempDir('piwright-deploy-sec-')
+    })
+    return { deploy, target, project, projectDir }
+  }
+
+  it('compare returns only differing rows with project-relative paths', async () => {
+    const { deploy, target, project, projectDir } = makeSyncService()
+    mkdirSync(join(projectDir, 'sub'))
+    writeFileSync(join(projectDir, 'same.txt'), 'equal')
+    writeFileSync(join(projectDir, 'diff-size.txt'), 'local long text')
+    writeFileSync(join(projectDir, 'local-only.txt'), 'mine')
+    writeFileSync(join(projectDir, 'sub', 'nested.txt'), 'n1')
+    server.dirs.add('/var/www')
+    server.files.set('/var/www/same.txt', { data: Buffer.from('equal'), mtime: 1 })
+    server.files.set('/var/www/diff-size.txt', { data: Buffer.from('short'), mtime: 1 })
+    server.files.set('/var/www/remote-only.txt', { data: Buffer.from('theirs'), mtime: 1 })
+    server.files.set('/var/www/ghost-dir-marker', { data: Buffer.from('x'), mtime: 1 })
+
+    const result = await deploy.compare(project, target, '')
+    expect(result.ok).toBe(true)
+    expect(result.remoteRoot).toBe('/var/www')
+    const paths = result.rows.map((r) => r.path).sort()
+    expect(paths).toEqual(['diff-size.txt', 'ghost-dir-marker', 'local-only.txt', 'remote-only.txt', 'sub'])
+    const differ = result.rows.find((r) => r.path === 'diff-size.txt')
+    expect(differ).toMatchObject({ status: 'differ', localSize: 'local long text'.length, remoteSize: 5 })
+    const localOnly = result.rows.find((r) => r.path === 'local-only.txt')
+    expect(localOnly).toMatchObject({ status: 'local-only', remoteSize: null })
+    const remoteOnly = result.rows.find((r) => r.path === 'remote-only.txt')
+    expect(remoteOnly).toMatchObject({ status: 'remote-only', localSize: null })
+  })
+
+  it('compare treats equal size with different content as differ (md5)', async () => {
+    const { deploy, target, project, projectDir } = makeSyncService()
+    writeFileSync(join(projectDir, 'a.bin'), 'aaaa')
+    server.dirs.add('/var/www')
+    server.files.set('/var/www/a.bin', { data: Buffer.from('bbbb'), mtime: 1 })
+    const result = await deploy.compare(project, target, '')
+    expect(result.rows.map((r) => r.path)).toEqual(['a.bin'])
+    expect(result.rows[0].status).toBe('differ')
+  })
+
+  it('compare of a single file returns one row with the file path', async () => {
+    const { deploy, target, project, projectDir } = makeSyncService()
+    writeFileSync(join(projectDir, 'f.txt'), 'local')
+    server.dirs.add('/var/www')
+    server.files.set('/var/www/f.txt', { data: Buffer.from('remote!'), mtime: 1 })
+    const result = await deploy.compare(project, target, 'f.txt')
+    expect(result.ok).toBe(true)
+    expect(result.rows).toHaveLength(1)
+    expect(result.rows[0]).toMatchObject({ path: 'f.txt', status: 'differ', isDir: false })
+  })
+
+  it('compare rejects paths outside mappings and missing remote roots', async () => {
+    const { deploy, target, project, projectDir } = makeSyncService()
+    const unmapped: DeployTargetEntry = { ...target, mappings: [{ local: 'src', remote: '/srv' }] }
+    writeFileSync(join(projectDir, 'x.txt'), 'x')
+    const outside = await deploy.compare(project, unmapped, 'x.txt')
+    expect(outside.ok).toBe(false)
+    expect(outside.error).toBe('Path is outside deploy mappings')
+    const noRemote = await deploy.compare(project, target, 'x.txt')
+    expect(noRemote.ok).toBe(false)
+  })
+
+  it('syncApply uploads, downloads and deletes per item', async () => {
+    const { deploy, target, project, projectDir } = makeSyncService()
+    mkdirSync(join(projectDir, 'sub'))
+    writeFileSync(join(projectDir, 'up.txt'), 'to server')
+    writeFileSync(join(projectDir, 'gone.txt'), 'delete me')
+    server.dirs.add('/var/www')
+    server.dirs.add('/var/www/sub')
+    server.files.set('/var/www/down.txt', { data: Buffer.from('from server'), mtime: 1 })
+    server.files.set('/var/www/gone.txt', { data: Buffer.from('old'), mtime: 1 })
+    server.dirs.add('/var/www/empty-dir')
+
+    const result = await deploy.syncApply(project, target, '', [
+      { path: 'up.txt', op: 'upload' },
+      { path: 'down.txt', op: 'download' },
+      { path: 'gone.txt', op: 'delete-remote' },
+      { path: 'empty-dir', op: 'delete-remote' }
+    ])
+    expect(result.ok).toBe(true)
+    expect(result.uploaded).toBe(1)
+    expect(result.downloaded).toBe(1)
+    expect(result.deletedRemote).toBe(2)
+    expect(server.files.get('/var/www/up.txt')?.data.toString('utf8')).toBe('to server')
+    expect(readFileSync(join(projectDir, 'down.txt'), 'utf8')).toBe('from server')
+    expect(server.files.has('/var/www/gone.txt')).toBe(false)
+    expect(server.dirs.has('/var/www/empty-dir')).toBe(false)
+  })
+
+  it('syncApply uploads a local directory recursively', async () => {
+    const { deploy, target, project, projectDir } = makeSyncService()
+    mkdirSync(join(projectDir, 'pkg', 'deep'), { recursive: true })
+    writeFileSync(join(projectDir, 'pkg', 'a.txt'), 'a')
+    writeFileSync(join(projectDir, 'pkg', 'deep', 'b.txt'), 'b')
+    server.dirs.add('/var/www')
+    const result = await deploy.syncApply(project, target, '', [{ path: 'pkg', op: 'upload' }])
+    expect(result.ok).toBe(true)
+    expect(result.uploaded).toBe(1)
+    expect(server.files.get('/var/www/pkg/a.txt')?.data.toString('utf8')).toBe('a')
+    expect(server.files.get('/var/www/pkg/deep/b.txt')?.data.toString('utf8')).toBe('b')
+  })
+
+  it('syncApply rejects paths outside the compared root', async () => {
+    const { deploy, target, project, projectDir } = makeSyncService()
+    mkdirSync(join(projectDir, 'inside'))
+    writeFileSync(join(projectDir, 'secret.txt'), 'top secret')
+    server.dirs.add('/var/www')
+    const result = await deploy.syncApply(project, target, 'inside', [{ path: 'secret.txt', op: 'upload' }])
+    expect(result.ok).toBe(false)
+    expect(result.failures).toHaveLength(1)
+    expect(server.files.has('/var/www/secret.txt')).toBe(false)
   })
 })

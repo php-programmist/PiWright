@@ -175,6 +175,8 @@ import {
   DEPLOY_CHMOD_CHANNEL,
   DEPLOY_STAT_CHANNEL,
   DEPLOY_COPY_CHANNEL,
+  DEPLOY_COMPARE_CHANNEL,
+  DEPLOY_SYNC_APPLY_CHANNEL,
   SSH_LIST_DIR_CHANNEL,
   SSH_SECRET_STATUS_CHANNEL,
   SSH_SET_SECRET_CHANNEL,
@@ -226,7 +228,7 @@ import { chooseAttachment, putAttachment } from '../attachments/attachments'
 import { getSshService } from '../ssh/ssh-service'
 import { SshProjectFs } from '../fs/project-fs'
 import type { SshSecretInput, SshSecretStatus, SshServerEntry, SshListDirResult, SshOpResult, SshTestResult, FileReadResult } from '../../shared/ipc-contracts'
-import type { DbConnectionsResult, DbConnectionEntry, DbOpResult, DbPendingChange, DbQueryResult, DbSchemasResult, DbSecretInput, DbSubmitInput, DbSubmitPreviewResult, DbSubmitResult, DbTablesResult, DbTableDataInput, DbTableDataResult, DbTestResult, DeployOpResult, DeployStatResult, DeployTargetEntry, DeployTestResult } from '../../shared/ipc-contracts'
+import type { DbConnectionsResult, DbConnectionEntry, DbOpResult, DbPendingChange, DbQueryResult, DbSchemasResult, DbSecretInput, DbSubmitInput, DbSubmitPreviewResult, DbSubmitResult, DbTablesResult, DbTableDataInput, DbTableDataResult, DbTestResult, DeployCompareResult, DeployOpResult, DeployStatResult, DeploySyncApplyItem, DeploySyncApplyResult, DeployTargetEntry, DeployTestResult } from '../../shared/ipc-contracts'
 import type { DbService } from '../db/db-service'
 import { chooseSoundFile, readSoundFile, saveSoundFile } from '../sounds/sounds'
 import { sendTestTelegram } from '../notifications/telegram'
@@ -372,6 +374,17 @@ function isDeployTargetEntry(value: unknown): value is DeployTargetEntry {
     const m = item as Record<string, unknown>
     if (typeof m['local'] !== 'string' || typeof m['remote'] !== 'string') return false
     if (!m['remote'].startsWith('/')) return false
+  }
+  return true
+}
+
+function isSyncApplyItems(value: unknown): value is DeploySyncApplyItem[] {
+  if (!Array.isArray(value)) return false
+  for (const item of value) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) return false
+    const raw = item as Record<string, unknown>
+    if (typeof raw['path'] !== 'string' || raw['path'].length === 0) return false
+    if (raw['op'] !== 'upload' && raw['op'] !== 'download' && raw['op'] !== 'delete-remote' && raw['op'] !== 'delete-local' && raw['op'] !== 'none') return false
   }
   return true
 }
@@ -968,6 +981,22 @@ export function registerIpc(
       return { ok: false, error: 'Invalid deploy target' }
     }
     return deploy.copyPath(target, from, to)
+  })
+
+  router.handle(DEPLOY_COMPARE_CHANNEL, async (project: unknown, target: unknown, relPath: unknown): Promise<DeployCompareResult> => {
+    const deploy = notifications?.deploy
+    if (deploy === undefined || !isProjectEntry(project) || !isDeployTargetEntry(target) || typeof relPath !== 'string') {
+      return { ok: false, error: 'Invalid deploy target', rootRel: '', remoteRoot: '', rows: [] }
+    }
+    return deploy.compare(project, target, relPath)
+  })
+
+  router.handle(DEPLOY_SYNC_APPLY_CHANNEL, async (project: unknown, target: unknown, rootRel: unknown, items: unknown): Promise<DeploySyncApplyResult> => {
+    const deploy = notifications?.deploy
+    if (deploy === undefined || !isProjectEntry(project) || !isDeployTargetEntry(target) || typeof rootRel !== 'string' || !isSyncApplyItems(items)) {
+      return { ok: false, error: 'Invalid request', uploaded: 0, downloaded: 0, deletedRemote: 0, deletedLocal: 0, failures: [] }
+    }
+    return deploy.syncApply(project, target, rootRel, items)
   })
 
   router.handle(SESSIONS_LIST_CHANNEL, () => {

@@ -5,10 +5,11 @@
  *  события: onLocalWrite (редактор), onTurnEnd (git status), onCheckout (reflog-дифф).
  *  ssh-проекты не деплоятся (файлы уже на сервере). */
 import { promises as fs } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { join as joinPath, dirname as dirnamePath, posix, win32 } from 'node:path'
 import * as chokidar from 'chokidar'
 import type { SFTPWrapper } from 'ssh2'
-import type { DeployOpResult, DeployStatResult, DeployTargetEntry, FileReadResult, ProjectEntry, Settings, SshListDirResult, SshOpResult, SshServerEntry } from '../../shared/ipc-contracts'
+import type { DeployCompareResult, DeployCompareRow, DeployOpResult, DeployStatResult, DeploySyncApplyItem, DeploySyncApplyResult, DeployTargetEntry, FileReadResult, ProjectEntry, Settings, SshListDirResult, SshOpResult, SshServerEntry } from '../../shared/ipc-contracts'
 import { errorMessage } from '../../shared/errors'
 import { mapDeployPath, reverseMapDeployPath } from '../../shared/deploy-paths'
 import { SshProjectFs } from '../fs/project-fs'
@@ -21,6 +22,22 @@ const DEBOUNCE_MS = 1500
 const MAX_EDIT_BYTES = 2 * 1024 * 1024
 const WSL_POLL_INTERVAL_MS = 1500
 const WATCHER_IGNORES = ['**/.git/**', '**/node_modules/**', '**/.piwright/**']
+
+/** Сравнение папок: служебные каталоги не сравниваем (как вотчер деплоя). */
+const COMPARE_IGNORED = new Set(['.git', 'node_modules', '.piwright'])
+const MAX_COMPARE_ENTRIES = 20000
+/** Файлы больше этого размера не сравниваются по содержимому (только по размеру). */
+const MAX_HASH_BYTES = 5 * 1024 * 1024
+
+interface WalkEntry {
+  isDir: boolean
+  size: number
+  mtimeMs: number
+}
+
+function md5(buffer: Buffer): string {
+  return createHash('md5').update(buffer).digest('hex')
+}
 
 export { mapDeployPath } from '../../shared/deploy-paths'
 
@@ -269,6 +286,193 @@ export class DeployService {
       count += item.attrs.isDirectory() ? await this.getDir(sftp, remote, local) : await this.getFile(sftp, remote, local)
     }
     return count
+  }
+
+  /** Сравнение локального файла/папки с внешним хостом (PHPStorm Sync With Deployed).
+   *  relPath — rel от корня проекта ('' = весь проект); возвращает только различающиеся строки. */
+  async compare(project: ProjectEntry, target: DeployTargetEntry, relPath: string): Promise<DeployCompareResult> {
+    const empty: DeployCompareResult = { ok: false, error: null, rootRel: relPath, remoteRoot: '', rows: [] }
+    const remoteRoot = mapDeployPath(target.mappings, relPath)
+    if (remoteRoot === null) return { ...empty, error: 'Path is outside deploy mappings' }
+    const absRoot = resolveWithinRootHost(project.dir, relPath)
+    if (absRoot === null) return { ...empty, error: 'Path is outside project directory' }
+    const resolved = this.pfsFor(target)
+    if (resolved === null) return { ...empty, error: 'SSH server not found in settings' }
+    try {
+      const localSt = await fs.stat(absRoot)
+      const remoteSt = await resolved.pfs.stat(remoteRoot)
+      if (remoteSt === null) return { ...empty, error: `Remote folder not found: ${remoteRoot}` }
+      if (localSt.isFile() === remoteSt.isDir) {
+        return { ...empty, error: 'Local and remote entries have different types (file vs folder)' }
+      }
+      const counter = { count: 0 }
+      const local = new Map<string, WalkEntry>()
+      const remote = new Map<string, WalkEntry>()
+      if (localSt.isFile()) {
+        local.set('', { isDir: false, size: localSt.size, mtimeMs: localSt.mtimeMs })
+        remote.set('', { isDir: false, size: remoteSt.size, mtimeMs: remoteSt.mtimeMs })
+      } else {
+        await this.walkLocal(absRoot, '', local, counter)
+        if (counter.count > MAX_COMPARE_ENTRIES) return { ...empty, error: 'Too many files to compare' }
+        await this.walkRemote(resolved.pfs, remoteRoot, '', remote, counter)
+        if (counter.count > MAX_COMPARE_ENTRIES) return { ...empty, error: 'Too many files to compare' }
+      }
+      const rows = await this.mergeCompareRows(local, remote, absRoot, remoteRoot, resolved.pfs)
+      // path в строках — rel от корня проекта (guard'ы syncApply и чтение для diff в renderer).
+      for (const row of rows) {
+        if (relPath === '') continue
+        row.path = row.path === '' ? relPath : `${relPath}/${row.path}`
+      }
+      rows.sort((a, b) => (a.isDir === b.isDir ? a.path.localeCompare(b.path) : a.isDir ? -1 : 1))
+      return { ok: true, error: null, rootRel: relPath, remoteRoot, rows }
+    } catch (err) {
+      return { ...empty, error: errorMessage(err) }
+    }
+  }
+
+  /** Пакетное применение операций синхронизации; пути — rel от корня проекта внутри сравниваемого корня. */
+  async syncApply(project: ProjectEntry, target: DeployTargetEntry, rootRel: string, items: DeploySyncApplyItem[]): Promise<DeploySyncApplyResult> {
+    const result: DeploySyncApplyResult = { ok: true, error: null, uploaded: 0, downloaded: 0, deletedRemote: 0, deletedLocal: 0, failures: [] }
+    const remoteRoot = mapDeployPath(target.mappings, rootRel)
+    if (remoteRoot === null) return { ...result, ok: false, error: 'Path is outside deploy mappings' }
+    const absRoot = resolveWithinRootHost(project.dir, rootRel)
+    if (absRoot === null) return { ...result, ok: false, error: 'Path is outside project directory' }
+    const resolved = this.pfsFor(target)
+    if (resolved === null) return { ...result, ok: false, error: 'SSH server not found in settings' }
+    for (const item of items) {
+      if (item.op === 'none') continue
+      const withinRoot = rootRel === '' || item.path === rootRel || item.path.startsWith(`${rootRel}/`)
+      if (!withinRoot || mapDeployPath(target.mappings, item.path) === null) {
+        result.failures.push(`${item.path}: path is outside the compared root or deploy mappings`)
+        continue
+      }
+      try {
+        await this.applyOne(project, target, resolved.pfs, item, result)
+      } catch (err) {
+        result.failures.push(`${item.path}: ${errorMessage(err)}`)
+      }
+    }
+    result.ok = result.failures.length === 0
+    result.error = result.failures.length > 0 ? `${result.failures.length} operation(s) failed` : null
+    return result
+  }
+
+  private async applyOne(project: ProjectEntry, target: DeployTargetEntry, pfs: SshProjectFs, item: DeploySyncApplyItem, result: DeploySyncApplyResult): Promise<void> {
+    const remote = mapDeployPath(target.mappings, item.path)
+    const abs = resolveWithinRootHost(project.dir, item.path)
+    if (remote === null || abs === null) throw new Error('Path is outside deploy mappings')
+    const server = this.serverFor(target)
+    if (server === null) throw new Error('SSH server not found in settings')
+    const sftp = await this.ssh.sftp(server)
+    switch (item.op) {
+      case 'upload': {
+        const st = await fs.stat(abs)
+        if (st.isFile()) await this.putFile(sftp, abs, remote)
+        else await this.putDir(sftp, abs, remote)
+        result.uploaded++
+        break
+      }
+      case 'download': {
+        const st = await new Promise<{ isDirectory(): boolean }>((resolve, reject) =>
+          sftp.stat(remote, (err, s) => (err ? reject(err) : resolve(s)))
+        )
+        if (st.isDirectory()) await this.getDir(sftp, remote, abs)
+        else await this.getFile(sftp, remote, abs)
+        result.downloaded++
+        break
+      }
+      case 'delete-remote':
+        await pfs.rm(remote)
+        result.deletedRemote++
+        break
+      case 'delete-local':
+        await fs.rm(abs, { recursive: true, force: true })
+        result.deletedLocal++
+        break
+    }
+  }
+
+  private async walkLocal(absDir: string, relPrefix: string, out: Map<string, WalkEntry>, counter: { count: number }): Promise<void> {
+    for (const item of await fs.readdir(absDir, { withFileTypes: true })) {
+      if (COMPARE_IGNORED.has(item.name)) continue
+      if (++counter.count > MAX_COMPARE_ENTRIES) return
+      const rel = relPrefix === '' ? item.name : `${relPrefix}/${item.name}`
+      const abs = joinPath(absDir, item.name)
+      if (item.isDirectory()) {
+        out.set(rel, { isDir: true, size: 0, mtimeMs: 0 })
+        await this.walkLocal(abs, rel, out, counter)
+      } else {
+        try {
+          const st = await fs.stat(abs)
+          out.set(rel, { isDir: false, size: st.size, mtimeMs: st.mtimeMs })
+        } catch {
+          out.set(rel, { isDir: false, size: 0, mtimeMs: 0 })
+        }
+      }
+    }
+  }
+
+  private async walkRemote(pfs: SshProjectFs, remoteDir: string, relPrefix: string, out: Map<string, WalkEntry>, counter: { count: number }): Promise<void> {
+    for (const item of await pfs.readdir(remoteDir)) {
+      if (COMPARE_IGNORED.has(item.name)) continue
+      if (++counter.count > MAX_COMPARE_ENTRIES) return
+      const rel = relPrefix === '' ? item.name : `${relPrefix}/${item.name}`
+      if (item.isDir) {
+        out.set(rel, { isDir: true, size: 0, mtimeMs: 0 })
+        await this.walkRemote(pfs, `${remoteDir}/${item.name}`, rel, out, counter)
+      } else {
+        out.set(rel, { isDir: false, size: item.size, mtimeMs: item.mtimeMs })
+      }
+    }
+  }
+
+  /** Слияние двух деревьев: только различия. Файлы на обеих сторонах — по размеру, при равенстве — по содержимому (md5).
+   *  Содержимое односторонних папок не дублируется строками — папка уже в списке. */
+  private async mergeCompareRows(local: Map<string, WalkEntry>, remote: Map<string, WalkEntry>, absRoot: string, remoteRoot: string, pfs: SshProjectFs): Promise<DeployCompareRow[]> {
+    const paths = new Set([...local.keys(), ...remote.keys()])
+    const oneSidedDirs = new Set<string>()
+    for (const path of paths) {
+      const l = local.get(path)
+      const r = remote.get(path)
+      if ((l === undefined || r === undefined) && (l ?? r as WalkEntry).isDir) oneSidedDirs.add(path)
+    }
+    const underOneSidedDir = (path: string): boolean => {
+      for (const dir of oneSidedDirs) {
+        if (path.startsWith(`${dir}/`)) return true
+      }
+      return false
+    }
+    const rows: DeployCompareRow[] = []
+    for (const path of paths) {
+      if (underOneSidedDir(path)) continue
+      const l = local.get(path)
+      const r = remote.get(path)
+      if (l !== undefined && r !== undefined) {
+        if (l.isDir && r.isDir) continue
+        if (!l.isDir && !r.isDir && await this.filesEqual(absRoot, remoteRoot, path, pfs, l, r)) continue
+      }
+      rows.push({
+        path,
+        isDir: l !== undefined ? l.isDir : (r as WalkEntry).isDir,
+        localSize: l?.size ?? null,
+        localMtime: l?.mtimeMs ?? null,
+        remoteSize: r?.size ?? null,
+        remoteMtime: r?.mtimeMs ?? null,
+        status: l === undefined ? 'remote-only' : r === undefined ? 'local-only' : 'differ'
+      })
+    }
+    return rows
+  }
+
+  private async filesEqual(absRoot: string, remoteRoot: string, rel: string, pfs: SshProjectFs, l: WalkEntry, r: WalkEntry): Promise<boolean> {
+    if (l.size !== r.size) return false
+    if (l.size > MAX_HASH_BYTES) return true
+    try {
+      const [localBuf, remoteBuf] = await Promise.all([fs.readFile(joinPath(absRoot, rel)), pfs.readFile(`${remoteRoot}/${rel}`)])
+      return md5(localBuf) === md5(remoteBuf)
+    } catch {
+      return false
+    }
   }
 
   private async copyRemote(pfs: SshProjectFs, from: string, to: string): Promise<void> {

@@ -8,6 +8,7 @@ import { useChatStore } from '../stores/chat'
 import { parentTabKey, tabId, useCenterProject, useTabsStore, type ProjectTab, type TabKind } from '../stores/tabs'
 import { useFilesStore } from '../stores/files'
 import { useDeployStore } from '../stores/deploy'
+import { useDeploySyncStore } from '../stores/deploy-sync'
 import { useGitStore } from '../stores/git'
 import { useT } from '../lib/i18n'
 import { closeSessionAndSweepWorktree, makeSessionBackground } from '../lib/worktree-cleanup'
@@ -144,10 +145,18 @@ export const TAB_ICONS: Record<TabKind, React.JSX.Element> = {
       <path d="M3.8 8h2.4M10.8 6.8v2.4M9.6 8h2.4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
     </svg>
   ),
+  'deploy-sync': (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M4.5 6.5 2 4l2.5-2.5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M2 4h9.5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+      <path d="M11.5 9.5 14 12l-2.5 2.5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M14 12H4.5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    </svg>
+  ),
 }
 
 export function tabLabel(tab: ProjectTab, t: T): string {
-  if (tab.kind === 'file' || tab.kind === 'diff' || tab.kind === 'tool-diff' || tab.kind === 'remote-file' || tab.kind === 'remote-diff') return tab.title ?? baseName(tab.path ?? '')
+  if (tab.kind === 'file' || tab.kind === 'diff' || tab.kind === 'tool-diff' || tab.kind === 'remote-file' || tab.kind === 'remote-diff' || tab.kind === 'deploy-sync') return tab.title ?? baseName(tab.path ?? '')
   if (tab.kind === 'transcript') return tab.title ?? baseName(tab.path ?? '')
   if (tab.kind === 'kanban') return tab.title ?? t('Kanban')
   if (tab.kind === 'task') return tab.title ?? t('Task')
@@ -174,6 +183,7 @@ function typeLabel(kind: MenuState['kind'], t: T): string {
     case 'deploy-settings': return t('Remote host')
     case 'remote-file': return t('Remote files')
     case 'remote-diff': return t('Diffs')
+    case 'deploy-sync': return t('Sync')
     case 'transcript': return t('Transcripts')
   }
 }
@@ -185,6 +195,7 @@ export function TabBar(): React.JSX.Element | null {
   const activeAll = useSessionsStore((s) => s.active)
   const backgroundSessions = useSessionsStore((s) => s.settings?.backgroundSessions ?? false)
   const chatHosts = useChatStore((s) => s.hosts)
+  const deploySyncStates = useDeploySyncStore((s) => s.byTab)
   const entry = useTabsStore((s) => (s.activeProjectKey !== null ? s.byProject[s.activeProjectKey] : undefined))
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [wtCreating, setWtCreating] = useState(false)
@@ -270,6 +281,7 @@ export function TabBar(): React.JSX.Element | null {
   const closeTabById = (tab: ProjectTab): void => {
     if (tab.kind === 'file') useFilesStore.getState().closeContent(tab.project, tab.path ?? '')
     if (tab.kind === 'remote-file') useDeployStore.getState().closeRemoteFile(tab.connectionId ?? '', tab.path ?? '')
+    if (tab.kind === 'deploy-sync') useDeploySyncStore.getState().reset(tabId(tab))
     if (tab.kind === 'diff' && tab.hash === undefined) {
       const git = useGitStore.getState()
       if (git.selectedPath === tab.path) git.closeFile()
@@ -339,6 +351,9 @@ export function TabBar(): React.JSX.Element | null {
       }}
     >
       <span className="tab-icon">{TAB_ICONS[tab.kind]}</span>
+      {tab.kind === 'deploy-sync' && deploySyncStates[tabId(tab)] !== undefined && (
+        <span className={`tab-dot sync-${deploySyncStates[tabId(tab)].phase}`} title={deploySyncStates[tabId(tab)].phase} />
+      )}
       <span className="tab-name">{tabLabel(tab, t)}</span>
       <button
         className="icon tab-close"
