@@ -15,6 +15,11 @@
  *  После рестарта петля восстанавливается из настроек на паузе (reason 'paused'): настройки
  *  серии сохранены, но цикл не продолжается сам — второе приложение/вкладка не шлёт check-промпт
  *  в сессию, чей ход мог завершиться в другом экземпляре. Продолжение — вручную (resume()).
+ *  Stop юзера (abort) при активной петле — тоже пауза (pause()): ход прерывается, спавн не
+ *  происходит. Продолжение — resume() или любой промпт юзера: его ход на паузе помечается
+ *  resumePending, и по завершении петля открывает новую итерацию с ИСХОДНЫМ промптом серии —
+ *  уточняющие промпты в последующие итерации не попадают и эвристику «ход без инструментов»
+ *  не проходят. Повторный Stop во время уточняющего хода снимает ожидающееся возобновление.
  *  Спавн в worktree-сессии: перед create ветка worktree синкается merge'ем с базовой (ветка
  *  корневого checkout'а), а промпт итерации получает префикс «ты в worktree …» — без этого
  *  агент с чистым контекстом видит устаревший код и создаёт свой worktree.
@@ -87,6 +92,10 @@ interface LoopState {
   /** Состояние восстановлено (детач-аттач/рестарт) и ждёт первого статуса сессии, чтобы
    *  решить: ход ещё идёт (дослеживаем) или уже завершился в фоне (продолжаем цикл). */
   pendingAttach: boolean
+  /** Ход на паузе возобновляет петлю: по его завершении спавнится итерация с исходным промптом.
+   *  Ставится turn_start'ом промпта юзера на паузе или resume(); снимается Stop'ом и тратится
+   *  разрешением хода в proceedTurnEnd. */
+  resumePending: boolean
 }
 
 export class LoopController {
@@ -140,7 +149,8 @@ export class LoopController {
       baseName: cleanLoopTitle(host.displayTitle),
       lastHostId: hostId,
       lastSessionFile: host.sessionFilePath,
-      pendingAttach: false
+      pendingAttach: false,
+      resumePending: false
     }
     this.states.set(hostId, state)
     this.emitState(hostId, state, null)
@@ -160,6 +170,27 @@ export class LoopController {
     return this.info(state)
   }
 
+  /** Пауза петли при Stop юзера: ход прерывается (abort уходит следом), спавн следующей
+   *  итерации не происходит. Состояние серии сохраняется (в т.ч. в настройках — как пауза
+   *  после рестарта). Повторный Stop на паузе (во время уточняющего хода) снимает
+   *  ожидающееся возобновление — петля остаётся на паузе. */
+  pause(hostId: string): LoopInfo | null {
+    const state = this.states.get(hostId)
+    if (state === undefined) return null
+    if (!state.active) {
+      state.resumePending = false
+      return this.info(state)
+    }
+    this.clearCheckTimer(state)
+    this.clearResolveWatchdog(state)
+    state.active = false
+    state.reason = 'paused'
+    state.resumePending = false
+    this.emitState(hostId, state, null)
+    this.persistNow()
+    return this.info(state)
+  }
+
   setRemaining(hostId: string, remaining: number): LoopInfo | null {
     const state = this.states.get(hostId)
     if (state === undefined) return null
@@ -174,8 +205,9 @@ export class LoopController {
     return state === undefined ? null : this.info(state)
   }
 
-  /** Ручное продолжение петли после паузы (рестарт приложения): настройки серии сохранены,
-   *  цикл продолжится после завершения следующего хода этой сессии. Ход уже идёт — дослеживаем
+  /** Ручное продолжение петли после паузы (Stop юзера или рестарт приложения): настройки серии
+   *  сохранены, цикл продолжится после завершения следующего хода этой сессии — он помечается
+   *  resumePending и открывает новую итерацию с исходным промптом. Ход уже идёт — дослеживаем
    *  его как рабочий (оптимистично: с инструментами, turn_start петля не видела). */
   resume(hostId: string): LoopInfo | null {
     const state = this.states.get(hostId)
@@ -183,6 +215,7 @@ export class LoopController {
     if (state.active) return this.info(state)
     state.active = true
     state.reason = null
+    state.resumePending = true
     const status = this.piHost.get(hostId)?.lastStatus?.()
     if (status?.state === 'streaming' || status?.state === 'waiting') {
       state.workTurnOpen = true
@@ -350,6 +383,9 @@ export class LoopController {
       state.turnEndHandled = false
       state.turnEndPending = false
       state.turnError = null
+      // Промпт юзера на паузе возобновляет петлю по завершении хода (уточняющий промпт
+      // в серию не попадает — итерация спавнится с исходным промптом).
+      if (!state.active && state.reason === 'paused') state.resumePending = true
       return
     }
     if (event.type === 'subagents_activity') {
@@ -418,6 +454,41 @@ export class LoopController {
       state.workTurnOpen = false
       state.checkingCondition = false
       if (state.active) this.stopLoop(hostId, state, 'turn-error')
+      return
+    }
+    // Ход, помеченный на возобновление (промпт юзера на паузе / ход после resume()): петля
+    // продолжается спавном новой итерации с исходным промптом — без эвристики «ход без
+    // инструментов» и без check-промпта; loop_stop агента в этом ходе всё ещё останавливает
+    // петлю (условие выхода выполнено), лимит итераций и короткое замыкание действуют.
+    if (state.resumePending) {
+      state.resumePending = false
+      state.turnEndHandled = true
+      state.workTurnOpen = false
+      state.checkingCondition = false
+      // Спавн с паузы требует активного состояния (spawnCreated отменяет неактивные) — петля возобновляется.
+      state.active = true
+      state.reason = null
+      if (state.stopRequested) {
+        this.stopLoop(hostId, state, 'exit')
+        return
+      }
+      if (state.remaining <= 0) {
+        this.stopLoop(hostId, state, 'max')
+        return
+      }
+      if (this.isShortCircuit(state)) {
+        this.stopLoop(hostId, state, 'short-circuit')
+        return
+      }
+      this.spawnNext(hostId, state)
+      return
+    }
+    // Пауза (Stop юзера / рестарт): конец прерванного хода спавна не делает, петля ждёт
+    // resume() или промпт юзера.
+    if (!state.active && state.reason === 'paused') {
+      state.turnEndHandled = true
+      state.workTurnOpen = false
+      state.checkingCondition = false
       return
     }
     // turnEndHandled ставится только в точках разрешения хода (стоп/спавн/отправка check) —
@@ -724,7 +795,8 @@ export class LoopController {
       baseName: saved.baseName,
       lastHostId: '',
       lastSessionFile: saved.sessionFile,
-      pendingAttach: false
+      pendingAttach: false,
+      resumePending: false
     }
   }
 }

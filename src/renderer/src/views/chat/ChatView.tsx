@@ -355,7 +355,10 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
   const loopEnabled = chat?.loopEnabled ?? false
   const loopMax = chat?.loopMax ?? 20
   const loopActive = loop?.active ?? false
-  const loopChecked = loopActive || loopEnabled
+  // Петля на паузе (Stop юзера/рестарт): серия сохранена, промпт юзера возобновит её.
+  const pausedLoop = loop !== null && !loopActive && loop.reason === 'paused'
+  // Галка = «петля есть»: активна, на паузе или намерение старта новой.
+  const loopChecked = loopActive || pausedLoop || loopEnabled
   const loopSplit = loopsEnabled && loopEnabled && !loopActive
   const toggleTelegram = useSessionsStore((s) => s.toggleTelegram)
   const toggleShare = useSessionsStore((s) => s.toggleShare)
@@ -778,7 +781,8 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
     const text = input.trim()
     if (text.length === 0) return
     setDismissedError(null)
-    const startingLoop = !streaming && loopsEnabled && loopEnabled && !loopActive
+    // Пауза петли — промпт не стартует новую петлю, а возобновляет текущую (исходный промпт серии).
+    const startingLoop = !streaming && loopsEnabled && loopEnabled && !loopActive && !pausedLoop
     setInput('')
     const images = pendingImages.map((img) => img.name)
     setPendingImages([])
@@ -867,7 +871,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
   const schedulePrompt = async (trigger: ScheduledTrigger): Promise<void> => {
     const text = input.trim()
     if (text.length === 0 || activeHostId === null) return
-    const startingLoop = !streaming && loopsEnabled && loopEnabled && !loopActive
+    const startingLoop = !streaming && loopsEnabled && loopEnabled && !loopActive && !pausedLoop
     const ok = await useScheduledStore.getState().schedule({
       targetHostId: activeHostId,
       text,
@@ -1015,6 +1019,12 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
       void window.piwright.loopStop(activeHostId)
       return
     }
+    // Снятая галка на паузе — убрать петлю совсем (как ×), а не только намерение.
+    if (pausedLoop) {
+      void window.piwright.loopStop(activeHostId)
+      setLoopEnabled(activeHostId, false)
+      return
+    }
     setLoopEnabled(activeHostId, !loopEnabled)
   }
   const changeLoopMax = (raw: string): void => {
@@ -1101,7 +1111,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
       )}
       {loop !== null && !loopActive && loop.reason === 'paused' && (
         <>
-          <span className="loop-stopped-text">{t('Loop paused after restart')}</span>
+          <span className="loop-stopped-text">{t('Loop paused')}</span>
           <button
             className="loop-resume"
             onClick={() => void window.piwright.loopResume(activeHostId)}
@@ -1111,7 +1121,10 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
           <button
             className="loop-discard"
             title={t('Discard loop')}
-            onClick={() => void window.piwright.loopStop(activeHostId)}
+            onClick={() => {
+              void window.piwright.loopStop(activeHostId)
+              setLoopEnabled(activeHostId, false)
+            }}
           >
             ×
           </button>

@@ -409,9 +409,13 @@ export class RemoteBridge {
       case 'loop_set_remaining':
         this.loopSetRemaining(socket, frame)
         return
-      case 'abort':
+      case 'abort': {
+        // Stop (в т.ч. с телефона) при активной петле — пауза, а не продолжение серии.
+        const abortTarget = this.sessionFor(socket)
+        if (abortTarget !== undefined) this.loops?.pause(abortTarget.host.id)
         this.forwardCommand(socket, frame, 'abort')
         return
+      }
       case 'ui_response':
         this.resolveUi(socket, frame)
         return

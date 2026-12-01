@@ -114,7 +114,7 @@ const RU = {
   "3 iterations in a row faster than 10 seconds": "3 итерации подряд быстрее 10 секунд",
   "failed to start the next iteration": "не удалось запустить следующую итерацию",
   "the turn ended with an error": "ход завершился ошибкой",
-  "paused after app restart": "на паузе после перезапуска приложения",
+  "Loop paused": "Петля на паузе",
   "stopped: {reason}": "остановлена: {reason}",
   "active": "активна",
   "Default": "По умолчанию",
@@ -1724,7 +1724,7 @@ const LOOP_REASON_KEY = {
   "short-circuit": "3 iterations in a row faster than 10 seconds",
   error: "failed to start the next iteration",
   "turn-error": "the turn ended with an error",
-  paused: "paused after app restart"
+  paused: "Loop paused"
 };
 
 function onLoopState(frame) {
@@ -1748,7 +1748,7 @@ function applyLoopUi() {
   if (loopInfo && !active && loopInfo.reason) {
     loopInfoLabel.textContent =
       loopInfo.reason === "paused"
-        ? t("paused after app restart")
+        ? t("Loop paused")
         : t("stopped: {reason}", { reason: t(LOOP_REASON_KEY[loopInfo.reason] || loopInfo.reason) });
   } else if (active) {
     loopInfoLabel.textContent = t("active");

@@ -772,19 +772,19 @@ describe('LoopController worktree sessions (branch sync + prompt notice)', () =>
     expect(checks).toHaveLength(0)
     expect(created).toHaveLength(0)
     expect(controller.resume('host-9')).toMatchObject({ active: true, reason: null })
+    // Ход после resume() — возобновляющий: итерация спавнится напрямую с исходным промптом,
+    // без check-промпта и без эвристики «ход без инструментов».
     for (const m of turnWithTool('host-9')) controller.onEvent(m)
     await flush()
-    expect(checks).toHaveLength(1)
-    expect(checks[0]).toContain(EXIT)
-    for (const m of turnWithoutTool('host-9')) controller.onEvent(m)
-    await flush()
+    expect(checks).toHaveLength(0)
     expect(created).toHaveLength(1)
+    expect(created[0].prompts[0]).toBe('do the task')
     expect(created[0].renames).toEqual(['base (3)'])
     expect(loopState(controller, created[0].id)).toMatchObject({ active: true, remaining: 3 })
   })
 
-  it('resume during a streaming turn tracks it as the working turn', async () => {
-    const { piHost, checks } = fakePiHost([], 'streaming', undefined, LOOP_FILE)
+  it('resume during a streaming turn tracks it and spawns the next iteration on its end', async () => {
+    const { piHost, checks, created } = fakePiHost([], 'streaming', undefined, LOOP_FILE)
     const { emit } = collector()
     const saved: PersistedLoop = {
       sessionFile: LOOP_FILE,
@@ -800,8 +800,11 @@ describe('LoopController worktree sessions (branch sync + prompt notice)', () =>
     controller.resume('host-1')
     controller.onEvent(ev('host-1', { type: 'turn_end' }))
     await flush()
-    expect(checks).toHaveLength(1)
-    expect(loopState(controller, 'host-1')).toMatchObject({ active: true })
+    expect(checks).toHaveLength(0)
+    expect(created).toHaveLength(1)
+    expect(created[0].prompts[0]).toBe('p')
+    expect(loopState(controller, 'host-1')).toBeNull()
+    expect(loopState(controller, created[0].id)).toMatchObject({ active: true })
   })
 
   it('paused loop stays persisted until resumed or discarded', () => {
@@ -928,5 +931,161 @@ describe('LoopController worktree sessions (branch sync + prompt notice)', () =>
       { hostId: 'host-1', info: { active: true, remaining: 5, reason: null } },
       { hostId: 'host-3', info: { active: false, remaining: 2, reason: 'user' } }
     ])
+  })
+})
+
+describe('LoopController pause on stop (c-928cb7a9)', () => {
+  const LOOP_FILE = 'C:\\proj\\.pi\\s.json'
+
+  /** Рабочий ход, прерванный Stop'ом: turn_start + инструмент, затем pause() и turn_end. */
+  function abortedTurn(controller: LoopController, hostId: string): void {
+    controller.onEvent(ev(hostId, { type: 'turn_start' }))
+    controller.onEvent(ev(hostId, { type: 'tool_start', call: { id: 't1', name: 'read', args: {}, parentToolCallId: null } }))
+    controller.pause(hostId)
+    controller.onEvent(ev(hostId, { type: 'turn_end' }))
+  }
+
+  it('pause() on stop: the aborted turn end does not spawn the next iteration', async () => {
+    const { piHost, created } = fakePiHost()
+    const { emit } = collector()
+    const controller = new LoopController(piHost, emit, undefined, GRACE_MS)
+    controller.start('host-1', 'original prompt', 5, EXIT)
+    abortedTurn(controller, 'host-1')
+    await flush()
+    expect(created).toHaveLength(0)
+    expect(loopState(controller, 'host-1')).toMatchObject({ active: false, remaining: 5, reason: 'paused' })
+  })
+
+  it('prompt on the paused loop resumes it: the iteration spawns with the original prompt', async () => {
+    const { piHost, created } = fakePiHost()
+    const { emit } = collector()
+    const controller = new LoopController(piHost, emit, undefined, GRACE_MS)
+    controller.start('host-1', 'original prompt', 5, EXIT)
+    abortedTurn(controller, 'host-1')
+    for (const m of turnWithTool('host-1')) controller.onEvent(m)
+    await flush()
+    expect(created).toHaveLength(1)
+    expect(created[0].prompts[0]).toBe('original prompt')
+    expect(created[0].renames).toEqual(['base (2)'])
+    expect(loopState(controller, created[0].id)).toMatchObject({ active: true, remaining: 4 })
+    expect(loopState(controller, 'host-1')).toBeNull()
+  })
+
+  it('clarifying turn without tool calls still continues the loop (no agent stop)', async () => {
+    const { piHost, created } = fakePiHost()
+    const { emit } = collector()
+    const controller = new LoopController(piHost, emit, undefined, GRACE_MS)
+    controller.start('host-1', 'original prompt', 5, EXIT)
+    abortedTurn(controller, 'host-1')
+    for (const m of turnWithoutTool('host-1')) controller.onEvent(m)
+    await flush()
+    expect(created).toHaveLength(1)
+    expect(created[0].prompts[0]).toBe('original prompt')
+  })
+
+  it('loop_stop in the clarifying turn stops the loop with reason exit', async () => {
+    const { piHost, created } = fakePiHost()
+    const { emit } = collector()
+    const controller = new LoopController(piHost, emit, undefined, GRACE_MS)
+    controller.start('host-1', 'p', 5, EXIT)
+    abortedTurn(controller, 'host-1')
+    controller.onEvent(ev('host-1', { type: 'turn_start' }))
+    controller.onEvent(ev('host-1', { type: 'tool_start', call: { id: 't2', name: 'loop_stop', args: {}, parentToolCallId: null } }))
+    controller.onEvent(ev('host-1', { type: 'turn_end' }))
+    await flush()
+    expect(created).toHaveLength(0)
+    expect(loopState(controller, 'host-1')).toMatchObject({ active: false, reason: 'exit' })
+  })
+
+  it('clarifying turn with a model error keeps the loop paused', async () => {
+    const { piHost, created } = fakePiHost()
+    const { emit } = collector()
+    const controller = new LoopController(piHost, emit, undefined, GRACE_MS)
+    controller.start('host-1', 'original prompt', 5, EXIT)
+    abortedTurn(controller, 'host-1')
+    controller.onEvent(ev('host-1', { type: 'turn_start' }))
+    controller.onEvent(ev('host-1', { type: 'turn_end', error: 'boom' }))
+    await flush()
+    expect(created).toHaveLength(0)
+    expect(loopState(controller, 'host-1')).toMatchObject({ active: false, reason: 'paused' })
+    // Следующий промпт юзера после починки — петля возобновляется.
+    for (const m of turnWithTool('host-1')) controller.onEvent(m)
+    await flush()
+    expect(created).toHaveLength(1)
+    expect(created[0].prompts[0]).toBe('original prompt')
+  })
+
+  it('stop during the clarifying turn cancels the pending resume', async () => {
+    const { piHost, created } = fakePiHost()
+    const { emit } = collector()
+    const controller = new LoopController(piHost, emit, undefined, GRACE_MS)
+    controller.start('host-1', 'p', 5, EXIT)
+    abortedTurn(controller, 'host-1')
+    controller.onEvent(ev('host-1', { type: 'turn_start' }))
+    controller.onEvent(ev('host-1', { type: 'tool_start', call: { id: 't1', name: 'read', args: {}, parentToolCallId: null } }))
+    controller.pause('host-1')
+    controller.onEvent(ev('host-1', { type: 'turn_end' }))
+    await flush()
+    expect(created).toHaveLength(0)
+    expect(loopState(controller, 'host-1')).toMatchObject({ active: false, reason: 'paused' })
+  })
+
+  it('resume() waits for the user prompt: the next turn spawns the original prompt', async () => {
+    const { piHost, created } = fakePiHost()
+    const { emit } = collector()
+    const controller = new LoopController(piHost, emit, undefined, GRACE_MS)
+    controller.start('host-1', 'original prompt', 5, EXIT)
+    abortedTurn(controller, 'host-1')
+    expect(controller.resume('host-1')).toMatchObject({ active: true, reason: null })
+    await flush()
+    expect(created).toHaveLength(0)
+    for (const m of turnWithoutTool('host-1')) controller.onEvent(m)
+    await flush()
+    expect(created).toHaveLength(1)
+    expect(created[0].prompts[0]).toBe('original prompt')
+  })
+
+  it('resume turn spawns directly even with an exit condition (check skipped)', async () => {
+    const { piHost, created, checks } = fakePiHost()
+    const { emit } = collector()
+    const controller = new LoopController(piHost, emit, undefined, GRACE_MS)
+    controller.start('host-1', 'original prompt', 5, EXIT)
+    abortedTurn(controller, 'host-1')
+    controller.resume('host-1')
+    for (const m of turnWithTool('host-1')) controller.onEvent(m)
+    await flush()
+    expect(checks).toHaveLength(0)
+    expect(created).toHaveLength(1)
+    expect(created[0].prompts[0]).toBe('original prompt')
+  })
+
+  it('resume turn with the exhausted limit stops with reason max', async () => {
+    const { piHost, created } = fakePiHost()
+    const { emit } = collector()
+    const controller = new LoopController(piHost, emit, undefined, GRACE_MS)
+    controller.start('host-1', 'p', 1, '')
+    for (const m of turnWithTool('host-1')) controller.onEvent(m)
+    await flush()
+    expect(created).toHaveLength(1)
+    const second = created[0].id
+    expect(loopState(controller, second)).toMatchObject({ active: true, remaining: 0 })
+    abortedTurn(controller, second)
+    for (const m of turnWithoutTool(second)) controller.onEvent(m)
+    await flush()
+    expect(created).toHaveLength(1)
+    expect(loopState(controller, second)).toMatchObject({ active: false, reason: 'max' })
+  })
+
+  it('pause() keeps the loop persisted under the same session file', () => {
+    const { piHost } = fakePiHost([], 'idle', undefined, LOOP_FILE)
+    const { emit } = collector()
+    const persisted: PersistedLoop[][] = []
+    const controller = new LoopController(piHost, emit, undefined, GRACE_MS, undefined, undefined, (loops) => {
+      persisted.push(loops)
+    })
+    controller.start('host-1', 'p', 5, EXIT)
+    controller.pause('host-1')
+    expect(persisted.at(-1)).toHaveLength(1)
+    expect(persisted.at(-1)?.[0]).toMatchObject({ sessionFile: LOOP_FILE, prompt: 'p' })
   })
 })

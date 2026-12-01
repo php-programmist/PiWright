@@ -1210,6 +1210,8 @@ export function registerIpc(
   router.handle(SESSION_ABORT_CHANNEL, (hostId: unknown) => {
     const h = host(piHost, hostId)
     if (h === null) return { ok: false, error: 'Session not found' }
+    // Stop юзера при активной петле — пауза: ход прерывается, следующая итерация не спавнится.
+    if (typeof hostId === 'string') loops.pause(hostId)
     return h.abort()
   })
 
