@@ -827,7 +827,16 @@ const RU: Record<string, string> = {
   "Rebase '{current}' on '{target}'": "Rebase '{current}' on '{target}'",
   "Checkout '{target}' and Rebase onto '{current}'": "Checkout '{target}' и Rebase onto '{current}'",
   'Rebase the current branch onto {target}': 'Перебазировать текущую ветку на {target}',
-  'Checkout {target} and rebase it onto the current branch': 'Переключиться на {target} и перебазировать её на текущую ветку'
+  'Checkout {target} and rebase it onto the current branch': 'Переключиться на {target} и перебазировать её на текущую ветку',
+  'Handoff to a new session': 'Передать эстафету в новую сессию',
+  'Handoff': 'Передать',
+  'What to hand off (optional) — empty: the agent composes the handoff prompt itself': 'Что передать (необязательно) — пусто: агент сам составит промпт передачи',
+  'Model': 'Модель',
+  'Thinking level': 'Уровень мышления',
+  'Project': 'Проект',
+  'Default for the model': 'По умолчанию для модели',
+  'interrupt after the current step and hand off': 'прервать после текущего шага и передать задачу',
+  'wait for the current turn to finish, then hand off': 'дождаться завершения текущего хода и передать задачу'
 }
 
 export type TFunc = (key: string, vars?: Record<string, string | number>) => string

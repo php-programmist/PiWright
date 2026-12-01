@@ -1,4 +1,4 @@
-﻿import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { ChildProcess } from 'node:child_process'
 import { PiHost } from '../src/main/pi/pi-host'
 import type { PiBackend } from '../src/main/pi/backends/types'
@@ -64,7 +64,8 @@ function makePiHost(
     () => SETTINGS,
     {
       onStatus: (s) => statuses.push(s),
-      onEvent: (m) => events.push(m)
+      onEvent: (m) => events.push(m),
+      onHandoffRequest: () => {}
     },
     async () => created,
     async () => [],
@@ -184,7 +185,7 @@ describe('PiHost', () => {
     }
     const piHost = new PiHost(
       () => SETTINGS,
-      { onStatus: (s) => statuses.push(s), onEvent: (m) => events.push(m) },
+      { onStatus: (s) => statuses.push(s), onEvent: (m) => events.push(m), onHandoffRequest: () => {} },
       async () => ({ backend, error: null }),
       async () => []
     )
@@ -474,7 +475,7 @@ describe('PiHost', () => {
     const created: CreateBackendResult = { backend, error: null }
     const piHost = new PiHost(
       () => SETTINGS,
-      { onStatus: () => {}, onEvent: () => {} },
+      { onStatus: () => {}, onEvent: () => {}, onHandoffRequest: () => {} },
       async () => created,
       async () => [],
       null,
@@ -536,7 +537,7 @@ describe('PiHost', () => {
     const created: CreateBackendResult = { backend, error: null }
     const piHost = new PiHost(
       () => SETTINGS,
-      { onStatus: () => {}, onEvent: () => {} },
+      { onStatus: () => {}, onEvent: () => {}, onHandoffRequest: () => {} },
       async () => created,
       async () => [],
       null,

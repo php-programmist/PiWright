@@ -2,6 +2,7 @@
  *  По плану §2 — `PiHost`. Renderer'у уходят статусы и события, помеченные hostId. */
 import type { ExtensionDialog } from '../../shared/agent-events'
 import type { BackendMode, HostRef, PiEventMessage, PiStatus, ProjectEntry, SavedSessionTab, Settings } from '../../shared/ipc-contracts'
+import type { HandoffSignal } from '../../shared/agent-events'
 import type { PiModelInfo } from '../../shared/protocol-types'
 import { SessionHost } from './session-host'
 import type { SessionHostListener } from './session-host'
@@ -11,6 +12,7 @@ import type { CodeCheckpoints } from '../git/code-checkpoints'
 export interface PiHostSink {
   onStatus(status: PiStatus): void
   onEvent(message: PiEventMessage): void
+  onHandoffRequest(hostId: string, project: ProjectEntry, signal: HandoffSignal): void
 }
 
 export class PiHost {
@@ -45,7 +47,11 @@ export class PiHost {
   ) {}
 
   /** Переопределение последнего выбора пользователя — петля копирует модель/уровень родителя. */
-  create(project: ProjectEntry, sessionFile?: string | null, overrides?: { model?: string | null; thinkingLevel?: string | null }): SessionHost {
+  create(
+    project: ProjectEntry,
+    sessionFile?: string | null,
+    overrides?: { model?: string | null; thinkingLevel?: string | null; parentSessionFile?: string | null }
+  ): SessionHost {
     const seed = this.catalogs.get(project.kind)
     const settings = this.getSettings()
     const listener: SessionHostListener = {
@@ -53,7 +59,8 @@ export class PiHost {
         if (status.models.length > 0) this.catalogs.set(project.kind, { models: status.models, thinkingLevels: status.thinkingLevels })
         this.sink.onStatus(status)
       },
-      onEvent: (event) => this.sink.onEvent({ hostId: host.id, event })
+      onEvent: (event) => this.sink.onEvent({ hostId: host.id, event }),
+      onHandoffRequest: (signal) => this.sink.onHandoffRequest(host.id, project, signal)
     }
     const host = new SessionHost(this.getSettings, listener, project, {
       sessionFile,
@@ -62,6 +69,7 @@ export class PiHost {
       checkpoints: this.checkpoints ?? null,
       seedModels: seed?.models,
       seedThinkingLevels: seed?.thinkingLevels,
+      parentSessionFile: overrides?.parentSessionFile,
       // Возобновлённая сессия несёт свою модель/уровень в файле сессии — последний выбор только для новых.
       initialModel: sessionFile == null ? overrides?.model ?? settings.lastModel : null,
       // Уровень — из явного override, затем из запомненного за этой моделью, затем глобальный последний.
@@ -119,7 +127,8 @@ export class PiHost {
         if (status.models.length > 0) this.catalogs.set(parent.project.kind, { models: status.models, thinkingLevels: status.thinkingLevels })
         this.sink.onStatus(status)
       },
-      onEvent: (event) => this.sink.onEvent({ hostId: host.id, event })
+      onEvent: (event) => this.sink.onEvent({ hostId: host.id, event }),
+      onHandoffRequest: (signal) => this.sink.onHandoffRequest(host.id, parent.project, signal)
     }
     const host = new SessionHost(this.getSettings, listener, parent.project, {
       sessionFile,

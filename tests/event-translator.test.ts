@@ -6,7 +6,7 @@ import { parseInbound } from '../src/main/pi/rpc'
 import { PiEventTranslator } from '../src/main/pi/event-translator'
 import type { StreamListener } from '../src/main/pi/event-translator'
 import { compactionSummaryText } from '../src/shared/agent-events'
-import type { AgentRetryEnd, AgentRetryStart, CompactionEnd, ToolCall, ToolResult, TurnUsage } from '../src/shared/agent-events'
+import type { AgentRetryEnd, AgentRetryStart, CompactionEnd, HandoffSignal, ToolCall, ToolResult, TurnUsage } from '../src/shared/agent-events'
 import type { PiJsonObject } from '../src/shared/protocol-types'
 
 /** Порт PiEventTranslatorTest.kt: записанный ход живого pi + синтетические сценарии. */
@@ -87,6 +87,10 @@ class Recorder implements StreamListener {
 
   onSubagentsActivity(kind: 'started' | 'completed' | 'workflow_started' | 'workflow_settled' | 'disposed', id: string | null): void {
     this.calls.push(`subagents:${kind}:${id ?? 'null'}`)
+  }
+
+  onHandoffRequest(signal: HandoffSignal): void {
+    this.calls.push(`handoff:${signal.model ?? 'null'}:${signal.prompt}`)
   }
 }
 
@@ -266,6 +270,18 @@ describe('PiEventTranslator', () => {
       '{"type":"entry_appended","entry":{"type":"message"}}'
     ])
     expect(recorder.calls).toEqual(['subagents:started:a1', 'subagents:completed:a1', 'subagents:disposed:null'])
+  })
+
+  it('handoff entries (entry_appended) become onHandoffRequest', () => {
+    const recorder = new Recorder()
+    feed(new PiEventTranslator(recorder), [
+      '{"type":"entry_appended","entry":{"type":"custom","customType":"piwright:handoff","data":{"prompt":"do X","model":"p/m","thinkingLevel":"high","project":null}}}',
+      // без промпта — игнор
+      '{"type":"entry_appended","entry":{"type":"custom","customType":"piwright:handoff","data":{"model":"p/m"}}}',
+      // чужой customType — игнор
+      '{"type":"entry_appended","entry":{"type":"custom","customType":"piwright:other","data":{"prompt":"y"}}}'
+    ])
+    expect(recorder.calls).toEqual(['handoff:p/m:do X'])
   })
 
   it('unknown context window skips usage updates but keeps context tokens for the result', () => {

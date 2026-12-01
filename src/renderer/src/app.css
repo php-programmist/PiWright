@@ -4828,6 +4828,68 @@ pre.code-block {
   background: var(--hover);
 }
 
+.handoff-box {
+  background: var(--panel-bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 14px;
+  width: 460px;
+  max-width: calc(100vw - 48px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.handoff-prompt {
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  color: var(--text);
+  padding: 6px 8px;
+  font-size: 13px;
+  font-family: inherit;
+  resize: vertical;
+  min-height: 64px;
+  outline: none;
+}
+
+.handoff-prompt:focus {
+  border-color: var(--accent);
+}
+
+.handoff-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--text-dim, var(--text));
+}
+
+.handoff-field > span {
+  width: 110px;
+  flex: none;
+}
+
+.handoff-field .model-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.handoff-behavior {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.handoff-behavior label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
 .files-rename-actions button.primary {
   background: var(--accent);
   border-color: var(--accent);

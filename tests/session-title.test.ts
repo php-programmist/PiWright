@@ -73,7 +73,8 @@ function makeHost(children: ScriptedChild[]): {
   const spawnArgs: string[][] = []
   const listener: SessionHostListener = {
     onEvent: (e) => events.push(e),
-    onStatus: (s) => statuses.push(s)
+    onStatus: (s) => statuses.push(s),
+    onHandoffRequest: () => {}
   }
   const backend: PiBackend = {
     displayName: 'fake',

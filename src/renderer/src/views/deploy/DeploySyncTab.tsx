@@ -58,7 +58,7 @@ export function DeploySyncTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   useEffect(() => {
     if (target === null || state === undefined || selectedRow === null || selectedRow.isDir) return
     let cancelled = false
-    const { rel, remote } = rowPaths(state, selectedRow.path)
+    const { remote } = rowPaths(state, selectedRow.path)
     void (async () => {
       const [localResult, remoteResult] = await Promise.all([
         selectedRow.status === 'remote-only' ? Promise.resolve({ ok: true, content: '', error: null }) : window.piwright.filesRead(tab.project, selectedRow.path),

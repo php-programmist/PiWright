@@ -10,6 +10,8 @@ import { ScheduledPanel } from '../../components/ScheduledPanel'
 import { TodoPanel } from '../../components/TodoPanel'
 import { ToolBlock } from '../../components/ToolBlock'
 import { ThinkingLevelControl } from '../../components/ThinkingLevelControl'
+import { HandoffDialog, type HandoffSubmit } from '../../components/HandoffDialog'
+import { handoffPromptText } from '../../lib/handoff'
 import { ContextBreakdownControl } from '../../components/ContextBreakdownControl'
 import { useChatStore, atBottomMap, draftMap, loopExitMap, pendingImagesMap } from '../../stores/chat'
 import { useScheduledStore } from '../../stores/scheduled'
@@ -343,6 +345,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
   const todoItems = parseTodoLines(widgets[TODO_WIDGET_KEY] ?? widgets[PLAN_WIDGET_KEY] ?? [])
   const applyEvent = useChatStore((s) => s.applyEvent)
   const addUserMessage = useChatStore((s) => s.addUserMessage)
+  const projectRows = useSessionsStore((s) => s.projects)
   const setDialogReceipt = useChatStore((s) => s.setDialogReceipt)
   const toggleToolsHidden = useChatStore((s) => s.toggleToolsHidden)
   const toggleMuted = useChatStore((s) => s.toggleMuted)
@@ -590,6 +593,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
 
   // Отложенные промпты (очередь сессий): меню ПКМ по Send + панель в футере.
   const [schedMenuOpen, setSchedMenuOpen] = useState(false)
+  const [handoffOpen, setHandoffOpen] = useState(false)
   const [schedAt, setSchedAt] = useState('')
   const schedMenuRef = useRef<HTMLDivElement | null>(null)
   const sessionRows = useSessionsStore((s) => s.active)
@@ -793,6 +797,24 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
     if (!result.ok && startingLoop) void window.piwright.loopStop(activeHostId)
     // Галка «Петля» + обычная отправка (не steer/followUp) — старт петли с этим промптом.
     if (result.ok && startingLoop) setLoopEnabled(activeHostId, false)
+  }
+
+  const submitHandoff = (sel: HandoffSubmit): void => {
+    setHandoffOpen(false)
+    if (activeHostId === null || status === null) return
+    const text = handoffPromptText({
+      instructions: sel.instructions,
+      model: sel.model,
+      thinkingLevel: sel.thinkingLevel,
+      project: sel.project === null ? null : (sel.project.name ?? sel.project.dir)
+    })
+    const effective = streaming ? sel.behavior : undefined
+    if (effective === undefined) addUserMessage(activeHostId, text)
+    void window.piwright.prompt(activeHostId, text, [], effective).then((result) => {
+      if (!result.ok && result.error !== null) {
+        applyEvent({ hostId: activeHostId, event: { type: 'turn_error', message: result.error } })
+      }
+    })
   }
 
   const restoreCleared = (cleared?: QueueTexts): void => {
@@ -1242,6 +1264,22 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
             </svg>
           )}
         </button>
+        <button
+          className="icon"
+          title={t('Handoff to a new session')}
+          onClick={() => setHandoffOpen(true)}
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M14 5H7a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h7M10 12h11m0 0l-3.5-3.5M21 12l-3.5 3.5"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </button>
       </header>
       {bannerError !== null && (
         <div className="error-banner">
@@ -1312,6 +1350,18 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
         <div key={copyToast.key} className="copy-toast" style={{ left: copyToast.x, top: copyToast.y }}>
           {t('Copied')}
         </div>
+      )}
+      {handoffOpen && status !== null && (
+        <HandoffDialog
+          models={status.models}
+          modelKey={status.model}
+          thinkingLevel={status.thinkingLevel}
+          projects={projectRows.map((r) => r.project)}
+          currentProject={status.project}
+          streaming={streaming}
+          onCancel={() => setHandoffOpen(false)}
+          onSubmit={submitHandoff}
+        />
       )}
       {placement === 'bottom' ? (
         <div className="selector-bar">{controls}{loopsEnabled && loopControls}<span className="spacer" />{turnTicker}</div>

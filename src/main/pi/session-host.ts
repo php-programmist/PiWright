@@ -2,7 +2,7 @@
  *  abort/модель/thinking/переименование, рестарт после падения с `--session <путь>` и реплеем истории.
  *  Порт жизненного цикла `PiSession`. Реестр хостов — `PiHost`. */
 import { randomUUID } from 'node:crypto'
-import type { DialogAnswer, ExtensionDialog, UiEvent } from '../../shared/agent-events'
+import type { DialogAnswer, ExtensionDialog, HandoffSignal, UiEvent } from '../../shared/agent-events'
 import type { ContextBreakdownResult, DialogResult, PiStatus, PromptBehavior, PromptResult, ProjectEntry, QueueTexts, RewindResult, Settings } from '../../shared/ipc-contracts'
 import type { CodeCheckpoints } from '../git/code-checkpoints'
 import type { PiJsonObject, PiSlashCommand } from '../../shared/protocol-types'
@@ -18,6 +18,7 @@ import { decodeExtensionDialog, decodeExtensionUi, encodeDialogAnswer } from './
 import { decodeAskQaPairs } from '../../shared/ask-questions'
 import { ensureAskExtension } from './ask-extension'
 import { ensureSessionToolsExtension } from './session-tools-extension'
+import { ensureHandoffExtension } from './handoff-extension'
 import { ensureLoopStopExtension } from './loop-stop-extension'
 import { ensureModelsRefreshExtension, MODELS_REFRESH_COMMAND } from './models-refresh-extension'
 import { ensureKanbanExtension } from './kanban-extension'
@@ -34,6 +35,7 @@ import { errorMessage, sanitizeErrorText } from '../../shared/errors'
 export interface SessionHostListener {
   onStatus(status: PiStatus): void
   onEvent(event: UiEvent): void
+  onHandoffRequest(signal: HandoffSignal): void
 }
 
 interface PendingDialogEntry {
@@ -100,6 +102,7 @@ function ensurePiwrightExtensions(project: ProjectEntry, settings: Settings): Pr
   const extensions = [
     ensureAskExtension(project, settings),
     ensureSessionToolsExtension(project, settings),
+    ensureHandoffExtension(project, settings),
     ensureModelsRefreshExtension(project, settings),
     ensureSubagentBridgeExtension(project, settings),
     ...(settings.loopsEnabled ? [ensureLoopStopExtension(project, settings)] : []),
@@ -125,6 +128,9 @@ export interface SessionHostOptions {
   /** Форк при старте на файле родительской сессии: userText=null → clone всей сессии,
    *  иначе fork на user-промпт (точка после ответа агента) до хендшейка — порт handshake-fork из jb-pi. */
   forkSpec?: { userText: string | null; occurrence: number }
+  /** Handoff: файл сессии-родителя — до хендшейка уходит `new_session {parentSession}`
+   *  (pi пишет lineage в заголовок нового файла). Только для новых сессий (без sessionFile). */
+  parentSessionFile?: string | null
   /** Грейс-пауза на subagents:started после turn_end (переопределяется в тестах). */
   subagentGraceMs?: number
   /** Чекпоинты кода для отката (rewind); null — откат кода недоступен (только сессия). */
@@ -161,6 +167,8 @@ export class SessionHost {
   private desiredModel: string | null = null
   /** Форк/клон родительской сессии при старте (см. SessionHostOptions.forkSpec). */
   private readonly forkSpec: { userText: string | null; occurrence: number } | undefined
+  /** Handoff: файл сессии-родителя для lineage (см. SessionHostOptions.parentSessionFile). */
+  private readonly parentSessionFile: string | null
   /** Название первой сессии уже генерировали (успешно или нет) — второй раз не спавним одноразовый pi. */
   private titleGenerated = false
   /** Тоггл Telegram-уведомлений этой сессии — независим от remote-шаринга (jb-pi: поле вкладки);
@@ -219,6 +227,7 @@ export class SessionHost {
     this.desiredThinkingLevel = opts.initialThinkingLevel ?? null
     this.desiredSessionName = opts.initialSessionName ?? null
     this.forkSpec = opts.forkSpec
+    this.parentSessionFile = opts.parentSessionFile ?? null
     this.checkpoints = opts.checkpoints ?? null
     this.onSessionFile = opts.onSessionFile ?? null
     this.onThinkingLevelChosen = opts.onThinkingLevelChosen ?? null
@@ -397,7 +406,8 @@ export class SessionHost {
       onSubagentsActivity: (kind, id) => {
         this.trackSubagents(kind, id)
         this.emit({ type: 'subagents_activity', kind, id })
-      }
+      },
+      onHandoffRequest: (signal) => this.listener.onHandoffRequest(signal)
     })
     const conn = new PiConnection(created.backend.spawner, {
       onEvent: (type, payload) => this.handleEvent(translator, type, payload),
@@ -427,6 +437,11 @@ export class SessionHost {
       await conn.start({ cwd: projectDir, args: piArgs(this.sessionFile, extensionPaths, splitArgs(settings.piExtraArgs)) })
       // Форк/клон до хендшейка — иначе pi писал бы в файл родительской сессии (как в jb-pi).
       if (this.forkSpec !== undefined) await this.branchAtStart(conn)
+      // Handoff: линидж родителя — new_session до хендшейка, чтобы хендшейк увидел уже финальный файл.
+      if (!resume && this.parentSessionFile !== null) {
+        const switched = await conn.request('new_session', { parentSession: this.parentSessionFile })
+        if (!switched.success) throw new Error(`handoff: new_session failed: ${switched.error ?? 'no details'}`)
+      }
       const handshake = await runHandshake(conn, {
         desiredThinkingLevel: this.desiredThinkingLevel,
         sessionName: this.desiredSessionName

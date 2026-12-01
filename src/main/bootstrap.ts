@@ -34,6 +34,7 @@ import { DeployService } from './deploy/deploy-service'
 import { HttpService } from './http/http-service'
 import { PiHost } from './pi/pi-host'
 import { LoopController } from './pi/loop-controller'
+import { HandoffService } from './pi/handoff-service'
 import { ScheduleService } from './schedule/schedule-service'
 import { TokenStatsService } from './stats/stats-service'
 import { SettingsService } from './settings/settings'
@@ -141,6 +142,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
   let hub: NotificationHub | null = null
   let loopController: LoopController | null = null
   let scheduledService: ScheduleService | null = null
+  let handoffService: HandoffService | null = null
   const sendStatus = (status: PiStatus): void => {
     loopController?.onStatus(status)
     scheduledService?.onStatus(status)
@@ -159,7 +161,8 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
         scheduledService?.onEvent(message)
         events.emit(PI_EVENT_CHANNEL, message)
         hub?.onEvent(message)
-      }
+      },
+      onHandoffRequest: (hostId, project, signal) => handoffService?.handle(hostId, project, signal)
     },
     undefined,
     undefined,
@@ -219,6 +222,9 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     }
   )
   scheduledService = scheduled
+  handoffService = new HandoffService(piHost, () => settings.get().projects, (hostId, event) => {
+    events.emit(PI_EVENT_CHANNEL, { hostId, event })
+  })
   const staticPin = settings.get().notifications.remote.staticPin
   const auth = new RemoteAuth(isValidStaticPin(staticPin) ? staticPin : generatePin())
   const rpcWs = attachRpcWs({ router, events, platform: process.platform as RpcPlatform, appVersion: host.appVersion })

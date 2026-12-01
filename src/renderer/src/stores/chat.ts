@@ -489,6 +489,8 @@ function reduceEvent(hostId: string, host: HostChat, event: UiEvent): HostChat {
       for (const ev of event.events) next = reduceEvent(hostId, next, ev)
       return { ...withFlushed(hostId, next), restored: true }
     }
+    case 'handoff_created':
+      return host
   }
 }
 

@@ -337,6 +337,12 @@ export function App(): React.JSX.Element {
           void closeSessionAndSweepWorktree(prev, false)
         }
       }
+      // Handoff: main создал сессию-наследника — открыть вкладку и активировать её.
+      if (message.event.type === 'handoff_created') {
+        useTabsStore.getState().setActiveProject(parentTabKey(message.event.project))
+        useTabsStore.getState().activateSession(message.event.project)
+        useSessionsStore.getState().setActive(message.hostId)
+      }
       if (message.event.type !== 'turn_end') return
       const watching = useSessionsStore.getState().activeHostId === message.hostId && atBottomMap.get(message.hostId) === true
       if (!watching) useChatStore.getState().markUnread(message.hostId)

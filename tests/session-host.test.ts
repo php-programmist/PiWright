@@ -1,4 +1,4 @@
-﻿import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { ChildProcess } from 'node:child_process'
 import { SessionHost } from '../src/main/pi/session-host'
 import type { SessionHostListener, SessionHostOptions } from '../src/main/pi/session-host'
@@ -39,7 +39,8 @@ function makeHost(
   const spawnArgs: string[][] = []
   const listener: SessionHostListener = {
     onEvent: (e) => events.push(e),
-    onStatus: (s) => statuses.push(s)
+    onStatus: (s) => statuses.push(s),
+    onHandoffRequest: () => {}
   }
   const backend: PiBackend = {
     displayName: 'fake',
@@ -292,7 +293,7 @@ it('resume from history keeps the persisted session name, not the first prompt',
     const statuses: PiStatus[] = []
     const host = new SessionHost(
       () => SETTINGS,
-      { onEvent: (e) => events.push(e), onStatus: (s) => statuses.push(s) },
+      { onEvent: (e) => events.push(e), onStatus: (s) => statuses.push(s), onHandoffRequest: () => {} },
       PROJECT,
       { createBackend: async () => ({ backend: null, error: 'no pi found' }) }
     )
@@ -307,7 +308,7 @@ it('resume from history keeps the persisted session name, not the first prompt',
     const statuses: PiStatus[] = []
     const host = new SessionHost(
       () => ({ ...SETTINGS }),
-      { onEvent: () => {}, onStatus: (s) => statuses.push(s) },
+      { onEvent: () => {}, onStatus: (s) => statuses.push(s), onHandoffRequest: () => {} },
       { kind: 'native', dir: ' ' },
       { createBackend: async () => {
         throw new Error('backend factory must not be called')
@@ -439,7 +440,7 @@ it('resume from history keeps the persisted session name, not the first prompt',
         return child as unknown as ChildProcess
       }
     }
-    const host = new SessionHost(() => SETTINGS, { onEvent: (e) => events.push(e), onStatus: (s) => statuses.push(s) }, PROJECT, {
+    const host = new SessionHost(() => SETTINGS, { onEvent: (e) => events.push(e), onStatus: (s) => statuses.push(s), onHandoffRequest: () => {} }, PROJECT, {
       createBackend: async () => ({ backend, error: null }),
       installExtensions: async () => ['C:\\ext\\ask-question', 'C:\\ext\\session-tools']
     })
@@ -470,7 +471,7 @@ it('resume from history keeps the persisted session name, not the first prompt',
     }
     const host = new SessionHost(
       () => SETTINGS,
-      { onEvent: () => {}, onStatus: () => {} },
+      { onEvent: () => {}, onStatus: () => {}, onHandoffRequest: () => {} },
       { kind: 'wsl', dir: '\\\\wsl.localhost\\Ubuntu\\home\\u\\proj' },
       {
         createBackend: async () => ({ backend, error: null }),
@@ -556,7 +557,7 @@ it('resume from history keeps the persisted session name, not the first prompt',
         return null
       })
       currentChild = c
-      const h = new SessionHost(() => SETTINGS, { onEvent: () => {}, onStatus: () => {} }, { kind: 'native', dir }, {
+      const h = new SessionHost(() => SETTINGS, { onEvent: () => {}, onStatus: () => {}, onHandoffRequest: () => {} }, { kind: 'native', dir }, {
         createBackend: async () => ({
           backend: {
             displayName: 'fake',

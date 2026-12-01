@@ -6,6 +6,7 @@ import type {
   AgentRetryStart,
   CompactionEnd,
   ContextUsage,
+  HandoffSignal,
   ToolCall,
   ToolResult,
   TurnSpeed,
@@ -34,6 +35,7 @@ export interface StreamListener {
   onResult(usage: TurnUsage): void
   onError(message: string): void
   onSubagentsActivity(kind: 'started' | 'completed' | 'workflow_started' | 'workflow_settled' | 'disposed', id: string | null): void
+  onHandoffRequest(signal: HandoffSignal): void
 }
 
 export function str(obj: PiJsonObject | null, key: string): string | null {
@@ -241,7 +243,21 @@ export class PiEventTranslator {
         // Мост subagent-bridge пересылает события pi-subagents как custom-entry:
         // шина pi.events в RPC-stdout не попадает, а entry_appended — попадает.
         const entry = obj(payload, 'entry')
-        if (str(entry, 'customType') !== 'piwright:subagents') return
+        const customType = str(entry, 'customType')
+        if (customType === 'piwright:handoff') {
+          const data = obj(entry, 'data')
+          const prompt = str(data, 'prompt')
+          if (prompt !== null && prompt.trim().length > 0) {
+            this.listener.onHandoffRequest({
+              prompt,
+              model: str(data, 'model'),
+              thinkingLevel: str(data, 'thinkingLevel'),
+              project: str(data, 'project')
+            })
+          }
+          return
+        }
+        if (customType !== 'piwright:subagents') return
         const data = obj(entry, 'data')
         const kind = str(data, 'kind')
         if (kind === 'started' || kind === 'completed' || kind === 'workflow_started' || kind === 'workflow_settled' || kind === 'disposed') {

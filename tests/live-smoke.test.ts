@@ -1,4 +1,4 @@
-﻿import { mkdtempSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -20,7 +20,8 @@ async function runSmoke(kind: 'native' | 'wsl'): Promise<string> {
   const statuses: PiStatus[] = []
   const listener: SessionHostListener = {
     onEvent: (e) => events.push(e),
-    onStatus: (s) => statuses.push(s)
+    onStatus: (s) => statuses.push(s),
+    onHandoffRequest: () => {}
   }
   const host = new SessionHost(() => settings, listener, project)
   try {

@@ -1,5 +1,14 @@
 /** Протокол-независимый контракт транспорт → UI. Порт `core/AgentEvents.kt` (нужное для фазы 2). */
 import type { AskDialog } from './ask-questions'
+import type { ProjectEntry } from './ipc-contracts'
+
+/** Сигнал инструмента `handoff` (расширение → main через custom-entry `piwright:handoff`). */
+export interface HandoffSignal {
+  prompt: string
+  model: string | null
+  thinkingLevel: string | null
+  project: string | null
+}
 
 /** Вызов инструмента pi: `tool_execution_start` (или `toolCall` в истории).
  *  `parentToolCallId` — вызов сделан другим инструментом (nested/субагент). */
@@ -188,3 +197,5 @@ export type UiEvent =
   | { type: 'dialog_open'; id: string; dialog: ExtensionDialog }
   | { type: 'dialog_expired'; id: string }
   | { type: 'dialog_answered'; id: string; by: 'pc' | 'phone' }
+  /** Handoff: main создал сессию-наследника — renderer открывает вкладку. */
+  | { type: 'handoff_created'; project: ProjectEntry }

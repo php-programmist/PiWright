@@ -37,7 +37,8 @@ function translateFixture(): UiEvent[] {
     onResult: (usage) => events.push({ type: 'turn_result', usage }),
     onError: (message) => events.push({ type: 'turn_error', message }),
     onStreamSpeed: () => {},
-    onSubagentsActivity: () => {}
+    onSubagentsActivity: () => {},
+    onHandoffRequest: () => {}
   }
   const translator = new PiEventTranslator(listener)
   translator.contextWindow = 16000
