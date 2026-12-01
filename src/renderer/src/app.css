@@ -4858,6 +4858,11 @@ pre.code-block {
   border-color: var(--accent);
 }
 
+.handoff-hint {
+  font-size: 11.5px;
+  color: var(--text-dim, var(--text));
+}
+
 .handoff-field {
   display: flex;
   align-items: center;

@@ -1,5 +1,5 @@
-/** Модальное окно «Handoff»: промпт, модель, уровень мышления, проект; при активном ходе —
- *  режим доставки (Steer — прервать после текущего шага, Follow up — после завершения хода). */
+/** Модальное окно «Handoff»: что передавать (инструкция агенту), модель, уровень мышления, проект;
+ *  при активном ходе — режим доставки (Steer — прервать после текущего шага, Follow up — после завершения хода). */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ProjectEntry } from '../../../shared/ipc-contracts'
 import type { PiModelInfo } from '../../../shared/protocol-types'
@@ -93,7 +93,7 @@ export function HandoffDialog(props: {
           ref={textRef}
           className="handoff-prompt"
           rows={5}
-          placeholder={t('What to hand off (optional) — empty: the agent composes the handoff prompt itself')}
+          placeholder={t('What to transfer (optional) — the agent rewrites it into the prompt of the new session')}
           value={instructions}
           onChange={(e) => setInstructions(e.target.value)}
           onKeyDown={(e) => {
@@ -103,6 +103,7 @@ export function HandoffDialog(props: {
             }
           }}
         />
+        <div className="handoff-hint">{t('Text is an instruction to the current agent, not the prompt of the new session')}</div>
         <label className="handoff-field">
           <span>{t('Model')}</span>
           <select className="model-select" value={model} onChange={(e) => changeModel(e.target.value)}>

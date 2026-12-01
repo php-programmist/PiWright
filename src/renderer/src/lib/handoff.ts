@@ -1,4 +1,6 @@
-/** Промпт-композер handoff: текст для агента, который вызовет инструмент `handoff`. */
+/** Промпт-композер handoff: текст для агента, который вызовет инструмент `handoff`.
+ *  Текст из модалки — инструкция текущему агенту о том, что передавать; промпт новой
+ *  сессии агент составляет сам. */
 
 export interface HandoffSelection {
   instructions: string
@@ -13,13 +15,16 @@ function bullet(value: string): string {
 
 export function handoffPromptText(sel: HandoffSelection): string {
   const instructions = sel.instructions.trim()
-  const promptParam =
+  const what =
     instructions.length > 0
-      ? bullet(instructions)
-      : '<compose it yourself from this conversation: relevant context, decisions, files, next steps; if the goal is ambiguous, ask a clarifying question instead of calling the tool>'
+      ? `The user says what to transfer: ${bullet(instructions)}`
+      : 'The user gave no instruction: decide yourself what the next session needs.'
   return [
-    'Hand this task off to a new session: call the handoff tool once with these exact parameters (copy the prompt parameter verbatim, do not add anything to it):',
-    `- prompt: ${promptParam}`,
+    'Hand this task off to a new session: call the handoff tool once.',
+    what,
+    'Compose the prompt parameter yourself as a self-contained brief for a session that has not seen this conversation: the relevant context, decisions, files, and what to do next. Rewrite the user instruction into that brief, do not copy it verbatim.',
+    'If what to transfer is ambiguous, ask a clarifying question instead of calling the tool.',
+    'Call the tool with these exact parameters (copy them verbatim):',
     `- model: ${sel.model}`,
     `- thinkingLevel: ${sel.thinkingLevel ?? '<omit>'}`,
     `- project: ${sel.project ?? '<omit>'}`

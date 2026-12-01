@@ -63,10 +63,13 @@ async function main() {
   await page.waitForFunction(() => document.querySelector('.handoff-box') === null, null, { timeout: 5000 })
   check('esc closes modal', true)
 
-  // Повторное открытие, промпт на вызов инструмента handoff
+  // Повторное открытие: текст модалки = инструкция агенту, промпт новой сессии агент составляет сам
   await clickHandoff()
   await page.waitForSelector('.handoff-box', { timeout: 5000 })
-  await page.locator('.handoff-prompt').fill('Reply with exactly one word: pong')
+  const hint = await page.evaluate(() => document.querySelector('.handoff-hint')?.textContent ?? '')
+  check('modal states text is an instruction', hint.toLowerCase().includes('instruction'), hint)
+  const instruction = 'Hand off the pong task: the new session must reply with exactly one word, pong'
+  await page.locator('.handoff-prompt').fill(instruction)
   const overflow = await page.evaluate(() => {
     const box = document.querySelector('.handoff-box')
     return box !== null ? box.scrollWidth - box.clientWidth : -1
@@ -103,8 +106,22 @@ async function main() {
   )
   check('new session is active', true)
 
-  // В новой сессии агент отвечает на переданный промпт
+  // В новой сессии первый промпт — составленный агентом бриф, а не дословный текст модалки.
+  // Лента может монтироваться с задержкой после переключения вкладки — поллим.
   await page.waitForSelector('.composer textarea', { timeout: 90000 })
+  const norm = (s) => s.replace(/\s+/g, ' ').trim()
+  let childPrompt = ''
+  for (let i = 0; i < 30 && childPrompt.length === 0; i++) {
+    await page.waitForTimeout(2000)
+    childPrompt = await page.evaluate(() => document.querySelector('.transcript .user-message')?.textContent ?? '')
+  }
+  check(
+    'child prompt composed, not verbatim modal text',
+    childPrompt.length > 0 && norm(childPrompt) !== norm(instruction) && childPrompt.toLowerCase().includes('pong'),
+    JSON.stringify(childPrompt.slice(0, 160))
+  )
+
+  // В новой сессии агент отвечает на переданный промпт
   await page.waitForFunction(
     () => Array.from(document.querySelectorAll('.transcript .assistant-message')).some((el) => el.textContent.includes('pong')),
     null,
@@ -124,7 +141,8 @@ async function main() {
   const withParent = files.filter((f) => f.parent !== null)
   check('lineage parentSession in header', withParent.length > 0, JSON.stringify(files.map((f) => ({ file: f.file.slice(11, 19), parent: f.parent !== null }))))
 
-  // Вызов инструмента виден в транскрипте родительской сессии (она не current — клик по ней)
+  // Вызов инструмента виден в транскрипте родительской сессии (она не current — клик по ней;
+  // по сохранённому тексту не ищем: после хода сессии автотайтл меняется)
   await page.evaluate(() => {
     const row = document.querySelector('.session-row:not(.current)')
     if (row instanceof HTMLElement) row.click()

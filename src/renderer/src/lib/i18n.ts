@@ -838,7 +838,10 @@ const RU: Record<string, string> = {
   'Checkout {target} and rebase it onto the current branch': 'Переключиться на {target} и перебазировать её на текущую ветку',
   'Handoff to a new session': 'Передать эстафету в новую сессию',
   'Handoff': 'Передать',
-  'What to hand off (optional) — empty: the agent composes the handoff prompt itself': 'Что передать (необязательно) — пусто: агент сам составит промпт передачи',
+  'What to transfer (optional) — the agent rewrites it into the prompt of the new session':
+    'Что передать (необязательно) — агент перепишет это в промпт новой сессии',
+  'Text is an instruction to the current agent, not the prompt of the new session':
+    'Текст — инструкция текущему агенту, а не промпт новой сессии',
   'Model': 'Модель',
   'Thinking level': 'Уровень мышления',
   'Project': 'Проект',
