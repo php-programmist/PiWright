@@ -12,6 +12,7 @@ import type {
   TurnUsage
 } from '../../shared/agent-events'
 import type { PiJsonObject } from '../../shared/protocol-types'
+import { sanitizeErrorText } from '../../shared/errors'
 
 export interface StreamListener {
   onAssistantTextDelta(text: string): void
@@ -342,7 +343,7 @@ export class PiEventTranslator {
       }
     }
     if (str(message, 'stopReason') === 'error') {
-      this.turn.error = str(message, 'errorMessage') ?? 'Model request failed.'
+      this.turn.error = sanitizeErrorText(str(message, 'errorMessage') ?? 'Model request failed.')
     }
   }
 

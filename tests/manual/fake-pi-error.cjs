@@ -29,7 +29,7 @@ function emitErrorTurn() {
       role: 'assistant',
       content: [{ type: 'text', text: '' }],
       stopReason: 'error',
-      errorMessage: 'Request timed out.: Connect Timeout Error (attempted address: spark48.thernd.com:48888, timeout: 10000ms) (UND_ERR_CONNECT_TIMEOUT)'
+      errorMessage: process.env.FAKE_PI_ERROR_MESSAGE ?? 'Request timed out.: Connect Timeout Error (attempted address: spark48.thernd.com:48888, timeout: 10000ms) (UND_ERR_CONNECT_TIMEOUT)'
     }
   })
   send({ type: 'agent_end', messages: [], willRetry: false })

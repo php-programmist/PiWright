@@ -373,6 +373,9 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
     if (activeHostId !== null) pendingImagesMap.set(activeHostId, pendingImages)
   }, [pendingImages, activeHostId])
   const [pendingZoom, setPendingZoom] = useState<{ src: string; name: string } | null>(null)
+  // Закрытая пользователем плашка ошибки (hostId + текст): сбрасывается при отправке нового промпта —
+  // та же ошибка после нового хода покажет плашку снова.
+  const [dismissedError, setDismissedError] = useState<{ hostId: string; text: string } | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
   const transcriptRef = useRef<HTMLElement | null>(null)
   const autoScrollRef = useRef(true)
@@ -762,9 +765,15 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
     )
   }
 
+  const bannerError =
+    status.error !== null && !(dismissedError !== null && dismissedError.hostId === activeHostId && dismissedError.text === status.error)
+      ? status.error
+      : null
+
   const send = async (behavior?: PromptBehavior): Promise<void> => {
     const text = input.trim()
     if (text.length === 0) return
+    setDismissedError(null)
     const startingLoop = !streaming && loopsEnabled && loopEnabled && !loopActive
     setInput('')
     const images = pendingImages.map((img) => img.name)
@@ -1045,7 +1054,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
           onChange={(level) => void window.piwright.setThinkingLevel(activeHostId, level)}
         />
       )}
-      <button className="abort" onClick={() => void abort()} disabled={!streaming}>
+      <button className="abort" onClick={() => void (retry !== null ? cancelRetry() : abort())} disabled={!streaming && retry === null}>
         {t('Stop')}
       </button>
     </>
@@ -1234,7 +1243,17 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
           )}
         </button>
       </header>
-      {status.error !== null && <div className="error">{status.error}</div>}
+      {bannerError !== null && (
+        <div className="error-banner">
+          <span className="error-text">{bannerError}</span>
+          <button className="error-close" title={t('Dismiss')} onClick={() => setDismissedError({ hostId: activeHostId, text: bannerError })}>
+            <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
+              <line x1="5" y1="5" x2="19" y2="19" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+              <line x1="19" y1="5" x2="5" y2="19" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            </svg>
+          </button>
+        </div>
+      )}
       {retry !== null && <RetryBanner retry={retry} onCancel={() => void cancelRetry()} onNow={() => void retryNow()} />}
       {queuedCount > 0 && (
         <QueuePanel

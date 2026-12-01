@@ -29,7 +29,7 @@ import { sessionStatus } from './session-status'
 import { piArgs, splitArgs } from './pi-args'
 import { estimateContextBreakdown } from './context-breakdown'
 import { getDaemonClient } from '../daemon/client'
-import { errorMessage } from '../../shared/errors'
+import { errorMessage, sanitizeErrorText } from '../../shared/errors'
 
 export interface SessionHostListener {
   onStatus(status: PiStatus): void
@@ -46,6 +46,8 @@ const DIALOG_EXPIRY_GRACE_MS = 2000
 const SUBAGENT_SPAWNING_TOOLS = new Set(['Agent', 'SubagentWorkflow'])
 /** subagents:started уходит асинхронно и часто приходит после turn_end — столько ждём его. */
 const SUBAGENT_GRACE_MS = 2000
+/** Сколько ждём ответ pi на abort, прежде чем считать процесс зависшим и гасить соединение. */
+const ABORT_TIMEOUT_MS = 5000
 
 function modelKey(model: { provider: string; id: string } | null | undefined): string | null {
   return model ? `${model.provider}/${model.id}` : null
@@ -240,7 +242,7 @@ export class SessionHost {
         : this.desiredModel,
       sessionId: this.handshake?.sessionId ?? null,
       sessionFile: this.sessionFile,
-      error,
+      error: error !== null ? sanitizeErrorText(error) : null,
       models: this.handshake?.models ?? this.seedModels,
       thinkingLevels: this.handshake?.thinkingLevels ?? this.seedThinkingLevels,
       thinkingLevel: this.handshake?.thinkingLevel ?? this.desiredThinkingLevel,
@@ -743,16 +745,37 @@ export class SessionHost {
   }
 
   /** Прервать ход: сначала снять очередь, затем `abort`. Процесс и сессия живут дальше.
-   *  Порт `PiSession.cancel` (тексты снятой очереди не возвращаем в поле ввода). */
+   *  Порт `PiSession.cancel` (тексты снятой очереди не возвращаем в поле ввода).
+   *  Запросы с таймаутом: pi, зависший внутри запроса к LLM, не отвечает и IPC-вызов
+   *  висит вечно — по таймауту гасим соединение, следующий промпт перезапустит pi. */
   async abort(): Promise<PromptResult> {
     const conn = this.conn
     if (conn === null || !conn.running) return { ok: false, error: 'pi connection is not running' }
+    const withTimeout = <T>(p: Promise<T>): Promise<T> =>
+      new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('pi is not responding — connection restarted')), ABORT_TIMEOUT_MS)
+        p.then(
+          (v) => {
+            clearTimeout(timer)
+            resolve(v)
+          },
+          (e: unknown) => {
+            clearTimeout(timer)
+            reject(e)
+          }
+        )
+      })
     try {
-      const cleared = await this.clearQueue(conn)
-      await conn.request('abort')
+      const cleared = await withTimeout(this.clearQueue(conn))
+      await withTimeout(conn.request('abort'))
       return { ok: true, error: null, cleared }
     } catch (err) {
-      return { ok: false, error: errorMessage(err) }
+      const message = errorMessage(err)
+      if (message.includes('pi is not responding')) {
+        conn.close()
+        this.conn = null
+      }
+      return { ok: false, error: message }
     }
   }
 

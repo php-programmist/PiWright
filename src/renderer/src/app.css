@@ -1871,6 +1871,44 @@ body {
   white-space: pre-wrap;
 }
 
+/* Плашка ошибки над лентой: текст ограничен по высоте (скролл внутри), закрывается крестиком. */
+.error-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px 6px 14px;
+  background: var(--error-bg);
+  color: var(--error-text);
+  font-size: 12px;
+}
+
+.error-banner .error-text {
+  flex: 1;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.error-banner .error-close {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--error-text);
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.error-banner .error-close:hover {
+  background: color-mix(in srgb, var(--error-text) 15%, transparent);
+}
+
 /* main — не задевать вкладку транскрипта (div.tab.transcript в таб-баре). */
 main.transcript {
   flex: 1;
@@ -2519,6 +2557,9 @@ pre.code-block {
 .entry-error {
   align-self: flex-start;
   border-radius: 6px;
+  max-height: 140px;
+  overflow-y: auto;
+  word-break: break-word;
 }
 
 .turn-result {
