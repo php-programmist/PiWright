@@ -553,6 +553,8 @@ const RU: Record<string, string> = {
   'Remote folder': 'Папка на сервере',
   'empty = whole project': 'пусто = весь проект',
   'Remove mapping': 'Убрать маппинг',
+  'Choose folder on server': 'Выбор папки на сервере',
+  'Select': 'Выбрать',
   'Add mapping': 'Добавить маппинг',
   'Deployment': 'Деплой',
   'Upload changes': 'Загрузка изменений',

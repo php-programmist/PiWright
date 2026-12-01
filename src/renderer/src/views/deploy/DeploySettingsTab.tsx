@@ -6,7 +6,7 @@ import { useT } from '../../lib/i18n'
 import { useSessionsStore } from '../../stores/sessions'
 import { parentTabKey, type ProjectTab } from '../../stores/tabs'
 import { useDeployStore } from '../../stores/deploy'
-import type { DeployMapping, DeployMode, DeployTargetEntry, DeployWatchMode } from '../../../../shared/ipc-contracts'
+import type { DeployMapping, DeployMode, DeployTargetEntry, DeployWatchMode, SshDirEntry, SshServerEntry } from '../../../../shared/ipc-contracts'
 
 type DraftTarget = DeployTargetEntry
 
@@ -49,6 +49,95 @@ function draftEntry(draft: DraftTarget): DeployTargetEntry {
   }
 }
 
+function parentRemotePath(p: string): string {
+  const trimmed = p.replace(/\/+$/, '')
+  const slash = trimmed.lastIndexOf('/')
+  if (slash <= 0) return '/'
+  return trimmed.slice(0, slash)
+}
+
+function joinRemotePath(base: string, name: string): string {
+  return base === '/' ? `/${name}` : `${base.replace(/\/+$/, '')}/${name}`
+}
+
+/** Браузер папок на сервере (SFTP readdir) для выбора remote-пути маппинга. */
+function RemoteFolderBrowser({ server, initialPath, onPick, onClose }: {
+  server: SshServerEntry
+  initialPath: string
+  onPick: (path: string) => void
+  onClose: () => void
+}): React.JSX.Element {
+  const t = useT()
+  const [path, setPath] = useState(initialPath)
+  const [entries, setEntries] = useState<SshDirEntry[]>([])
+  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      setLoading(true)
+      const result = await window.piwright.sshListDir(server, path)
+      if (cancelled) return
+      if (result.ok) {
+        setEntries(result.entries.filter((e) => e.isDir))
+        setError(null)
+      } else {
+        setError(result.error ?? 'Failed to list directory')
+        setEntries([])
+      }
+      setLoading(false)
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [server, path])
+
+  return (
+    <div className="ssh-dialog-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
+      <div className="ssh-dialog">
+        <div className="ssh-dialog-head">
+          <span>{t('Choose folder on server')}</span>
+          <span className="spacer" />
+          <button className="icon" onClick={onClose}>×</button>
+        </div>
+        <div className="ssh-dialog-body">
+          <div className="ssh-dialog-path">
+            <button className="ghost" disabled={path === '/'} onClick={() => setPath(parentRemotePath(path))}>↑</button>
+            <input
+              value={path}
+              onChange={(e) => setPath(e.target.value)}
+              placeholder="/var/www/project"
+              spellCheck={false}
+            />
+          </div>
+          <div className="ssh-dialog-list">
+            {loading && <div className="panel-hint">{t('loading…')}</div>}
+            {!loading && error !== null && <div className="ssh-test-result err">{error}</div>}
+            {!loading &&
+              entries.map((entry) => (
+                <button
+                  key={entry.name}
+                  className="ssh-dialog-entry"
+                  onClick={() => setPath(joinRemotePath(path, entry.name))}
+                >
+                  <span className="ssh-entry-icon">▸</span>
+                  {entry.name}
+                </button>
+              ))}
+          </div>
+          <div className="ssh-dialog-actions">
+            <button className="primary" disabled={loading || !path.startsWith('/')} onClick={() => onPick(path)}>
+              {t('Select')}
+            </button>
+            <button className="ghost" onClick={onClose}>{t('Cancel')}</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function DeploySettingsTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const t = useT()
   const settings = useSessionsStore((s) => s.settings)
@@ -63,6 +152,7 @@ export function DeploySettingsTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null)
   const [savedFlash, setSavedFlash] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [browseIdx, setBrowseIdx] = useState<number | null>(null)
 
   useEffect(() => {
     useDeployStore.getState().clearAddEditor(key)
@@ -193,14 +283,24 @@ export function DeploySettingsTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
             </label>
             <label>
               {t('Remote folder')}
-              <input
-                value={mapping.remote}
-                placeholder="/var/www/project"
-                onChange={(e) => patchMapping(index, { remote: e.target.value })}
-              />
+              <div className="mapping-remote">
+                <input
+                  value={mapping.remote}
+                  placeholder="/var/www/project"
+                  onChange={(e) => patchMapping(index, { remote: e.target.value })}
+                />
+                <button
+                  className="ghost mapping-browse"
+                  title={t('Choose folder on server')}
+                  disabled={editing.serverId.length === 0}
+                  onClick={() => setBrowseIdx(index)}
+                >
+                  …
+                </button>
+              </div>
             </label>
             <button
-              className="ghost"
+              className="ghost mapping-remove"
               title={t('Remove mapping')}
               disabled={editing.mappings.length === 1}
               onClick={() => setEditing({ ...editing, mappings: editing.mappings.filter((_, i) => i !== index) })}
@@ -248,6 +348,17 @@ export function DeploySettingsTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
         </label>
         {testResult !== null && <div className={`ssh-test-result ${testResult.ok ? 'ok' : 'err'}`}>{testResult.text}</div>}
         {savedFlash && <div className="ssh-test-result ok">{t('Connection saved')}</div>}
+        {browseIdx !== null && editing.serverId.length > 0 && servers.find((s) => s.id === editing.serverId) !== undefined && (
+          <RemoteFolderBrowser
+            server={servers.find((s) => s.id === editing.serverId)!}
+            initialPath={editing.mappings[browseIdx]?.remote.startsWith('/') === true ? editing.mappings[browseIdx].remote : '/'}
+            onPick={(p) => {
+              patchMapping(browseIdx, { remote: p })
+              setBrowseIdx(null)
+            }}
+            onClose={() => setBrowseIdx(null)}
+          />
+        )}
         <div className="ssh-edit-actions">
           <button className="primary" disabled={!draftValid(editing) || busy} onClick={() => void save()}>
             {t('Save connection')}

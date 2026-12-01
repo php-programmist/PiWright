@@ -1310,6 +1310,53 @@ body {
   margin-top: 4px;
 }
 
+.ssh-edit-actions button {
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--text);
+  padding: 4px 14px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+
+.ssh-edit-actions button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.ssh-edit-actions button.ghost {
+  padding: 3px 10px;
+}
+
+/* Крестик удаления маппинга: той же высоты, что инпут в строке (padding 7px + шрифт 12.5px из .settings-section). */
+.mapping-remove {
+  align-self: end;
+  width: 33px;
+  padding: 7px 0;
+  font-size: 12.5px;
+  line-height: normal;
+  /* label в строке имеет margin-bottom 12px — компенсируем, чтобы низи совпадали. */
+  margin-bottom: 12px;
+}
+
+.mapping-remote {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mapping-remote input {
+  flex: 1;
+  min-width: 0;
+}
+
+.mapping-browse {
+  flex: none;
+}
+
 .ssh-dialog-overlay {
   position: fixed;
   inset: 0;
