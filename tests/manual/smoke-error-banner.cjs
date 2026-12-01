@@ -53,6 +53,9 @@ async function main() {
   const bannerBox = await page.locator('.error-banner').boundingBox()
   log('banner height:', bannerBox?.height)
   if (bannerBox === null || bannerBox === undefined || bannerBox.height > 200) throw new Error('banner too tall: ' + (bannerBox?.height ?? 'none'))
+  const textClip = await page.locator('.error-banner .error-text').evaluate((el) => ({ client: el.clientHeight, scroll: el.scrollHeight }))
+  log('error-text client/scroll:', textClip.client, textClip.scroll)
+  if (textClip.scroll <= 140 && textClip.client < textClip.scroll) throw new Error(`banner squeezed/clipped: client ${textClip.client} < scroll ${textClip.scroll}`)
   await page.screenshot({ path: 'tests/manual/out-error-banner.png' })
 
   // 2. Stop в состоянии error (ход уже завершён, ретрая нет) — задизейблен.

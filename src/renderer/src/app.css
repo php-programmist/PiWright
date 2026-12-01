@@ -1929,6 +1929,7 @@ body {
 
 /* Плашка ошибки над лентой: текст ограничен по высоте (скролл внутри), закрывается крестиком. */
 .error-banner {
+  flex: none;
   display: flex;
   align-items: flex-start;
   gap: 6px;
