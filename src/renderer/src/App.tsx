@@ -17,6 +17,8 @@ import { DBPanel } from './views/db/DBPanel'
 import { DbTableTab } from './views/db/DbTableTab'
 import { DbConsoleTab } from './views/db/DbConsoleTab'
 import { DbSettingsTab } from './views/db/DbSettingsTab'
+import { DeployPanel } from './views/deploy/DeployPanel'
+import { DeploySettingsTab } from './views/deploy/DeploySettingsTab'
 import { termWrite, termWriteExit } from './views/terminal/term-registry'
 import { ChatView } from './views/chat/ChatView'
 import { TranscriptView } from './views/chat/TranscriptView'
@@ -39,6 +41,7 @@ import { useTerminalStore } from './stores/terminal'
 import { useGitLogStore } from './stores/gitlog'
 import { useKanbanStore } from './stores/kanban'
 import { useDbStore } from './stores/db'
+import { useDeployStore } from './stores/deploy'
 import { useScheduledStore } from './stores/scheduled'
 import { useStatsStore } from './stores/stats'
 import { hydratePanels, persistPanel } from './stores/panels-prefs'
@@ -66,6 +69,7 @@ export function App(): React.JSX.Element {
   const gitLogOpen = useGitLogStore((s) => s.open)
   const kanbanOpen = useKanbanStore((s) => s.open)
   const dbOpen = useDbStore((s) => s.open)
+  const deployOpen = useDeployStore((s) => s.open)
   const settings = useSessionsStore((s) => s.settings)
   const leftRail = useLeftRailStore((s) => s.active)
   const activeProjectKey = useTabsStore((s) => s.activeProjectKey)
@@ -172,6 +176,10 @@ export function App(): React.JSX.Element {
       useDbStore.getState().toggleOpen()
       persistPanel('db', { open: false })
     }
+    if (useGitStore.getState().open && useDeployStore.getState().open) {
+      useDeployStore.getState().toggleOpen()
+      persistPanel('deploy', { open: false })
+    }
     persistPanel('git', { open: useGitStore.getState().open })
   }
   const toggleFiles = (): void => {
@@ -187,6 +195,10 @@ export function App(): React.JSX.Element {
     if (useFilesStore.getState().open && useDbStore.getState().open) {
       useDbStore.getState().toggleOpen()
       persistPanel('db', { open: false })
+    }
+    if (useFilesStore.getState().open && useDeployStore.getState().open) {
+      useDeployStore.getState().toggleOpen()
+      persistPanel('deploy', { open: false })
     }
     persistPanel('files', { open: useFilesStore.getState().open })
   }
@@ -205,6 +217,10 @@ export function App(): React.JSX.Element {
       if (useDbStore.getState().open) {
         useDbStore.getState().toggleOpen()
         persistPanel('db', { open: false })
+      }
+      if (useDeployStore.getState().open) {
+        useDeployStore.getState().toggleOpen()
+        persistPanel('deploy', { open: false })
       }
     }
     persistPanel('kanban', { open: useKanbanStore.getState().open })
@@ -225,8 +241,35 @@ export function App(): React.JSX.Element {
         useKanbanStore.getState().toggleOpen()
         persistPanel('kanban', { open: false })
       }
+      if (useDeployStore.getState().open) {
+        useDeployStore.getState().toggleOpen()
+        persistPanel('deploy', { open: false })
+      }
     }
     persistPanel('db', { open: useDbStore.getState().open })
+  }
+  // Deploy делит правый рельс с git/files/kanban/db: открытие закрывает остальные.
+  const toggleDeploy = (): void => {
+    useDeployStore.getState().toggleOpen()
+    if (useDeployStore.getState().open) {
+      if (useGitStore.getState().open) {
+        useGitStore.getState().toggleOpen()
+        persistPanel('git', { open: false })
+      }
+      if (useFilesStore.getState().open) {
+        useFilesStore.getState().toggleOpen()
+        persistPanel('files', { open: false })
+      }
+      if (useKanbanStore.getState().open) {
+        useKanbanStore.getState().toggleOpen()
+        persistPanel('kanban', { open: false })
+      }
+      if (useDbStore.getState().open) {
+        useDbStore.getState().toggleOpen()
+        persistPanel('db', { open: false })
+      }
+    }
+    persistPanel('deploy', { open: useDeployStore.getState().open })
   }
   const toggleTerm = (): void => {
     useTerminalStore.getState().toggleOpen()
@@ -295,7 +338,11 @@ export function App(): React.JSX.Element {
       const watching = useSessionsStore.getState().activeHostId === message.hostId && atBottomMap.get(message.hostId) === true
       if (!watching) useChatStore.getState().markUnread(message.hostId)
       const row = useSessionsStore.getState().active.find((r) => r.hostId === message.hostId)
-      if (row !== undefined) void useGitStore.getState().refreshStatus(row.project, true)
+      if (row !== undefined) {
+        void useGitStore.getState().refreshStatus(row.project, true)
+        // Деплой (auto + events): изменения хода агента уходят на внешний хост по git status.
+        void window.piwright.deploySyncStatus(row.project).catch(() => {})
+      }
     })
     const offStatus = window.piwright.onPiStatus((status) => {
       applyChatStatus(status)
@@ -422,6 +469,8 @@ export function App(): React.JSX.Element {
                   <DbConsoleTab key={tabId(activeTab)} tab={activeTab} />
                 ) : activeTab.kind === 'db-settings' ? (
                   <DbSettingsTab key={tabId(activeTab)} tab={activeTab} />
+                ) : activeTab.kind === 'deploy-settings' ? (
+                  <DeploySettingsTab key={tabId(activeTab)} tab={activeTab} />
                 ) : (
                   <TranscriptView key={activeTab.path} project={activeTab.project} summary={activeTab.summary!} />
                 )}
@@ -431,6 +480,7 @@ export function App(): React.JSX.Element {
                 {filesOpen && <FilesPanel />}
                 {settings?.kanbanEnabled && kanbanOpen && <KanbanPanel />}
                 {dbOpen && <DBPanel />}
+                {deployOpen && <DeployPanel />}
               </div>
             </div>
             {termOpen && <TerminalPanel />}
@@ -468,6 +518,12 @@ export function App(): React.JSX.Element {
                 <ellipse cx="8" cy="3.8" rx="5.5" ry="2" fill="none" stroke="currentColor" strokeWidth="1.3" />
                 <path d="M2.5 3.8v8.4c0 1.1 2.46 2 5.5 2s5.5-.9 5.5-2V3.8" fill="none" stroke="currentColor" strokeWidth="1.3" />
                 <path d="M2.5 8c0 1.1 2.46 2 5.5 2s5.5-.9 5.5-2" fill="none" stroke="currentColor" strokeWidth="1.3" />
+              </svg>
+            </button>
+            <button className={deployOpen ? 'active' : ''} title={t('Remote host')} onClick={toggleDeploy} data-testid="deploy-toggle">
+              <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M8 10.5V2.5M4.8 5.7 8 2.5l3.2 3.2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M2.5 9.5v3c0 .6.4 1 1 1h9c.6 0 1-.4 1-1v-3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
               </svg>
             </button>
             <button

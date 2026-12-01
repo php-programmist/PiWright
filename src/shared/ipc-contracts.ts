@@ -37,7 +37,8 @@ export type DbKind = 'postgres' | 'mysql'
 export type DbAuthType = 'password' | 'none'
 
 /** SSH-туннель конкретного подключения БД (per-connection, как дата-сорсы в PHPStorm);
- *  секреты туннеля — в db-secrets.json рядом с паролем БД. */
+ *  секреты туннеля — в db-secrets.json рядом с паролем БД (ручной туннель) или в ssh-secrets.json
+ *  (serverId задан — туннель через сервер из настроек SSH). */
 export interface DbSshTunnel {
   host: string
   port: number
@@ -45,6 +46,8 @@ export interface DbSshTunnel {
   auth: SshAuthType
   /** Путь к приватному ключу (auth = 'key'). */
   keyPath?: string
+  /** Туннель через сервер из settings.sshServers (host/port/user/auth — снимок для отображения). */
+  serverId?: string
 }
 
 /** Подключение БД из настроек; пароли (БД и SSH) — в зашифрованном db-secrets.json, не здесь. */
@@ -63,6 +66,45 @@ export interface DbConnectionEntry {
   /** Выбранные схемы: undefined — все; непустой массив — только они; пустой массив — ни одной
    *  (панель показывает подключение с подсказкой). */
   selectedSchemas?: string[]
+}
+
+/** Режим автозагрузки изменений на внешний хост. */
+export type DeployMode = 'off' | 'save' | 'auto'
+
+/** Способ отслеживания изменений в режиме 'auto': вотчер проекта или явные события
+ *  (сохранение из редактора, конец хода агента, переключение ветки). */
+export type DeployWatchMode = 'watcher' | 'events'
+
+/** Маппинг папки проекта (rel-путь от корня, '' — весь проект) на папку сервера (абсолютный POSIX). */
+export interface DeployMapping {
+  local: string
+  remote: string
+}
+
+/** Подключение внешнего хоста (деплой по SFTP через сервер из settings.sshServers). */
+export interface DeployTargetEntry {
+  id: string
+  /** Отображаемое имя. */
+  name: string
+  /** id записи из settings.sshServers. */
+  serverId: string
+  mappings: DeployMapping[]
+  deployMode: DeployMode
+  watchMode: DeployWatchMode
+  /** Удалять на сервере файлы, удалённые локально. */
+  deleteRemote: boolean
+}
+
+export interface DeployTestResult {
+  ok: boolean
+  error: string | null
+}
+
+export interface DeployOpResult {
+  ok: boolean
+  error: string | null
+  uploaded: number
+  deleted: number
 }
 
 export interface ProjectEntry {
@@ -112,7 +154,7 @@ export interface Settings {
   /** Язык интерфейса (дефолт English). */
   language: UiLanguage
   /** Состояние правых панелей — переживает перезапуск. */
-  panels: { git?: PanelPrefs; files?: PanelPrefs; terminal?: PanelPrefs; gitlog?: PanelPrefs; kanban?: PanelPrefs; db?: PanelPrefs; sessions?: PanelPrefs }
+  panels: { git?: PanelPrefs; files?: PanelPrefs; terminal?: PanelPrefs; gitlog?: PanelPrefs; kanban?: PanelPrefs; db?: PanelPrefs; deploy?: PanelPrefs; sessions?: PanelPrefs }
   /** Развернутые проекты в панели слева (ключ projectKey) — переживает перезапуск. */
   expandedProjects: Record<string, boolean>
   /** Развернутые доски в панели канбана (ключ projectKey\0boardId). */
@@ -155,6 +197,8 @@ export interface Settings {
   projects: ProjectEntry[]
   /** Подключения БД на проект (ключ projectKey; секреты — в db-secrets.json). */
   projectDbConnections: Record<string, DbConnectionEntry[]>
+  /** Подключения внешних хостов (деплой) на проект (ключ projectKey). */
+  projectDeployTargets: Record<string, DeployTargetEntry[]>
   /** Превью SQL перед применением правок таблицы БД (зелёная стрелка). */
   dbSqlPreview: boolean
 }
@@ -193,7 +237,7 @@ export interface PanelPrefs {
   groupByRepo?: boolean
 }
 
-export type PanelName = 'git' | 'files' | 'terminal' | 'gitlog' | 'kanban' | 'db' | 'sessions'
+export type PanelName = 'git' | 'files' | 'terminal' | 'gitlog' | 'kanban' | 'db' | 'deploy' | 'sessions'
 
 /** Сохранённая вкладка сессии для восстановления после рестарта (эффект Herdr): при старте
  *  хост пересоздаётся; живой ребёнок демона аттачится, мёртвый — обычный респавн с --session. */
@@ -1260,6 +1304,12 @@ export interface PiWrightApi {
   dbQuery(connectionId: string, sql: string): Promise<DbQueryResult>
   /** Закрыть пул соединений подключения (после правки конфига или вручную). */
   dbDisconnect(connectionId: string): Promise<DbOpResult>
+  /** Проверка подключения внешнего хоста: коннект + существование папок маппинга на сервере. */
+  deployTest(entry: DeployTargetEntry): Promise<DeployTestResult>
+  /** Синхронизация по git status (конец хода агента; режим auto + events). */
+  deploySyncStatus(project: ProjectEntry): Promise<DeployOpResult>
+  /** Синхронизация после переключения ветки (reflog-дифф + git status; режим auto + events). */
+  deploySyncCheckout(project: ProjectEntry): Promise<DeployOpResult>
   /** Показать каталог проекта в проводнике (WSL POSIX-путь конвертируется в UNC). */
   revealProject(project: ProjectEntry): Promise<{ ok: boolean; error: string | null }>
   prompt(hostId: string, text: string, images?: string[], behavior?: PromptBehavior): Promise<PromptResult>
@@ -1522,6 +1572,9 @@ export const DB_SUBMIT_PREVIEW_CHANNEL = 'db:submit-preview'
 export const DB_SUBMIT_CHANNEL = 'db:submit'
 export const DB_QUERY_CHANNEL = 'db:query'
 export const DB_DISCONNECT_CHANNEL = 'db:disconnect'
+export const DEPLOY_TEST_CHANNEL = 'deploy:test'
+export const DEPLOY_SYNC_STATUS_CHANNEL = 'deploy:sync-status'
+export const DEPLOY_SYNC_CHECKOUT_CHANNEL = 'deploy:sync-checkout'
 export const PROJECTS_REVEAL_CHANNEL = 'projects:reveal'
 export const SESSION_PROMPT_CHANNEL = 'session:prompt'
 export const SESSION_EDIT_PROMPT_CHANNEL = 'session:edit-prompt'

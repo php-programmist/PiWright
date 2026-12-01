@@ -4,12 +4,12 @@
  *  их данные остаются в глобальном settings.json. */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import type { DbConnectionEntry, ProjectEntry } from '../../shared/ipc-contracts'
+import type { DbConnectionEntry, DeployTargetEntry, ProjectEntry } from '../../shared/ipc-contracts'
 import { normalizeDir } from '../../shared/worktree'
 import { mergeKanbanCardAttention } from '../../shared/kanban'
 import { mergeProjectTabs, type ProjectTabsSnapshot } from '../../shared/project-tabs'
 import { mergePinnedBranches } from '../../shared/pinned-branches'
-import { mergeDbConnections, mergeExpandedProjects, mergeTerminalTabs, type TerminalTabsSnapshot } from './settings-sanitize'
+import { mergeDbConnections, mergeDeployTargets, mergeExpandedProjects, mergeTerminalTabs, type TerminalTabsSnapshot } from './settings-sanitize'
 
 /** Плоский файл настроек проекта; version — на будущие миграции формата. */
 export interface ProjectSettingsFile {
@@ -23,6 +23,7 @@ export interface ProjectSettingsFile {
   kanbanCardAttention?: { sessions: string[]; dismissed: string[] }
   pinnedBranches?: string[]
   dbConnections?: DbConnectionEntry[]
+  deployTargets?: DeployTargetEntry[]
 }
 
 const PROJECT_DIR_NAME = '.piwright'
@@ -65,6 +66,8 @@ export function mergeProjectSettingsFile(raw: unknown): ProjectSettingsFile {
   if (pins !== undefined) out.pinnedBranches = pins
   const db = mergeDbConnections(value['dbConnections'])
   if (db.length > 0) out.dbConnections = db
+  const deploy = mergeDeployTargets(value['deployTargets'])
+  if (deploy.length > 0) out.deployTargets = deploy
   return out
 }
 

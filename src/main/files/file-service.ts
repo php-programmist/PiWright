@@ -199,11 +199,15 @@ export class FileService {
     try {
       await pfs.mkdir(pfs.dirname(abs), { recursive: true })
       await pfs.writeFile(abs, content)
+      this.onWritten?.(project, relPath)
       return { ok: true, error: null }
     } catch (err) {
       return { ok: false, error: errorMessage(err) }
     }
   }
+
+  /** Хук успешной записи файла (деплой: сохранение из редактора). */
+  onWritten?: (project: ProjectEntry, relPath: string) => void
 
   async rename(project: ProjectEntry, relPath: string, newName: string): Promise<FileRenameResult> {
     if (newName.length === 0 || newName === '.' || newName === '..' || /[\\/]/.test(newName)) {
@@ -255,11 +259,15 @@ export class FileService {
     if (abs === null) return { ok: false, error: 'Path is outside the project' }
     try {
       await pfs.rm(abs)
+      this.onDeleted?.(project, relPath)
       return { ok: true, error: null }
     } catch (err) {
       return { ok: false, error: errorMessage(err) }
     }
   }
+
+  /** Хук успешного удаления файла (деплой: удаление на сервере в save/events-режимах). */
+  onDeleted?: (project: ProjectEntry, relPath: string) => void
 
   async deleteMany(project: ProjectEntry, relPaths: string[]): Promise<FileWriteResult> {
     for (const relPath of relPaths) {

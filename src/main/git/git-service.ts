@@ -690,15 +690,46 @@ export class GitService {
     const start = startPoint?.trim() ?? ''
     if (start.length > 0 && /\s/.test(start)) return { ok: false, error: 'Invalid branch name' }
     const cwd = this.repoCwd(project, repo)
+    let result: GitOpResult
     if (!create && mode === 'force') {
       const args = ['checkout', '-f', trimmed]
-      const result = await this.run(project, args, GIT_TIMEOUT_MS, cwd)
-      return result.code === 0 ? OK : { ok: false, error: errorOf(result, args) }
+      const run = await this.run(project, args, GIT_TIMEOUT_MS, cwd)
+      result = run.code === 0 ? OK : { ok: false, error: errorOf(run, args) }
+    } else if (!create && mode === 'smart') {
+      result = await this.smartCheckout(project, trimmed, cwd)
+    } else {
+      const args = create ? ['checkout', '-b', trimmed, ...(start.length > 0 ? [start] : [])] : ['checkout', trimmed]
+      const run = await this.run(project, args, GIT_TIMEOUT_MS, cwd)
+      result = run.code === 0 ? OK : { ok: false, error: errorOf(run, args) }
     }
-    if (!create && mode === 'smart') return this.smartCheckout(project, trimmed, cwd)
-    const args = create ? ['checkout', '-b', trimmed, ...(start.length > 0 ? [start] : [])] : ['checkout', trimmed]
-    const result = await this.run(project, args, GIT_TIMEOUT_MS, cwd)
-    return result.code === 0 ? OK : { ok: false, error: errorOf(result, args) }
+    if (result.ok) this.onCheckoutSuccess?.(project)
+    return result
+  }
+
+  /** Хук после успешного чекаута (деплой: синхронизация изменений ветки). */
+  onCheckoutSuccess?: (project: ProjectEntry) => void
+
+  /** Файлы, изменившиеся между двумя git-позициями (--name-status); при ошибке — пустой список.
+   *  status: 'A'|'M'|'D'|'R…'; у переименований origPath — старый путь. */
+  async nameStatusDiff(project: ProjectEntry, from: string, to: string): Promise<Array<{ status: string; path: string; origPath?: string }>> {
+    const result = await this.run(project, ['diff', '--name-status', '--no-renames', '-z', from, to])
+    if (result.code !== 0) return []
+    // -z: записи NUL-разделены: статус, путь[, старый путь]
+    const parts = result.stdout.split('\0').filter((p) => p.length > 0)
+    const out: Array<{ status: string; path: string; origPath?: string }> = []
+    for (let i = 0; i < parts.length; ) {
+      const status = parts[i++] ?? ''
+      if (status.length === 0) break
+      if (status.startsWith('R') || status.startsWith('C')) {
+        const orig = parts[i++] ?? ''
+        const path = parts[i++] ?? ''
+        if (path.length > 0) out.push({ status, path, origPath: orig })
+      } else {
+        const path = parts[i++] ?? ''
+        if (path.length > 0) out.push({ status, path })
+      }
+    }
+    return out
   }
 
   /** Smart checkout: stash → checkout → stash pop. Если возврат изменений конфликтует

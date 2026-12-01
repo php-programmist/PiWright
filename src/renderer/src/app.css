@@ -1296,6 +1296,14 @@ body {
   column-gap: 12px;
 }
 
+/* Инпуты по умолчанию имеют большой intrinsic min-width — в узкой вкладке
+   это распирает колонки грида и даёт горизонтальный скролл. */
+.ssh-form-grid input,
+.ssh-form-grid select {
+  min-width: 0;
+  width: 100%;
+}
+
 .ssh-edit-actions {
   display: flex;
   gap: 8px;

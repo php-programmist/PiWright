@@ -1,0 +1,354 @@
+/** DeployService: автозагрузка файлов проекта на внешний хост по SFTP (PHPStorm Deployment).
+ *  Цели — settings.projectDeployTargets[projectKey]; сервер — запись settings.sshServers
+ *  (секреты — ssh-secrets.json). Режимы: off / save (запись из редактора) / auto.
+ *  auto + watcher — chokidar на папки маппинга (debounce-батч); auto + events — явные
+ *  события: onLocalWrite (редактор), onTurnEnd (git status), onCheckout (reflog-дифф).
+ *  ssh-проекты не деплоятся (файлы уже на сервере). */
+import { promises as fs } from 'node:fs'
+import { posix, win32 } from 'node:path'
+import * as chokidar from 'chokidar'
+import type { SFTPWrapper } from 'ssh2'
+import type { DeployMapping, DeployOpResult, DeployTargetEntry, ProjectEntry, Settings, SshServerEntry } from '../../shared/ipc-contracts'
+import { errorMessage } from '../../shared/errors'
+import { resolveWithinRootHost } from '../files/file-service'
+import { projectKeyOf } from '../settings/project-settings'
+import type { GitService } from '../git/git-service'
+import type { SshService } from '../ssh/ssh-service'
+
+const DEBOUNCE_MS = 1500
+const WSL_POLL_INTERVAL_MS = 1500
+const WATCHER_IGNORES = ['**/.git/**', '**/node_modules/**', '**/.piwright/**']
+
+/** rel-путь → удалённый путь по маппингам (самый длинный префикс); null — вне маппингов. */
+export function mapDeployPath(mappings: DeployMapping[], relPath: string): string | null {
+  let best: DeployMapping | null = null
+  for (const mapping of mappings) {
+    if (mapping.local === '') {
+      // Весь проект — самый низкий приоритет: конкретный префикс всегда точнее.
+      if (best === null) best = mapping
+      continue
+    }
+    if (relPath === mapping.local || relPath.startsWith(`${mapping.local}/`)) {
+      if (best === null || mapping.local.length > best.local.length) best = mapping
+    }
+  }
+  if (best === null) return null
+  const tail = best.local === '' ? relPath : relPath.slice(best.local.length + 1)
+  if (tail.length === 0) return best.remote
+  return `${best.remote}/${tail}`
+}
+
+interface ProjectState {
+  watcher: chokidar.FSWatcher | null
+  pending: Map<string, 'up' | 'del'>
+  timer: NodeJS.Timeout | null
+  busy: boolean
+}
+
+export class DeployService {
+  private readonly states = new Map<string, ProjectState>()
+
+  constructor(
+    private readonly getSettings: () => Settings,
+    private readonly ssh: SshService,
+    private readonly git: GitService
+  ) {}
+
+  private key(project: ProjectEntry): string {
+    return projectKeyOf(project)
+  }
+
+  private state(project: ProjectEntry): ProjectState {
+    const key = this.key(project)
+    let state = this.states.get(key)
+    if (state === undefined) {
+      state = { watcher: null, pending: new Map(), timer: null, busy: false }
+      this.states.set(key, state)
+    }
+    return state
+  }
+
+  private targetsFor(project: ProjectEntry): DeployTargetEntry[] {
+    if (project.kind === 'ssh') return []
+    return this.getSettings().projectDeployTargets[this.key(project)] ?? []
+  }
+
+  private serverFor(target: DeployTargetEntry): SshServerEntry | null {
+    return this.getSettings().sshServers.find((s) => s.id === target.serverId) ?? null
+  }
+
+  /** Проверка подключения: коннект + существование папок маппинга на сервере. */
+  async test(target: DeployTargetEntry): Promise<DeployOpResult & { ok: boolean }> {
+    const server = this.serverFor(target)
+    if (server === null) return { ok: false, error: 'SSH server not found in settings', uploaded: 0, deleted: 0 }
+    try {
+      const sftp = await this.ssh.sftp(server)
+      for (const mapping of target.mappings) {
+        const st = await new Promise<unknown>((resolve, reject) => sftp.stat(mapping.remote, (err, s) => (err ? reject(err) : resolve(s))))
+        const isDir = typeof st === 'object' && st !== null && (st as { isDirectory?: () => boolean }).isDirectory?.() === true
+        if (!isDir) return { ok: false, error: `Remote folder not found: ${mapping.remote}`, uploaded: 0, deleted: 0 }
+      }
+      return { ok: true, error: null, uploaded: 0, deleted: 0 }
+    } catch (err) {
+      return { ok: false, error: errorMessage(err), uploaded: 0, deleted: 0 }
+    }
+  }
+
+  /** Запись из редактора (FileService.write): save-режим и auto+events грузят сразу. */
+  async onLocalWrite(project: ProjectEntry, relPath: string): Promise<void> {
+    const targets = this.targetsFor(project).filter(
+      (t) => t.deployMode === 'save' || (t.deployMode === 'auto' && t.watchMode === 'events')
+    )
+    await this.uploadToTargets(project, targets, relPath)
+  }
+
+  /** Удаление из панели файлов: save-режим и auto+events удаляют на сервере (если включено). */
+  async onLocalDelete(project: ProjectEntry, relPath: string): Promise<void> {
+    const targets = this.targetsFor(project).filter(
+      (t) => (t.deployMode === 'save' || (t.deployMode === 'auto' && t.watchMode === 'events')) && t.deleteRemote
+    )
+    for (const target of targets) {
+      if (mapDeployPath(target.mappings, relPath) === null) continue
+      await this.deleteRemote(target, relPath)
+    }
+  }
+
+  /** Конец хода агента (auto+events): git status → upload M/A/untracked, delete D. */
+  async onTurnEnd(project: ProjectEntry): Promise<DeployOpResult> {
+    const targets = this.targetsFor(project).filter((t) => t.deployMode === 'auto' && t.watchMode === 'events')
+    if (targets.length === 0) return { ok: true, error: null, uploaded: 0, deleted: 0 }
+    const status = await this.git.status(project)
+    if (!status.ok || status.status === null) return { ok: false, error: status.error, uploaded: 0, deleted: 0 }
+    let uploaded = 0
+    let deleted = 0
+    let firstError: string | null = null
+    for (const entry of status.status.entries) {
+      const deletedLocally = entry.index === 'D' || entry.worktree === 'D'
+      for (const target of targets) {
+        if (deletedLocally) {
+          if (!target.deleteRemote) continue
+          for (const rel of [entry.path, entry.origPath ?? '']) {
+            if (rel.length === 0 || mapDeployPath(target.mappings, rel) === null) continue
+            if (await this.deleteRemote(target, rel)) deleted++
+          }
+        } else {
+          if (mapDeployPath(target.mappings, entry.path) === null) continue
+          if (await this.uploadOne(project, target, entry.path)) uploaded++
+          else firstError ??= `Upload failed: ${entry.path}`
+        }
+      }
+    }
+    return { ok: firstError === null, error: firstError, uploaded, deleted }
+  }
+
+  /** Переключение ветки (auto+events): дифф HEAD@{1}..HEAD + git status (stash pop и пр.). */
+  async onCheckout(project: ProjectEntry): Promise<DeployOpResult> {
+    const targets = this.targetsFor(project).filter((t) => t.deployMode === 'auto' && t.watchMode === 'events')
+    if (targets.length === 0) return { ok: true, error: null, uploaded: 0, deleted: 0 }
+    let uploaded = 0
+    let deleted = 0
+    let firstError: string | null = null
+    const apply = async (rel: string, deletedLocally: boolean): Promise<void> => {
+      for (const target of targets) {
+        if (mapDeployPath(target.mappings, rel) === null) continue
+        if (deletedLocally) {
+          if (!target.deleteRemote) continue
+          if (await this.deleteRemote(target, rel)) deleted++
+        } else {
+          if (await this.uploadOne(project, target, rel)) uploaded++
+          else firstError ??= `Upload failed: ${rel}`
+        }
+      }
+    }
+    const diff = await this.git.nameStatusDiff(project, 'HEAD@{1}', 'HEAD')
+    for (const item of diff) {
+      if (item.status.startsWith('D')) await apply(item.path, true)
+      else {
+        await apply(item.path, false)
+        if (item.origPath !== undefined && item.status.startsWith('R')) await apply(item.origPath, true)
+      }
+    }
+    const status = await this.git.status(project)
+    if (status.ok && status.status !== null) {
+      for (const entry of status.status.entries) {
+        const deletedLocally = entry.index === 'D' || entry.worktree === 'D'
+        if (deletedLocally) {
+          for (const rel of [entry.path, entry.origPath ?? '']) {
+            if (rel.length === 0) continue
+            await apply(rel, true)
+          }
+        } else {
+          await apply(entry.path, false)
+        }
+      }
+    }
+    return { ok: firstError === null, error: firstError, uploaded, deleted }
+  }
+
+  /** Вотчеры auto+watcher целей приводятся к текущим настройкам (вызов после settings:set и на старте). */
+  syncWatchers(): void {
+    const settings = this.getSettings()
+    const wanted = new Map<string, { project: ProjectEntry; roots: Set<string>; polling: boolean }>()
+    for (const project of settings.projects) {
+      if (project.kind === 'ssh') continue
+      const targets = (settings.projectDeployTargets[projectKeyOf(project)] ?? []).filter(
+        (t) => t.deployMode === 'auto' && t.watchMode === 'watcher'
+      )
+      if (targets.length === 0) continue
+      const roots = new Set<string>()
+      for (const target of targets) {
+        for (const mapping of target.mappings) {
+          const abs = resolveWithinRootHost(project.dir, mapping.local)
+          if (abs !== null) roots.add(abs)
+        }
+      }
+      if (roots.size === 0) continue
+      wanted.set(projectKeyOf(project), { project, roots, polling: project.kind === 'wsl' })
+    }
+    for (const [key, state] of this.states) {
+      if (state.watcher !== null && !wanted.has(key)) {
+        void state.watcher.close().catch(() => {})
+        state.watcher = null
+        if (state.timer !== null) clearTimeout(state.timer)
+        state.timer = null
+        state.pending.clear()
+      }
+    }
+    for (const [key, plan] of wanted) {
+      const state = this.states.get(key)
+      if (state !== undefined && state.watcher !== null) continue
+      const fresh = this.state(plan.project)
+      const watcher = chokidar.watch([...plan.roots], {
+        ignoreInitial: true,
+        ignored: WATCHER_IGNORES,
+        ...(plan.polling ? { usePolling: true, interval: WSL_POLL_INTERVAL_MS } : {})
+      })
+      watcher.on('all', (event, hostPath) => {
+        const rel = this.relOf(plan.project, hostPath)
+        if (rel === null) return
+        if (event === 'add' || event === 'change') fresh.pending.set(rel, 'up')
+        else if (event === 'unlink') fresh.pending.set(rel, 'del')
+        else if (event === 'unlinkDir') fresh.pending.set(rel, 'del')
+        else return
+        this.scheduleFlush(plan.project, fresh)
+      })
+      fresh.watcher = watcher
+    }
+  }
+
+  dispose(): void {
+    for (const state of this.states.values()) {
+      if (state.watcher !== null) void state.watcher.close().catch(() => {})
+      if (state.timer !== null) clearTimeout(state.timer)
+    }
+    this.states.clear()
+  }
+
+  private relOf(project: ProjectEntry, hostPath: string): string | null {
+    const rel =
+      process.platform === 'win32'
+        ? win32.relative(win32.normalize(project.dir), hostPath).replace(/\\/g, '/')
+        : posix.relative(posix.normalize(project.dir), hostPath)
+    if (rel.length === 0 || rel.startsWith('..') || win32.isAbsolute(rel)) return null
+    return rel
+  }
+
+  private scheduleFlush(project: ProjectEntry, state: ProjectState): void {
+    if (state.timer !== null) return
+    state.timer = setTimeout(() => {
+      state.timer = null
+      void this.flush(project, state)
+    }, DEBOUNCE_MS)
+    state.timer.unref()
+  }
+
+  private async flush(project: ProjectEntry, state: ProjectState): Promise<void> {
+    if (state.busy) {
+      this.scheduleFlush(project, state)
+      return
+    }
+    state.busy = true
+    try {
+      const targets = this.targetsFor(project).filter((t) => t.deployMode === 'auto' && t.watchMode === 'watcher')
+      if (targets.length === 0) {
+        state.pending.clear()
+        return
+      }
+      while (state.pending.size > 0) {
+        const batch = [...state.pending.entries()]
+        state.pending.clear()
+        for (const [rel, action] of batch) {
+          for (const target of targets) {
+            if (mapDeployPath(target.mappings, rel) === null) continue
+            if (action === 'up') await this.uploadOne(project, target, rel)
+            else if (target.deleteRemote) await this.deleteRemote(target, rel)
+          }
+        }
+      }
+    } finally {
+      state.busy = false
+    }
+  }
+
+  private async uploadToTargets(project: ProjectEntry, targets: DeployTargetEntry[], relPath: string): Promise<void> {
+    for (const target of targets) {
+      if (mapDeployPath(target.mappings, relPath) === null) continue
+      await this.uploadOne(project, target, relPath)
+    }
+  }
+
+  private async uploadOne(project: ProjectEntry, target: DeployTargetEntry, relPath: string): Promise<boolean> {
+    const server = this.serverFor(target)
+    const abs = resolveWithinRootHost(project.dir, relPath)
+    const remote = mapDeployPath(target.mappings, relPath)
+    if (server === null || abs === null || remote === null) return false
+    try {
+      const st = await fs.stat(abs)
+      if (!st.isFile()) return false
+      const sftp = await this.ssh.sftp(server)
+      await this.mkdirp(sftp, posix.dirname(remote))
+      await this.sftpWriteFile(sftp, abs, remote)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private async deleteRemote(target: DeployTargetEntry, relPath: string): Promise<boolean> {
+    const server = this.serverFor(target)
+    const remote = mapDeployPath(target.mappings, relPath)
+    if (server === null || remote === null) return false
+    try {
+      const sftp = await this.ssh.sftp(server)
+      await new Promise<void>((resolve, reject) => sftp.unlink(remote, (err) => (err ? reject(err) : resolve())))
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private async mkdirp(sftp: SFTPWrapper, dir: string): Promise<void> {
+    const segments = dir.split('/').filter((s) => s.length > 0)
+    let current = dir.startsWith('/') ? '' : '.'
+    for (const segment of segments) {
+      current = current === '' ? `/${segment}` : `${current}/${segment}`
+      await new Promise<void>((resolve) => {
+        sftp.mkdir(current, (err) => {
+          if (err === null) {
+            resolve()
+            return
+          }
+          sftp.stat(current, () => {
+            resolve()
+          })
+        })
+      })
+    }
+  }
+
+  private sftpWriteFile(sftp: SFTPWrapper, localPath: string, remotePath: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      sftp.fastPut(localPath, remotePath, (err) => (err ? reject(err) : resolve()))
+    })
+  }
+}

@@ -1,0 +1,419 @@
+/** DeployService: маппинг путей, санитайзеры целей, upload/delete против in-process ssh2-сервера,
+ *  onTurnEnd/onCheckout по реальному git-репо, хук onCheckoutSuccess. */
+import { generateKeyPairSync } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import { createRequire } from 'node:module'
+import { Server as SshServer } from 'ssh2'
+import { SshService } from '../src/main/ssh/ssh-service'
+import { SshSecretsService } from '../src/main/ssh/secrets'
+import { SshKnownHosts } from '../src/main/ssh/known-hosts'
+import { GitService } from '../src/main/git/git-service'
+import { DeployService, mapDeployPath } from '../src/main/deploy/deploy-service'
+import { mergeDeployTargets, mergeProjectDeployTargets, mergeDbConnections } from '../src/main/settings/settings-sanitize'
+import type { DeployTargetEntry, ProjectEntry, Settings, SshServerEntry } from '../src/shared/ipc-contracts'
+
+const USER = 'deploy'
+const PASSWORD = 'deploy-pass'
+const FAKE_HOME = '/home/deploy'
+
+const { OPEN_MODE, STATUS_CODE } = createRequire(import.meta.url)('ssh2/lib/protocol/sftp') as {
+  OPEN_MODE: Record<string, number>
+  STATUS_CODE: Record<string, number>
+}
+
+interface FakeFile {
+  data: Buffer
+  mtime: number
+}
+
+/** Минимальный in-memory SSH-сервер: password-auth + SFTP (open/write/close/stat/mkdir/remove). */
+class FakeSftpServer {
+  readonly server: SshServer
+  readonly files = new Map<string, FakeFile>()
+  readonly dirs = new Set<string>(['/', FAKE_HOME])
+
+  constructor(hostKeyPem: string) {
+    this.server = new SshServer({ hostKeys: [hostKeyPem] }, (client) => {
+      client.on('error', () => {})
+      client.on('authentication', (ctx) => {
+        if (ctx.method === 'password' && ctx.username === USER && ctx.password === PASSWORD) ctx.accept()
+        else ctx.reject()
+      })
+      client.on('ready', () => {
+        client.on('session', (accept) => {
+          const session = accept()
+          session.on('sftp', (acceptSftp) => {
+            this.handleSftp(acceptSftp())
+          })
+        })
+      })
+    })
+  }
+
+  listen(): Promise<number> {
+    return new Promise((resolve) => {
+      this.server.listen(0, '127.0.0.1', () => {
+        const addr = this.server.address()
+        resolve(typeof addr === 'object' && addr !== null ? addr.port : 0)
+      })
+    })
+  }
+
+  close(): void {
+    this.server.close()
+  }
+
+  private attrs(path: string): { mode: number; size: number; mtime: number } | null {
+    if (this.dirs.has(path)) return { mode: 0o040755, size: 0, mtime: 1 }
+    const file = this.files.get(path)
+    if (file !== undefined) return { mode: 0o100644, size: file.data.length, mtime: file.mtime }
+    return null
+  }
+
+  private handleSftp(sftp: {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    on(event: string, listener: (...args: any[]) => void): unknown
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    handle(reqid: number, handle: any): void
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    status(reqid: number, code: any): void
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    data(reqid: number, buffer: any): void
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    attrs(reqid: number, attrs: any): void
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    name(reqid: number, items: any): void
+  }): void {
+    const handles = new Map<number, { path: string; write: boolean }>()
+    let nextHandle = 1
+    const handleNum = (handle: Buffer): number => (Buffer.isBuffer(handle) && handle.length === 4 ? handle.readUInt32BE(0) : -1)
+    const ok = (reqid: number): void => sftp.status(reqid, STATUS_CODE.OK)
+    const fail = (reqid: number): void => sftp.status(reqid, STATUS_CODE.FAILURE)
+    const noSuch = (reqid: number): void => sftp.status(reqid, STATUS_CODE.NO_SUCH_FILE)
+
+    sftp.on('OPEN', (reqid: number, filename: string, flags: number) => {
+      const isWrite = (flags & OPEN_MODE.WRITE) !== 0
+      if (!isWrite && !this.files.has(filename) && !this.dirs.has(filename)) {
+        noSuch(reqid)
+        return
+      }
+      const handle = Buffer.alloc(4)
+      handle.writeUInt32BE(nextHandle, 0)
+      handles.set(nextHandle, { path: filename, write: isWrite })
+      nextHandle += 1
+      sftp.handle(reqid, handle)
+    })
+    sftp.on('WRITE', (reqid: number, handle: Buffer, offset: number, chunk: Buffer) => {
+      const state = handles.get(handleNum(handle))
+      if (state === undefined || !state.write) {
+        fail(reqid)
+        return
+      }
+      const existing = this.files.get(state.path) ?? { data: Buffer.alloc(0), mtime: 0 }
+      const data = offset === 0 ? Buffer.from(chunk) : Buffer.concat([existing.data.subarray(0, offset), Buffer.from(chunk)])
+      this.files.set(state.path, { data, mtime: Date.now() })
+      ok(reqid)
+    })
+    sftp.on('CLOSE', (reqid: number) => ok(reqid))
+    sftp.on('FSTAT', (reqid: number, handle: Buffer) => {
+      const state = handles.get(handleNum(handle))
+      const attrs = state !== undefined ? this.attrs(state.path) : null
+      sftp.attrs(reqid, attrs ?? { mode: 0o100644, size: 0, mtime: 1 })
+    })
+    sftp.on('STAT', (reqid: number, path: string) => {
+      const attrs = this.attrs(path)
+      if (attrs === null) noSuch(reqid)
+      else sftp.attrs(reqid, attrs)
+    })
+    sftp.on('SETSTAT', (reqid: number) => ok(reqid))
+    sftp.on('FSETSTAT', (reqid: number) => ok(reqid))
+    sftp.on('MKDIR', (reqid: number, path: string) => {
+      this.dirs.add(path)
+      ok(reqid)
+    })
+    sftp.on('REMOVE', (reqid: number, path: string) => {
+      if (this.files.delete(path)) ok(reqid)
+      else noSuch(reqid)
+    })
+    sftp.on('REALPATH', (reqid: number, path: string) => {
+      sftp.name(reqid, [{ filename: path, longname: path, attrs: { mode: 0o040755, size: 0, mtime: 1 } }])
+    })
+  }
+}
+
+const { privateKey: hostKeyPem } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+const pem = hostKeyPem.export({ type: 'pkcs1', format: 'pem' }).toString()
+
+const dirs: string[] = []
+let server: FakeSftpServer
+let port = 0
+
+beforeAll(async () => {
+  server = new FakeSftpServer(pem)
+  port = await server.listen()
+})
+
+afterAll(() => {
+  server.close()
+  for (const d of dirs) rmSync(d, { recursive: true, force: true })
+})
+
+beforeEach(() => {
+  server.files.clear()
+  server.dirs.clear()
+  server.dirs.add('/')
+  server.dirs.add(FAKE_HOME)
+})
+
+function tempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  dirs.push(dir)
+  return dir
+}
+
+function makeServerEntry(id: string): SshServerEntry {
+  return { id, name: 'srv', host: '127.0.0.1', port, user: USER, auth: 'password' }
+}
+
+function makeSettings(projects: ProjectEntry[], servers: SshServerEntry[], targets: Record<string, DeployTargetEntry[]>): Settings {
+  return {
+    sshServers: servers,
+    projectDeployTargets: targets,
+    projects
+  } as unknown as Settings
+}
+
+function makeDeployService(opts: {
+  projects: ProjectEntry[]
+  servers: SshServerEntry[]
+  targets: Record<string, DeployTargetEntry[]>
+  secretsDir: string
+}): { deploy: DeployService; git: GitService } {
+  const secrets = new SshSecretsService(
+    join(opts.secretsDir, 'ssh-secrets.json'),
+    (value) => Buffer.from(value, 'utf8'),
+    (buffer) => buffer.toString('utf8')
+  )
+  const ssh = new SshService(secrets, new SshKnownHosts(join(opts.secretsDir, 'ssh-known-hosts.json')))
+  for (const s of opts.servers) ssh.setSecret(s.id, { password: PASSWORD })
+  const git = new GitService(() => makeSettings(opts.projects, opts.servers, opts.targets))
+  const deploy = new DeployService(() => makeSettings(opts.projects, opts.servers, opts.targets), ssh, git)
+  return { deploy, git }
+}
+
+describe('mapDeployPath', () => {
+  const mappings = [
+    { local: 'src', remote: '/var/www/app' },
+    { local: '', remote: '/var/www/root' }
+  ]
+  it('longest prefix wins, whole-project mapping is the fallback', () => {
+    expect(mapDeployPath(mappings, 'src/a/b.ts')).toBe('/var/www/app/a/b.ts')
+    expect(mapDeployPath(mappings, 'src')).toBe('/var/www/app')
+    expect(mapDeployPath(mappings, 'docs/x.md')).toBe('/var/www/root/docs/x.md')
+  })
+  it('outside mappings → null', () => {
+    expect(mapDeployPath([{ local: 'src', remote: '/srv' }], 'lib/x.ts')).toBeNull()
+  })
+})
+
+describe('deploy target sanitizers', () => {
+  it('keeps valid targets, drops invalid ones', () => {
+    const list = mergeDeployTargets([
+      { id: 'dep-1', name: 'prod', serverId: 'srv-1', mappings: [{ local: 'src', remote: '/var/www' }], deployMode: 'auto', watchMode: 'events', deleteRemote: false },
+      { id: 'bad id!', serverId: 'srv-1', mappings: [] },
+      { id: 'dep-2', serverId: 'srv-1', mappings: [{ local: 'a/../b', remote: '/srv' }] },
+      { id: 'dep-3', serverId: 'srv-1', mappings: [{ local: 'x', remote: 'relative/path' }] }
+    ])
+    expect(list).toHaveLength(1)
+    expect(list[0]).toMatchObject({ id: 'dep-1', deployMode: 'auto', watchMode: 'events', deleteRemote: false })
+  })
+
+  it('defaults mode/watch/delete', () => {
+    const list = mergeDeployTargets([{ id: 'dep-9', serverId: 'srv-1', mappings: [{ local: '', remote: '/srv' }] }])
+    expect(list[0]).toMatchObject({ deployMode: 'off', watchMode: 'watcher', deleteRemote: true })
+  })
+
+  it('project map drops empty lists', () => {
+    const map = mergeProjectDeployTargets({ 'native\u0000C:\\p': [{ id: 'dep-1', serverId: 's', mappings: [{ local: '', remote: '/r' }] }], 'native\u0000C:\\q': [] })
+    expect(Object.keys(map)).toEqual(['native\u0000C:\\p'])
+  })
+
+  it('db tunnel: serverId allows empty host/user, without serverId host is required', () => {
+    const viaServer = mergeDbConnections([{ id: 'db1', host: 'db.internal', port: 5432, database: 'app', user: 'u', authType: 'password', ssh: { host: '', port: 22, user: '', auth: 'password', serverId: 'srv-1' } }])
+    expect(viaServer).toHaveLength(1)
+    expect(viaServer[0].ssh?.serverId).toBe('srv-1')
+    const manual = mergeDbConnections([{ id: 'db2', host: 'h', port: 5432, database: 'app', user: 'u', authType: 'password', ssh: { host: '', port: 22, user: '', auth: 'password' } }])
+    expect(manual).toHaveLength(1)
+    expect(manual[0].ssh).toBeUndefined()
+  })
+})
+
+describe('DeployService upload/delete', () => {
+  it('onLocalWrite uploads mapped file (save mode)', async () => {
+    const projectDir = tempDir('piwright-deploy-')
+    writeFileSync(join(projectDir, 'a.txt'), 'v1')
+    const project: ProjectEntry = { kind: 'native', dir: projectDir }
+    const target: DeployTargetEntry = {
+      id: 'dep-1', name: 'prod', serverId: 'srv-1',
+      mappings: [{ local: '', remote: '/var/www' }],
+      deployMode: 'save', watchMode: 'watcher', deleteRemote: true
+    }
+    const { deploy } = makeDeployService({
+      projects: [project],
+      servers: [makeServerEntry('srv-1')],
+      targets: { [`native\u0000${projectDir.replace(/\\/g, '/')}`]: [target] },
+      secretsDir: tempDir('piwright-deploy-sec-')
+    })
+    await deploy.onLocalWrite(project, 'a.txt')
+    expect(server.files.get('/var/www/a.txt')?.data.toString('utf8')).toBe('v1')
+    writeFileSync(join(projectDir, 'a.txt'), 'v2')
+    await deploy.onLocalWrite(project, 'a.txt')
+    expect(server.files.get('/var/www/a.txt')?.data.toString('utf8')).toBe('v2')
+  })
+
+  it('onLocalWrite skips unmapped paths and off-mode targets', async () => {
+    const projectDir = tempDir('piwright-deploy-')
+    writeFileSync(join(projectDir, 'a.txt'), 'x')
+    const project: ProjectEntry = { kind: 'native', dir: projectDir }
+    const target: DeployTargetEntry = {
+      id: 'dep-1', name: 'prod', serverId: 'srv-1',
+      mappings: [{ local: 'src', remote: '/var/www' }],
+      deployMode: 'off', watchMode: 'watcher', deleteRemote: true
+    }
+    const { deploy } = makeDeployService({
+      projects: [project],
+      servers: [makeServerEntry('srv-1')],
+      targets: { [`native\u0000${projectDir.replace(/\\/g, '/')}`]: [target] },
+      secretsDir: tempDir('piwright-deploy-sec-')
+    })
+    await deploy.onLocalWrite(project, 'a.txt')
+    expect(server.files.size).toBe(0)
+  })
+
+  it('onTurnEnd uploads modified and deletes removed files', async () => {
+    const projectDir = tempDir('piwright-deploy-')
+    execFileSync('git', ['-C', projectDir, 'init', '-b', 'main'], { stdio: 'ignore' })
+    execFileSync('git', ['-C', projectDir, 'config', 'user.email', 't@t'], { stdio: 'ignore' })
+    execFileSync('git', ['-C', projectDir, 'config', 'user.name', 't'], { stdio: 'ignore' })
+    writeFileSync(join(projectDir, 'a.txt'), 'base')
+    writeFileSync(join(projectDir, 'b.txt'), 'base')
+    execFileSync('git', ['-C', projectDir, 'add', '.'], { stdio: 'ignore' })
+    execFileSync('git', ['-C', projectDir, 'commit', '-m', 'init'], { stdio: 'ignore' })
+    const project: ProjectEntry = { kind: 'native', dir: projectDir }
+    const target: DeployTargetEntry = {
+      id: 'dep-1', name: 'prod', serverId: 'srv-1',
+      mappings: [{ local: '', remote: '/var/www' }],
+      deployMode: 'auto', watchMode: 'events', deleteRemote: true
+    }
+    const { deploy } = makeDeployService({
+      projects: [project],
+      servers: [makeServerEntry('srv-1')],
+      targets: { [`native\u0000${projectDir.replace(/\\/g, '/')}`]: [target] },
+      secretsDir: tempDir('piwright-deploy-sec-')
+    })
+    server.files.set('/var/www/a.txt', { data: Buffer.from('base'), mtime: 1 })
+    server.files.set('/var/www/b.txt', { data: Buffer.from('base'), mtime: 1 })
+    writeFileSync(join(projectDir, 'a.txt'), 'changed')
+    rmSync(join(projectDir, 'b.txt'))
+    const result = await deploy.onTurnEnd(project)
+    expect(result.ok).toBe(true)
+    expect(result.uploaded).toBe(1)
+    expect(result.deleted).toBe(1)
+    expect(server.files.get('/var/www/a.txt')?.data.toString('utf8')).toBe('changed')
+    expect(server.files.has('/var/www/b.txt')).toBe(false)
+  })
+
+  it('onCheckout uploads branch-switch changes, hook fires on gitService.checkout', async () => {
+    const projectDir = tempDir('piwright-deploy-')
+    execFileSync('git', ['-C', projectDir, 'init', '-b', 'main'], { stdio: 'ignore' })
+    execFileSync('git', ['-C', projectDir, 'config', 'user.email', 't@t'], { stdio: 'ignore' })
+    execFileSync('git', ['-C', projectDir, 'config', 'user.name', 't'], { stdio: 'ignore' })
+    writeFileSync(join(projectDir, 'a.txt'), 'main')
+    execFileSync('git', ['-C', projectDir, 'add', '.'], { stdio: 'ignore' })
+    execFileSync('git', ['-C', projectDir, 'commit', '-m', 'main'], { stdio: 'ignore' })
+    execFileSync('git', ['-C', projectDir, 'checkout', '-b', 'feature'], { stdio: 'ignore' })
+    writeFileSync(join(projectDir, 'a.txt'), 'feature')
+    writeFileSync(join(projectDir, 'new.txt'), 'new')
+    execFileSync('git', ['-C', projectDir, 'add', '.'], { stdio: 'ignore' })
+    execFileSync('git', ['-C', projectDir, 'commit', '-m', 'feature'], { stdio: 'ignore' })
+    execFileSync('git', ['-C', projectDir, 'checkout', 'main'], { stdio: 'ignore' })
+    const project: ProjectEntry = { kind: 'native', dir: projectDir }
+    const target: DeployTargetEntry = {
+      id: 'dep-1', name: 'prod', serverId: 'srv-1',
+      mappings: [{ local: '', remote: '/var/www' }],
+      deployMode: 'auto', watchMode: 'events', deleteRemote: true
+    }
+    const { deploy, git: gitService } = makeDeployService({
+      projects: [project],
+      servers: [makeServerEntry('srv-1')],
+      targets: { [`native\u0000${projectDir.replace(/\\/g, '/')}`]: [target] },
+      secretsDir: tempDir('piwright-deploy-sec-')
+    })
+    let hookProject: string | null = null
+    gitService.onCheckoutSuccess = (p) => {
+      hookProject = p.dir
+      void deploy.onCheckout(p)
+    }
+    server.files.set('/var/www/a.txt', { data: Buffer.from('feature'), mtime: 1 })
+    server.files.set('/var/www/new.txt', { data: Buffer.from('new'), mtime: 1 })
+    await gitService.checkout(project, 'feature', false)
+    expect(hookProject).toBe(projectDir)
+    // Хук запускает синхронизацию fire-and-forget — ждём её завершения.
+    await new Promise((r) => setTimeout(r, 500))
+    expect(server.files.get('/var/www/a.txt')?.data.toString('utf8')).toBe('feature')
+    expect(server.files.get('/var/www/new.txt')?.data.toString('utf8')).toBe('new')
+    // Обратно на main: new.txt удалён на сервере, a.txt откатился.
+    await gitService.checkout(project, 'main', false)
+    await new Promise((r) => setTimeout(r, 500))
+    expect(server.files.has('/var/www/new.txt')).toBe(false)
+    expect(server.files.get('/var/www/a.txt')?.data.toString('utf8')).toBe('main')
+  })
+
+  it('nameStatusDiff parses A/M/D between commits', async () => {
+    const projectDir = tempDir('piwright-deploy-')
+    execFileSync('git', ['-C', projectDir, 'init', '-b', 'main'], { stdio: 'ignore' })
+    execFileSync('git', ['-C', projectDir, 'config', 'user.email', 't@t'], { stdio: 'ignore' })
+    execFileSync('git', ['-C', projectDir, 'config', 'user.name', 't'], { stdio: 'ignore' })
+    writeFileSync(join(projectDir, 'a.txt'), '1')
+    execFileSync('git', ['-C', projectDir, 'add', '.'], { stdio: 'ignore' })
+    execFileSync('git', ['-C', projectDir, 'commit', '-m', 'c1'], { stdio: 'ignore' })
+    writeFileSync(join(projectDir, 'a.txt'), '2')
+    writeFileSync(join(projectDir, 'b.txt'), 'new')
+    rmSync(join(projectDir, 'a.txt'))
+    execFileSync('git', ['-C', projectDir, 'add', '-A'], { stdio: 'ignore' })
+    execFileSync('git', ['-C', projectDir, 'commit', '-m', 'c2'], { stdio: 'ignore' })
+    const git = new GitService(() => ({}) as Settings)
+    const diff = await git.nameStatusDiff({ kind: 'native', dir: projectDir }, 'HEAD~1', 'HEAD')
+    const byPath = new Map(diff.map((d) => [d.path, d.status[0]]))
+    expect(byPath.get('a.txt')).toBe('D')
+    expect(byPath.get('b.txt')).toBe('A')
+  })
+
+  it('watcher mode: syncWatchers starts watcher for auto+watcher targets and uploads changes', async () => {
+    const projectDir = tempDir('piwright-deploy-')
+    mkdirSync(join(projectDir, 'src'), { recursive: true })
+    const project: ProjectEntry = { kind: 'native', dir: projectDir }
+    const target: DeployTargetEntry = {
+      id: 'dep-1', name: 'prod', serverId: 'srv-1',
+      mappings: [{ local: 'src', remote: '/var/www/src' }],
+      deployMode: 'auto', watchMode: 'watcher', deleteRemote: true
+    }
+    const { deploy } = makeDeployService({
+      projects: [project],
+      servers: [makeServerEntry('srv-1')],
+      targets: { [`native\u0000${projectDir.replace(/\\/g, '/')}`]: [target] },
+      secretsDir: tempDir('piwright-deploy-sec-')
+    })
+    deploy.syncWatchers()
+    await new Promise((r) => setTimeout(r, 300))
+    writeFileSync(join(projectDir, 'src', 'w.txt'), 'watched')
+    // debounce 1500 мс + запись
+    await new Promise((r) => setTimeout(r, 3000))
+    expect(server.files.get('/var/www/src/w.txt')?.data.toString('utf8')).toBe('watched')
+    deploy.dispose()
+  }, 15000)
+})

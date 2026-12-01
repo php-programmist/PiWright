@@ -124,6 +124,12 @@ export const TAB_ICONS: Record<TabKind, React.JSX.Element> = {
       <path d="M2.5 8c0 1.1 2.46 2 5.5 2s5.5-.9 5.5-2" fill="none" stroke="currentColor" strokeWidth="1.3" />
     </svg>
   ),
+  'deploy-settings': (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M8 10.5V2.5M4.8 5.7 8 2.5l3.2 3.2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M2.5 9.5v3c0 .6.4 1 1 1h9c.6 0 1-.4 1-1v-3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    </svg>
+  ),
 }
 
 export function tabLabel(tab: ProjectTab, t: T): string {
@@ -134,6 +140,7 @@ export function tabLabel(tab: ProjectTab, t: T): string {
   if (tab.kind === 'db-table') return tab.title ?? `${tab.schema}.${tab.table}`
   if (tab.kind === 'db-console') return tab.title ?? t('Console')
   if (tab.kind === 'db-settings') return tab.title ?? t('Databases')
+  if (tab.kind === 'deploy-settings') return tab.title ?? t('Remote host')
   return tab.kind === 'mcp' ? t('MCP servers') : t('Skills')
 }
 
@@ -150,6 +157,7 @@ function typeLabel(kind: MenuState['kind'], t: T): string {
     case 'db-table': return t('Tables')
     case 'db-console': return t('Console')
     case 'db-settings': return t('Databases')
+    case 'deploy-settings': return t('Remote host')
     case 'transcript': return t('Transcripts')
   }
 }

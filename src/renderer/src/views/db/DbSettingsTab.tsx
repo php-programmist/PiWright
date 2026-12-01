@@ -104,6 +104,7 @@ function DbConnectionsEditor({
   onChange: (connections: DbConnectionEntry[]) => void
 }): React.JSX.Element {
   const t = useT()
+  const settings = useSessionsStore((s) => s.settings)
   const original = editId !== undefined ? connections.find((c) => c.id === editId) : undefined
   // Кнопка «+» панели БД открывает эту вкладку сразу с формой нового подключения:
   // флаг читается при монтировании (вкладка была закрыта) и по подписке (вкладка уже открыта).
@@ -238,6 +239,26 @@ function DbConnectionsEditor({
     })
   }
 
+  const sshServers = settings?.sshServers ?? []
+  /** Ручной туннель доступен только у старых подключений (без serverId) — для совместимости. */
+  const manualTunnel = editing?.ssh !== null && editing?.ssh !== undefined && editing.ssh.serverId === undefined
+
+  const patchSshServer = (serverId: string): void => {
+    if (editing === null) return
+    if (serverId.length === 0) {
+      setEditing({ ...editing, ssh: null })
+      return
+    }
+    const server = sshServers.find((s) => s.id === serverId)
+    if (server === undefined) return
+    setEditing({
+      ...editing,
+      ssh: { host: server.host, port: server.port, user: server.user, auth: server.auth, ...(server.keyPath !== undefined ? { keyPath: server.keyPath } : {}), serverId: server.id },
+      sshPassword: undefined,
+      sshKeyPassphrase: undefined
+    })
+  }
+
   const patchSsh = (patch: Partial<NonNullable<DraftConnection['ssh']>>): void => {
     if (editing === null || editing.ssh === null || editing.ssh === undefined) return
     setEditing({ ...editing, ssh: { ...editing.ssh, ...patch } })
@@ -350,7 +371,32 @@ function DbConnectionsEditor({
             {t('Connect through SSH tunnel')}
           </label>
           {editing.ssh !== null && editing.ssh !== undefined && (
-            <div className="ssh-form-grid">
+            <>
+              <div className="ssh-form-grid">
+                <label>
+                  {t('SSH server')}
+                  <select
+                    value={editing.ssh.serverId ?? (manualTunnel ? 'manual' : '')}
+                    onChange={(e) => {
+                      const value = e.target.value
+                      if (value === 'manual') {
+                        if (editing === null) return
+                        setEditing({ ...editing, ssh: { host: '', port: 22, user: 'root', auth: 'password' } })
+                        return
+                      }
+                      patchSshServer(value)
+                    }}
+                  >
+                    <option value="">{t('Select SSH server')}</option>
+                    {sshServers.map((server) => (
+                      <option key={server.id} value={server.id}>{server.name} ({server.user}@{server.host}:{server.port})</option>
+                    ))}
+                    {manualTunnel && <option value="manual">{t('Manual')}</option>}
+                  </select>
+                </label>
+              </div>
+              {editing.ssh.serverId === undefined && (
+                <div className="ssh-form-grid">
               <label>
                 {t('Host')}
                 <input value={editing.ssh.host} placeholder="bastion.example.com" onChange={(e) => patchSsh({ host: e.target.value })} />
@@ -409,7 +455,9 @@ function DbConnectionsEditor({
                   />
                 </label>
               )}
-            </div>
+              </div>
+            )}
+            </>
           )}
           {testResult !== null && (testResult.connectionId === 'draft' || testResult.connectionId === editing.id) && (
             <div className={`ssh-test-result ${testResult.ok ? 'ok' : 'err'}`}>{testResult.text}</div>

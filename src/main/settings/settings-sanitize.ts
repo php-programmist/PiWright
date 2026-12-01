@@ -1,7 +1,7 @@
 /** Санитайзеры полей настроек, общие для глобального settings.json и плоского
  *  файла проекта (.piwright/settings.json). Вынесены из settings.ts, чтобы
  *  project-settings.ts не циклился с SettingsService. */
-import { TERMINAL_PROFILE_IDS, type DbAuthType, type DbConnectionEntry, type DbKind, type DbSshTunnel, type SavedTerminalTab, type SshAuthType, type TerminalTabsSnapshot } from '../../shared/ipc-contracts'
+import { TERMINAL_PROFILE_IDS, type DbAuthType, type DbConnectionEntry, type DbKind, type DbSshTunnel, type DeployMapping, type DeployMode, type DeployTargetEntry, type DeployWatchMode, type SavedTerminalTab, type SshAuthType, type TerminalTabsSnapshot } from '../../shared/ipc-contracts'
 
 export type { TerminalTabsSnapshot } from '../../shared/ipc-contracts'
 
@@ -66,6 +66,96 @@ export function mergeTerminalTabs(value: unknown): Record<string, TerminalTabsSn
 /** Лимит подключений БД в настройках. */
 export const DB_CONNECTIONS_MAX = 20
 
+/** Лимит подключений внешних хостов (деплой) на проект. */
+export const DEPLOY_TARGETS_MAX = 20
+
+const DEPLOY_MODES: DeployMode[] = ['off', 'save', 'auto']
+const DEPLOY_WATCH_MODES: DeployWatchMode[] = ['watcher', 'events']
+
+/** rel-путь папки проекта в маппинге: сегменты без '..' и пустых, слэши вперёд. */
+function sanitizeDeployLocalDir(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const cleaned = value.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  if (cleaned.length === 0 || cleaned.length > 500) return ''
+  if (cleaned.split('/').some((s) => s.length === 0 || s === '.' || s === '..')) return ''
+  return cleaned
+}
+
+/** Абсолютный POSIX-путь папки на сервере. */
+function sanitizeDeployRemoteDir(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const cleaned = value.trim()
+  if (!cleaned.startsWith('/') || cleaned.length > 1000) return null
+  const normalized = cleaned.replace(/\/+$/g, '') || '/'
+  if (normalized.split('/').some((s) => s === '.' || s === '..')) return null
+  return normalized
+}
+
+function mergeDeployMappings(value: unknown): DeployMapping[] {
+  const out: DeployMapping[] = []
+  if (!Array.isArray(value)) return out
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (out.length >= 20) break
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+    const raw = item as Record<string, unknown>
+    const rawLocal = typeof raw['local'] === 'string' ? raw['local'].trim() : ''
+    const local = sanitizeDeployLocalDir(rawLocal)
+    // Непустой, но невалидный local — маппинг отбрасывается, а не превращается в «весь проект».
+    if (rawLocal.length > 0 && local.length === 0) continue
+    const remote = sanitizeDeployRemoteDir(raw['remote'])
+    if (remote === null) continue
+    if (seen.has(local)) continue
+    seen.add(local)
+    out.push({ local, remote })
+  }
+  return out
+}
+
+/** deployTargets из файла/settings:set: id по маске, serverId по маске, mode/watchMode из белых списков. */
+export function mergeDeployTargets(value: unknown): DeployTargetEntry[] {
+  const out: DeployTargetEntry[] = []
+  if (!Array.isArray(value)) return out
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (out.length >= DEPLOY_TARGETS_MAX) break
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+    const raw = item as Record<string, unknown>
+    const id = sanitizeSshString(raw['id'], 64)
+    const serverId = sanitizeSshString(raw['serverId'], 64)
+    if (!SSH_ID_RE.test(id) || !SSH_ID_RE.test(serverId) || seen.has(id)) continue
+    const mappings = mergeDeployMappings(raw['mappings'])
+    if (mappings.length === 0) continue
+    const modeRaw = raw['deployMode']
+    const deployMode: DeployMode = DEPLOY_MODES.includes(modeRaw as DeployMode) ? (modeRaw as DeployMode) : 'off'
+    const watchRaw = raw['watchMode']
+    const watchMode: DeployWatchMode = DEPLOY_WATCH_MODES.includes(watchRaw as DeployWatchMode) ? (watchRaw as DeployWatchMode) : 'watcher'
+    seen.add(id)
+    out.push({
+      id,
+      name: sanitizeSshString(raw['name'], 60) || serverId,
+      serverId,
+      mappings,
+      deployMode,
+      watchMode,
+      deleteRemote: raw['deleteRemote'] !== false
+    })
+  }
+  return out
+}
+
+/** projectDeployTargets из файла/settings:set: непустые строковые ключи, значения — mergeDeployTargets. */
+export function mergeProjectDeployTargets(value: unknown): Record<string, DeployTargetEntry[]> {
+  const out: Record<string, DeployTargetEntry[]> = {}
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return out
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (key.length === 0 || key.length > 512) continue
+    const list = mergeDeployTargets(raw)
+    if (list.length > 0) out[key] = list
+  }
+  return out
+}
+
 export const SSH_ID_RE = /^[A-Za-z0-9._-]{1,64}$/
 export const SSH_AUTH_TYPES: SshAuthType[] = ['password', 'key', 'agent']
 
@@ -76,13 +166,15 @@ export function sanitizeSshString(value: unknown, max: number): string {
 const DB_KINDS: DbKind[] = ['postgres', 'mysql']
 const DB_AUTH_TYPES: DbAuthType[] = ['password', 'none']
 
-/** ssh-туннель подключения БД: белый список полей, порт 1–65535, auth из белого списка. */
+/** ssh-туннель подключения БД: белый список полей, порт 1–65535, auth из белого списка.
+ *  serverId (туннель через сервер из настроек) — снимок host/user может быть пустым. */
 function mergeDbSshTunnel(value: unknown): DbSshTunnel | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
   const raw = value as Record<string, unknown>
   const host = sanitizeSshString(raw['host'], 253)
   const user = sanitizeSshString(raw['user'], 64)
-  if (host.length === 0 || user.length === 0) return null
+  const serverId = sanitizeSshString(raw['serverId'], 64)
+  if ((host.length === 0 || user.length === 0) && !SSH_ID_RE.test(serverId)) return null
   const portRaw = raw['port']
   const port = typeof portRaw === 'number' && Number.isFinite(portRaw) ? Math.round(portRaw) : 22
   const authRaw = raw['auth']
@@ -90,6 +182,7 @@ function mergeDbSshTunnel(value: unknown): DbSshTunnel | null {
   const tunnel: DbSshTunnel = { host, port: Math.min(65535, Math.max(1, port)), user, auth }
   const keyPath = sanitizeSshString(raw['keyPath'], 500)
   if (keyPath.length > 0) tunnel.keyPath = keyPath
+  if (SSH_ID_RE.test(serverId)) tunnel.serverId = serverId
   return tunnel
 }
 

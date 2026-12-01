@@ -30,6 +30,7 @@ import { TerminalService, createSshPty } from './terminal/terminal-service'
 import { getSshService, initSshService } from './ssh/ssh-service'
 import { DbSecretsService } from './db/db-secrets'
 import { DbService } from './db/db-service'
+import { DeployService } from './deploy/deploy-service'
 import { HttpService } from './http/http-service'
 import { PiHost } from './pi/pi-host'
 import { LoopController } from './pi/loop-controller'
@@ -102,10 +103,20 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
   )
   const kanbanThemes = new KanbanThemeService(join(host.userDataPath, 'kanban-themes.json'))
   const gitService = new GitService(() => settings.get())
+  const deployService = new DeployService(() => settings.get(), getSshService(), gitService)
+  gitService.onCheckoutSuccess = (project) => {
+    void deployService.onCheckout(project).catch(() => {})
+  }
   const kanbanService = new KanbanService(() => settings.get())
   const fileService = new FileService({
     onChanged: (project, path) => events.emit(FILES_CHANGED_CHANNEL, { project, path })
   }, () => settings.get())
+  fileService.onWritten = (project, relPath) => {
+    void deployService.onLocalWrite(project, relPath).catch(() => {})
+  }
+  fileService.onDeleted = (project, relPath) => {
+    void deployService.onLocalDelete(project, relPath).catch(() => {})
+  }
   const tokenStore = new TelegramTokenStore(
     host.userDataPath,
     (value) => secretCodec.encrypt(value),
@@ -224,8 +235,10 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
   registerIpc(router, settings, piHost, gitService, fileService, terminalService, loopController, kanbanService, kanbanThemes, dbService, httpService, host.ipc, {
     tokenStore,
     bridge,
+    deploy: deployService,
     onSettingsChanged: (next) => {
       bridge?.applySettings(next)
+      deployService.syncWatchers()
       host.onSettingsChanged?.(next)
     }
   }, scheduledService, statsService, host.updateInfo)
@@ -302,6 +315,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     }
     saveResumeEntries(host.userDataPath, [])
   }
+  deployService.syncWatchers()
   let disposalStarted = false
   return {
     router,
@@ -331,6 +345,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
       rpcWs.dispose()
       scheduled.dispose()
       fileService.dispose()
+      deployService.dispose()
       terminalService.disposeAll()
       try {
         getSshService().closeAll()

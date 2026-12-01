@@ -524,13 +524,21 @@ export class DbService {
     let socket: Duplex | null = null
     const tunnel = entry.ssh
     if (tunnel !== null && tunnel !== undefined) {
-      const server: SshServerEntry = { id: entry.id, name: entry.name, host: tunnel.host, port: tunnel.port, user: tunnel.user, auth: tunnel.auth }
-      if (tunnel.keyPath !== undefined) server.keyPath = tunnel.keyPath
+      let server: SshServerEntry
       const sshSecret: SshSecret = {}
-      const sshPassword = draft?.sshPassword ?? stored.sshPassword
-      if (sshPassword !== undefined) sshSecret.password = sshPassword
-      const sshPassphrase = draft?.sshKeyPassphrase ?? stored.sshKeyPassphrase
-      if (sshPassphrase !== undefined) sshSecret.keyPassphrase = sshPassphrase
+      if (tunnel.serverId !== undefined && tunnel.serverId.length > 0) {
+        // Туннель через сервер из настроек SSH: секреты — ssh-secrets.json по id сервера.
+        const known = this.getSettings().sshServers.find((s) => s.id === tunnel.serverId)
+        if (known === undefined) return Promise.reject(new Error(`SSH server '${tunnel.serverId}' not found in settings`))
+        server = known
+      } else {
+        server = { id: entry.id, name: entry.name, host: tunnel.host, port: tunnel.port, user: tunnel.user, auth: tunnel.auth }
+        if (tunnel.keyPath !== undefined) server.keyPath = tunnel.keyPath
+        const sshPassword = draft?.sshPassword ?? stored.sshPassword
+        if (sshPassword !== undefined) sshSecret.password = sshPassword
+        const sshPassphrase = draft?.sshKeyPassphrase ?? stored.sshKeyPassphrase
+        if (sshPassphrase !== undefined) sshSecret.keyPassphrase = sshPassphrase
+      }
       socket = await this.ssh.forwardOut(server, entry.host, entry.port, sshSecret)
     }
     return await this.factory(entry, socket, password)

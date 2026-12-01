@@ -162,6 +162,9 @@ import {
   DB_SUBMIT_CHANNEL,
   DB_QUERY_CHANNEL,
   DB_DISCONNECT_CHANNEL,
+  DEPLOY_TEST_CHANNEL,
+  DEPLOY_SYNC_STATUS_CHANNEL,
+  DEPLOY_SYNC_CHECKOUT_CHANNEL,
   SSH_LIST_DIR_CHANNEL,
   SSH_SECRET_STATUS_CHANNEL,
   SSH_SET_SECRET_CHANNEL,
@@ -204,7 +207,8 @@ import type { SessionHost } from '../pi/session-host'
 import type { ScheduleService } from '../schedule/schedule-service'
 import type { TokenStatsService } from '../stats/stats-service'
 import type { SettingsService } from '../settings/settings'
-import { CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, mergeDbConnections, mergeExpandedProjects, mergeLoops, mergeNotifications, mergeOpenSessionTabs, mergeProjectDbConnections, mergeSessionToggles, mergeSshServers, mergeStatusGroupOrder, mergeTerminalTabs, SESSION_TOGGLES_MAX } from '../settings/settings'
+import { CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, mergeDbConnections, mergeExpandedProjects, mergeLoops, mergeNotifications, mergeOpenSessionTabs, mergeProjectDbConnections, mergeProjectDeployTargets, mergeSessionToggles, mergeSshServers, mergeStatusGroupOrder, mergeTerminalTabs, SESSION_TOGGLES_MAX } from '../settings/settings'
+import type { DeployService } from '../deploy/deploy-service'
 import { mergeProjectTabs } from '../../shared/project-tabs'
 import { mergePinnedBranches } from '../../shared/pinned-branches'
 import { mergeKanbanCardAttention } from '../../shared/kanban'
@@ -212,7 +216,7 @@ import { chooseAttachment, putAttachment } from '../attachments/attachments'
 import { getSshService } from '../ssh/ssh-service'
 import { SshProjectFs } from '../fs/project-fs'
 import type { SshSecretInput, SshSecretStatus, SshServerEntry, SshListDirResult, SshOpResult, SshTestResult } from '../../shared/ipc-contracts'
-import type { DbConnectionsResult, DbConnectionEntry, DbOpResult, DbPendingChange, DbQueryResult, DbSchemasResult, DbSecretInput, DbSubmitInput, DbSubmitPreviewResult, DbSubmitResult, DbTablesResult, DbTableDataInput, DbTableDataResult, DbTestResult } from '../../shared/ipc-contracts'
+import type { DbConnectionsResult, DbConnectionEntry, DbOpResult, DbPendingChange, DbQueryResult, DbSchemasResult, DbSecretInput, DbSubmitInput, DbSubmitPreviewResult, DbSubmitResult, DbTablesResult, DbTableDataInput, DbTableDataResult, DbTestResult, DeployOpResult, DeployTargetEntry, DeployTestResult } from '../../shared/ipc-contracts'
 import type { DbService } from '../db/db-service'
 import { chooseSoundFile, readSoundFile, saveSoundFile } from '../sounds/sounds'
 import { sendTestTelegram } from '../notifications/telegram'
@@ -324,7 +328,10 @@ function isDbConnectionEntry(value: unknown): value is DbConnectionEntry {
   if (raw['ssh'] !== undefined && raw['ssh'] !== null) {
     if (typeof raw['ssh'] !== 'object' || Array.isArray(raw['ssh'])) return false
     const ssh = raw['ssh'] as Record<string, unknown>
-    if (typeof ssh['host'] !== 'string' || typeof ssh['user'] !== 'string' || typeof ssh['port'] !== 'number') return false
+    const viaServer = typeof ssh['serverId'] === 'string' && ssh['serverId'].length > 0
+    if (!viaServer && (typeof ssh['host'] !== 'string' || typeof ssh['user'] !== 'string')) return false
+    if (viaServer && ssh['host'] !== undefined && typeof ssh['host'] !== 'string') return false
+    if (viaServer && ssh['user'] !== undefined && typeof ssh['user'] !== 'string') return false
     if (ssh['auth'] !== 'password' && ssh['auth'] !== 'key' && ssh['auth'] !== 'agent') return false
     if (ssh['keyPath'] !== undefined && typeof ssh['keyPath'] !== 'string') return false
   }
@@ -337,6 +344,26 @@ function isDbSecretInput(value: unknown): value is DbSecretInput {
   return (raw['password'] === undefined || typeof raw['password'] === 'string') &&
     (raw['sshPassword'] === undefined || typeof raw['sshPassword'] === 'string') &&
     (raw['sshKeyPassphrase'] === undefined || typeof raw['sshKeyPassphrase'] === 'string')
+}
+
+function isDeployTargetEntry(value: unknown): value is DeployTargetEntry {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const raw = value as Record<string, unknown>
+  // id пустой у черновика из формы (кнопка «Проверить» до первого сохранения).
+  if (typeof raw['id'] !== 'string') return false
+  if (typeof raw['serverId'] !== 'string' || raw['serverId'].length === 0) return false
+  if (typeof raw['name'] !== 'string') return false
+  if (raw['deployMode'] !== 'off' && raw['deployMode'] !== 'save' && raw['deployMode'] !== 'auto') return false
+  if (raw['watchMode'] !== 'watcher' && raw['watchMode'] !== 'events') return false
+  if (typeof raw['deleteRemote'] !== 'boolean') return false
+  if (!Array.isArray(raw['mappings']) || raw['mappings'].length === 0) return false
+  for (const item of raw['mappings']) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) return false
+    const m = item as Record<string, unknown>
+    if (typeof m['local'] !== 'string' || typeof m['remote'] !== 'string') return false
+    if (!m['remote'].startsWith('/')) return false
+  }
+  return true
 }
 
 function isDbTableDataInput(value: unknown): value is DbTableDataInput {
@@ -463,6 +490,7 @@ function parseScheduleInput(value: unknown): SchedulePromptInput | null {
 export interface NotificationServices {
   tokenStore: TelegramTokenStore
   bridge: RemoteBridge
+  deploy: DeployService
   onSettingsChanged: (settings: Settings) => void
 }
 
@@ -590,7 +618,7 @@ export function registerIpc(
       if (raw['panels'] !== null && typeof raw['panels'] === 'object' && !Array.isArray(raw['panels'])) {
         const src = raw['panels'] as Record<string, unknown>
         const panels: Settings['panels'] = {}
-        for (const name of ['git', 'files', 'terminal', 'kanban', 'gitlog', 'db', 'sessions'] as const) {
+        for (const name of ['git', 'files', 'terminal', 'kanban', 'gitlog', 'db', 'deploy', 'sessions'] as const) {
           const p = src[name]
           if (p === null || typeof p !== 'object' || Array.isArray(p)) continue
           const entry: PanelPrefs = {}
@@ -614,6 +642,9 @@ export function registerIpc(
       }
       if (raw['projectDbConnections'] !== null && typeof raw['projectDbConnections'] === 'object' && !Array.isArray(raw['projectDbConnections'])) {
         safe.projectDbConnections = mergeProjectDbConnections(raw['projectDbConnections'])
+      }
+      if (raw['projectDeployTargets'] !== null && typeof raw['projectDeployTargets'] === 'object' && !Array.isArray(raw['projectDeployTargets'])) {
+        safe.projectDeployTargets = mergeProjectDeployTargets(raw['projectDeployTargets'])
       }
       if (raw['notifications'] !== null && typeof raw['notifications'] === 'object' && !Array.isArray(raw['notifications'])) {
         safe.notifications = mergeNotifications(raw['notifications'])
@@ -829,6 +860,24 @@ export function registerIpc(
   router.handle(DB_DISCONNECT_CHANNEL, (connectionId: unknown): Promise<DbOpResult> => {
     if (typeof connectionId !== 'string' || connectionId.length === 0) return Promise.resolve({ ok: false, error: 'Invalid request' })
     return db.disconnect(connectionId)
+  })
+
+  router.handle(DEPLOY_TEST_CHANNEL, async (entry: unknown): Promise<DeployTestResult> => {
+    const deploy = notifications?.deploy
+    if (deploy === undefined || !isDeployTargetEntry(entry)) return { ok: false, error: 'Invalid deploy target' }
+    return await deploy.test(entry)
+  })
+
+  router.handle(DEPLOY_SYNC_STATUS_CHANNEL, (project: unknown): Promise<DeployOpResult> => {
+    const deploy = notifications?.deploy
+    if (deploy === undefined || !isProjectEntry(project)) return Promise.resolve({ ok: false, error: 'Invalid request', uploaded: 0, deleted: 0 })
+    return deploy.onTurnEnd(project)
+  })
+
+  router.handle(DEPLOY_SYNC_CHECKOUT_CHANNEL, (project: unknown): Promise<DeployOpResult> => {
+    const deploy = notifications?.deploy
+    if (deploy === undefined || !isProjectEntry(project)) return Promise.resolve({ ok: false, error: 'Invalid request', uploaded: 0, deleted: 0 })
+    return deploy.onCheckout(project)
   })
 
   router.handle(SESSIONS_LIST_CHANNEL, () => {
