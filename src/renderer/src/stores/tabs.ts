@@ -46,6 +46,7 @@ export type TabKind =
   | 'db-settings'
   | 'deploy-settings'
   | 'remote-file'
+  | 'remote-diff'
 
 export interface ProjectTab {
   kind: TabKind
@@ -126,7 +127,7 @@ function persist(key: string, tabs: ProjectTab[], activeId: string | null): void
       const settings = useSessionsStore.getState().settings
       if (settings === null) return
       const saved: SavedProjectTab[] = tabs
-        .filter((t) => t.kind !== 'transcript' && t.kind !== 'tool-diff' && t.kind !== 'remote-file')
+        .filter((t) => t.kind !== 'transcript' && t.kind !== 'tool-diff' && t.kind !== 'remote-file' && t.kind !== 'remote-diff')
         .map((t): SavedProjectTab => {
           const savedTab: SavedProjectTab =
             t.path !== undefined ? { kind: t.kind as ProjectTabKind, path: t.path } : { kind: t.kind as ProjectTabKind }

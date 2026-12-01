@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useCenterProject, parentTabKey, useTabsStore } from '../../stores/tabs'
 import { useDeployStore, defaultRoot } from '../../stores/deploy'
+import { reverseMapDeployPath } from '../../../../shared/deploy-paths'
 import { persistPanel } from '../../stores/panels-prefs'
 import { useSessionsStore } from '../../stores/sessions'
 import { confirmDialog } from '../../components/ConfirmDialog'
@@ -60,6 +61,12 @@ interface EntryMenuState {
 }
 
 interface RenameDialogState {
+  target: DeployTargetEntry
+  path: string
+  value: string
+}
+
+interface ChmodDialogState {
   target: DeployTargetEntry
   path: string
   value: string
@@ -142,9 +149,12 @@ function RemoteFileRow({ target, dir, name, depth, onMenu }: {
 /** Дерево файлов хоста от корня выбранного маппинга; селектор маппинга при нескольких. */
 function RemoteTree({ target }: { target: DeployTargetEntry }): React.JSX.Element | null {
   const t = useT()
+  const project = useCenterProject()
   const root = useDeployStore((s) => s.roots[target.id] ?? defaultRoot(target.mappings))
+  const clipboard = useDeployStore((s) => s.clipboard)
   const [menu, setMenu] = useState<EntryMenuState | null>(null)
   const [dialog, setDialog] = useState<RenameDialogState | null>(null)
+  const [chmod, setChmod] = useState<ChmodDialogState | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -181,6 +191,37 @@ function RemoteTree({ target }: { target: DeployTargetEntry }): React.JSX.Elemen
     })
   }
 
+  const openChmod = async (state: EntryMenuState): Promise<void> => {
+    const st = await window.piwright.deployStat(state.target, state.path)
+    if (!st.ok) {
+      useDeployStore.getState().setError(st.error ?? 'Failed to read permissions')
+      return
+    }
+    setChmod({ target: state.target, path: state.path, value: st.mode.toString(8) })
+  }
+
+  const submitChmod = (): void => {
+    if (chmod === null) return
+    const mode = parseInt(chmod.value, 8)
+    const state = chmod
+    setChmod(null)
+    if (Number.isNaN(mode) || mode < 0 || mode > 0o7777) return
+    void useDeployStore.getState().chmodEntry(state.target, state.path, mode)
+  }
+
+  const compareWithLocal = (state: EntryMenuState): void => {
+    if (project === null) return
+    useTabsStore.getState().openTab(project, { kind: 'remote-diff', path: state.path, connectionId: state.target.id, title: basename(state.path) })
+  }
+
+  const canPaste =
+    menu !== null &&
+    menu.isDir &&
+    clipboard !== null &&
+    clipboard.targetId === menu.target.id &&
+    clipboard.path !== menu.path &&
+    !menu.path.startsWith(`${clipboard.path}/`)
+
   return (
     <>
       {target.mappings.length > 1 && (
@@ -198,6 +239,79 @@ function RemoteTree({ target }: { target: DeployTargetEntry }): React.JSX.Elemen
       <RemoteDirRow target={target} dir={root} depth={0} onMenu={setMenu} />
       {menu !== null && (
         <div className="files-menu" style={{ left: menu.x, top: menu.y }} ref={menuRef}>
+          <button
+            className="project-menu-item"
+            onClick={() => {
+              if (project !== null) void useDeployStore.getState().uploadHere(project, menu.target, menu.path)
+              setMenu(null)
+            }}
+          >
+            {t('Upload Here')}
+          </button>
+          <button
+            className="project-menu-item"
+            onClick={() => {
+              if (project !== null) void useDeployStore.getState().downloadHere(project, menu.target, menu.path)
+              setMenu(null)
+            }}
+          >
+            {t('Download from Here')}
+          </button>
+          <button
+            className="project-menu-item"
+            onClick={() => {
+              const state = menu
+              setMenu(null)
+              void openChmod(state)
+            }}
+          >
+            {t('Change Permissions')}
+          </button>
+          {!menu.isRoot && (
+            <button
+              className="project-menu-item"
+              onClick={() => {
+                useDeployStore.getState().setClipboard({ targetId: menu.target.id, path: menu.path, mode: 'cut' })
+                setMenu(null)
+              }}
+            >
+              {t('Cut')}
+            </button>
+          )}
+          {!menu.isRoot && (
+            <button
+              className="project-menu-item"
+              onClick={() => {
+                useDeployStore.getState().setClipboard({ targetId: menu.target.id, path: menu.path, mode: 'copy' })
+                setMenu(null)
+              }}
+            >
+              {t('Copy')}
+            </button>
+          )}
+          {canPaste && (
+            <button
+              className="project-menu-item"
+              onClick={() => {
+                void useDeployStore.getState().pasteEntry(menu.target, menu.path)
+                setMenu(null)
+              }}
+            >
+              {t('Paste')}
+            </button>
+          )}
+          {!menu.isDir && reverseMapDeployPath(menu.target.mappings, menu.path) !== null && (
+            <button
+              className="project-menu-item"
+              onClick={() => {
+                const state = menu
+                setMenu(null)
+                compareWithLocal(state)
+              }}
+            >
+              {t('Compare With Local Version')}
+            </button>
+          )}
           {!menu.isRoot && (
             <button
               className="project-menu-item"
@@ -229,7 +343,7 @@ function RemoteTree({ target }: { target: DeployTargetEntry }): React.JSX.Elemen
                 setMenu(null)
               }}
             >
-              {t('Copy path')}
+              {t('Copy Absolute Path')}
             </button>
           )}
           <button
@@ -265,6 +379,32 @@ function RemoteTree({ target }: { target: DeployTargetEntry }): React.JSX.Elemen
             <div className="files-rename-actions">
               <button onClick={() => setDialog(null)}>{t('Cancel')}</button>
               <button className="primary" onClick={submitRename}>{t('Rename')}</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {chmod !== null && (
+        <div
+          className="files-rename-overlay"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setChmod(null)
+          }}
+        >
+          <div className="files-rename-box">
+            <div className="files-rename-title">{t('Change Permissions')}</div>
+            <input
+              autoFocus
+              value={chmod.value}
+              onChange={(e) => setChmod({ ...chmod, value: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') submitChmod()
+                if (e.key === 'Escape') setChmod(null)
+              }}
+              onFocus={(e) => e.target.select()}
+            />
+            <div className="files-rename-actions">
+              <button onClick={() => setChmod(null)}>{t('Cancel')}</button>
+              <button className="primary" onClick={submitChmod}>{t('Apply')}</button>
             </div>
           </div>
         </div>

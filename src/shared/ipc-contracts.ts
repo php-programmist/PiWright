@@ -107,6 +107,16 @@ export interface DeployOpResult {
   deleted: number
 }
 
+/** Стат файла/каталога на внешнем хосте (deploy:stat, для диалога прав). */
+export interface DeployStatResult {
+  ok: boolean
+  error: string | null
+  isDir: boolean
+  size: number
+  /** Права доступа (octal-биты без типа, например 420 = 0o644). */
+  mode: number
+}
+
 export interface ProjectEntry {
   kind: BackendMode
   /** native — каталог Windows; wsl — UNC `\\wsl.localhost\<distro>\…`; ssh — POSIX-путь на сервере. */
@@ -1320,6 +1330,16 @@ export interface PiWrightApi {
   deployReadFile(target: DeployTargetEntry, path: string): Promise<FileReadResult>
   /** Запись файла на внешний хост из редактора (path — абсолютный POSIX-путь в пределах маппингов цели). */
   deployWriteFile(target: DeployTargetEntry, path: string, content: string): Promise<SshOpResult>
+  /** Upload Here: локальный файл/папку по обратному маппингу грузим в удалённый путь (перезапись). */
+  deployUploadHere(project: ProjectEntry, target: DeployTargetEntry, remotePath: string): Promise<DeployOpResult>
+  /** Download from Here: удалённый файл/папку скачиваем в локальный путь по обратному маппингу (перезапись). */
+  deployDownloadHere(project: ProjectEntry, target: DeployTargetEntry, remotePath: string): Promise<DeployOpResult>
+  /** Права доступа файла/каталога на внешнем хосте (mode — octal-биты без типа). */
+  deployChmod(target: DeployTargetEntry, path: string, mode: number): Promise<SshOpResult>
+  /** Стат файла/каталога на внешнем хосте (для диалога прав). */
+  deployStat(target: DeployTargetEntry, path: string): Promise<DeployStatResult>
+  /** Копирование файла/каталога на сервере (from/to — в пределах маппингов цели). */
+  deployCopy(target: DeployTargetEntry, from: string, to: string): Promise<SshOpResult>
   /** Показать каталог проекта в проводнике (WSL POSIX-путь конвертируется в UNC). */
   revealProject(project: ProjectEntry): Promise<{ ok: boolean; error: string | null }>
   prompt(hostId: string, text: string, images?: string[], behavior?: PromptBehavior): Promise<PromptResult>
@@ -1590,6 +1610,11 @@ export const DEPLOY_RENAME_CHANNEL = 'deploy:rename'
 export const DEPLOY_DELETE_CHANNEL = 'deploy:delete'
 export const DEPLOY_READ_FILE_CHANNEL = 'deploy:read-file'
 export const DEPLOY_WRITE_FILE_CHANNEL = 'deploy:write-file'
+export const DEPLOY_UPLOAD_HERE_CHANNEL = 'deploy:upload-here'
+export const DEPLOY_DOWNLOAD_HERE_CHANNEL = 'deploy:download-here'
+export const DEPLOY_CHMOD_CHANNEL = 'deploy:chmod'
+export const DEPLOY_STAT_CHANNEL = 'deploy:stat'
+export const DEPLOY_COPY_CHANNEL = 'deploy:copy'
 export const PROJECTS_REVEAL_CHANNEL = 'projects:reveal'
 export const SESSION_PROMPT_CHANNEL = 'session:prompt'
 export const SESSION_EDIT_PROMPT_CHANNEL = 'session:edit-prompt'

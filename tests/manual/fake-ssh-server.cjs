@@ -38,9 +38,7 @@ const server = new Server({ hostKeys: [hostKey] }, (client) => {
           const real = realPath(virtual)
           try {
             const st = fs.statSync(real)
-            return st.isDirectory()
-              ? { mode: 0o040755, size: 0, mtime: Math.floor(st.mtimeMs / 1000) }
-              : { mode: 0o100644, size: st.size, mtime: Math.floor(st.mtimeMs / 1000) }
+            return { mode: st.mode, size: st.size, mtime: Math.floor(st.mtimeMs / 1000) }
           } catch {
             return null
           }
@@ -97,7 +95,14 @@ const server = new Server({ hostKeys: [hostKey] }, (client) => {
           if (attrs === null) noSuch(reqid)
           else sftp.attrs(reqid, attrs)
         })
-        sftp.on('SETSTAT', (reqid) => ok(reqid))
+        sftp.on('SETSTAT', (reqid, virtualPath, attrs) => {
+          try {
+            if (typeof attrs?.mode === 'number') fs.chmodSync(realPath(virtualPath), attrs.mode & 0o7777)
+            ok(reqid)
+          } catch {
+            noSuch(reqid)
+          }
+        })
         sftp.on('FSETSTAT', (reqid) => ok(reqid))
         sftp.on('MKDIR', (reqid, virtualPath) => {
           fs.mkdirSync(realPath(virtualPath), { recursive: true })

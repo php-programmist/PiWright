@@ -170,6 +170,11 @@ import {
   DEPLOY_DELETE_CHANNEL,
   DEPLOY_READ_FILE_CHANNEL,
   DEPLOY_WRITE_FILE_CHANNEL,
+  DEPLOY_UPLOAD_HERE_CHANNEL,
+  DEPLOY_DOWNLOAD_HERE_CHANNEL,
+  DEPLOY_CHMOD_CHANNEL,
+  DEPLOY_STAT_CHANNEL,
+  DEPLOY_COPY_CHANNEL,
   SSH_LIST_DIR_CHANNEL,
   SSH_SECRET_STATUS_CHANNEL,
   SSH_SET_SECRET_CHANNEL,
@@ -221,7 +226,7 @@ import { chooseAttachment, putAttachment } from '../attachments/attachments'
 import { getSshService } from '../ssh/ssh-service'
 import { SshProjectFs } from '../fs/project-fs'
 import type { SshSecretInput, SshSecretStatus, SshServerEntry, SshListDirResult, SshOpResult, SshTestResult, FileReadResult } from '../../shared/ipc-contracts'
-import type { DbConnectionsResult, DbConnectionEntry, DbOpResult, DbPendingChange, DbQueryResult, DbSchemasResult, DbSecretInput, DbSubmitInput, DbSubmitPreviewResult, DbSubmitResult, DbTablesResult, DbTableDataInput, DbTableDataResult, DbTestResult, DeployOpResult, DeployTargetEntry, DeployTestResult } from '../../shared/ipc-contracts'
+import type { DbConnectionsResult, DbConnectionEntry, DbOpResult, DbPendingChange, DbQueryResult, DbSchemasResult, DbSecretInput, DbSubmitInput, DbSubmitPreviewResult, DbSubmitResult, DbTablesResult, DbTableDataInput, DbTableDataResult, DbTestResult, DeployOpResult, DeployStatResult, DeployTargetEntry, DeployTestResult } from '../../shared/ipc-contracts'
 import type { DbService } from '../db/db-service'
 import { chooseSoundFile, readSoundFile, saveSoundFile } from '../sounds/sounds'
 import { sendTestTelegram } from '../notifications/telegram'
@@ -923,6 +928,46 @@ export function registerIpc(
       return { ok: false, error: 'Invalid deploy target' }
     }
     return deploy.writeFile(target, path, content)
+  })
+
+  router.handle(DEPLOY_UPLOAD_HERE_CHANNEL, async (project: unknown, target: unknown, path: unknown): Promise<DeployOpResult> => {
+    const deploy = notifications?.deploy
+    if (deploy === undefined || !isProjectEntry(project) || !isDeployTargetEntry(target) || typeof path !== 'string') {
+      return { ok: false, error: 'Invalid deploy target', uploaded: 0, deleted: 0 }
+    }
+    return deploy.uploadHere(project, target, path)
+  })
+
+  router.handle(DEPLOY_DOWNLOAD_HERE_CHANNEL, async (project: unknown, target: unknown, path: unknown): Promise<DeployOpResult> => {
+    const deploy = notifications?.deploy
+    if (deploy === undefined || !isProjectEntry(project) || !isDeployTargetEntry(target) || typeof path !== 'string') {
+      return { ok: false, error: 'Invalid deploy target', uploaded: 0, deleted: 0 }
+    }
+    return deploy.downloadHere(project, target, path)
+  })
+
+  router.handle(DEPLOY_CHMOD_CHANNEL, async (target: unknown, path: unknown, mode: unknown): Promise<SshOpResult> => {
+    const deploy = notifications?.deploy
+    if (deploy === undefined || !isDeployTargetEntry(target) || typeof path !== 'string' || typeof mode !== 'number') {
+      return { ok: false, error: 'Invalid deploy target' }
+    }
+    return deploy.chmod(target, path, mode)
+  })
+
+  router.handle(DEPLOY_STAT_CHANNEL, async (target: unknown, path: unknown): Promise<DeployStatResult> => {
+    const deploy = notifications?.deploy
+    if (deploy === undefined || !isDeployTargetEntry(target) || typeof path !== 'string') {
+      return { ok: false, error: 'Invalid deploy target', isDir: false, size: 0, mode: 0 }
+    }
+    return deploy.statEntry(target, path)
+  })
+
+  router.handle(DEPLOY_COPY_CHANNEL, async (target: unknown, from: unknown, to: unknown): Promise<SshOpResult> => {
+    const deploy = notifications?.deploy
+    if (deploy === undefined || !isDeployTargetEntry(target) || typeof from !== 'string' || typeof to !== 'string') {
+      return { ok: false, error: 'Invalid deploy target' }
+    }
+    return deploy.copyPath(target, from, to)
   })
 
   router.handle(SESSIONS_LIST_CHANNEL, () => {

@@ -1,7 +1,7 @@
 /** Состояние панели «Внешний хост» (правый рельс): деплой-цели проекта
  *  (settings.projectDeployTargets[projectKey]); смена проекта перезагружает список. */
 import { create } from 'zustand'
-import type { DeployMapping, DeployTargetEntry } from '../../../shared/ipc-contracts'
+import type { DeployMapping, DeployTargetEntry, ProjectEntry } from '../../../shared/ipc-contracts'
 import { useSessionsStore } from './sessions'
 
 /** Состояние одного каталога дерева внешнего хоста. */
@@ -16,6 +16,13 @@ export interface RemoteFileState {
   content: string
   loading: boolean
   error: string | null
+}
+
+/** Буфер Cut/Copy дерева внешнего хоста (вставка только в тот же таргет). */
+export interface DeployClipboard {
+  targetId: string
+  path: string
+  mode: 'cut' | 'copy'
 }
 
 export function remoteFileKey(targetId: string, path: string): string {
@@ -90,6 +97,9 @@ interface DeployState {
   expanded: Record<string, Record<string, boolean>>
   /** Содержимое открытых удалённых файлов: targetId\0path → состояние. */
   remoteFiles: Record<string, RemoteFileState>
+  /** Буфер Cut/Copy (вставка только в тот же таргет). */
+  clipboard: DeployClipboard | null
+  setClipboard: (clip: DeployClipboard | null) => void
   openRemoteFile: (target: DeployTargetEntry, path: string) => Promise<void>
   saveRemoteFile: (target: DeployTargetEntry, path: string, value: string) => Promise<boolean>
   closeRemoteFile: (targetId: string, path: string) => void
@@ -97,6 +107,10 @@ interface DeployState {
   reloadDir: (target: DeployTargetEntry, dir: string) => Promise<void>
   renameEntry: (target: DeployTargetEntry, from: string, to: string) => Promise<boolean>
   deleteEntry: (target: DeployTargetEntry, path: string) => Promise<boolean>
+  uploadHere: (project: ProjectEntry, target: DeployTargetEntry, remotePath: string) => Promise<boolean>
+  downloadHere: (project: ProjectEntry, target: DeployTargetEntry, remotePath: string) => Promise<boolean>
+  chmodEntry: (target: DeployTargetEntry, path: string, mode: number) => Promise<boolean>
+  pasteEntry: (target: DeployTargetEntry, dirPath: string) => Promise<boolean>
   /** Загрузить цели проекта (повторный вызов с тем же ключом — no-op). */
   load: (projectKey: string) => Promise<void>
   /** Перечитать цели проекта. */
@@ -141,6 +155,9 @@ export const useDeployStore = create<DeployState>((set, get) => ({
   tree: {},
   expanded: {},
   remoteFiles: {},
+
+  clipboard: null,
+  setClipboard: (clip) => set({ clipboard: clip }),
 
   openRemoteFile: async (target, path) => {
     const key = remoteFileKey(target.id, path)
@@ -238,6 +255,54 @@ export const useDeployStore = create<DeployState>((set, get) => ({
       return { tree: { ...state.tree, [target.id]: dirs }, expanded: { ...state.expanded, [target.id]: expanded } }
     })
     await get().reloadDir(target, parentOf(path))
+    return true
+  },
+
+  uploadHere: async (project, target, remotePath) => {
+    const result = await window.piwright.deployUploadHere(project, target, remotePath)
+    if (!result.ok) {
+      get().setError(result.error ?? 'Upload failed')
+      return false
+    }
+    await get().reloadDir(target, remotePath)
+    return true
+  },
+
+  downloadHere: async (project, target, remotePath) => {
+    const result = await window.piwright.deployDownloadHere(project, target, remotePath)
+    if (!result.ok) {
+      get().setError(result.error ?? 'Download failed')
+      return false
+    }
+    return true
+  },
+
+  chmodEntry: async (target, path, mode) => {
+    const result = await window.piwright.deployChmod(target, path, mode)
+    if (!result.ok) {
+      get().setError(result.error ?? 'Failed to change permissions')
+      return false
+    }
+    return true
+  },
+
+  pasteEntry: async (target, dirPath) => {
+    const clip = get().clipboard
+    if (clip === null || clip.targetId !== target.id) return false
+    const name = clip.path.slice(clip.path.lastIndexOf('/') + 1)
+    const to = dirPath === '/' ? `/${name}` : `${dirPath}/${name}`
+    if (to === clip.path) return false
+    if (clip.mode === 'cut') {
+      const ok = await get().renameEntry(target, clip.path, to)
+      if (ok) set({ clipboard: null })
+      return ok
+    }
+    const result = await window.piwright.deployCopy(target, clip.path, to)
+    if (!result.ok) {
+      get().setError(result.error ?? 'Paste failed')
+      return false
+    }
+    await get().reloadDir(target, dirPath)
     return true
   },
 

@@ -1,7 +1,7 @@
 /** DeployService: маппинг путей, санитайзеры целей, upload/delete против in-process ssh2-сервера,
  *  onTurnEnd/onCheckout по реальному git-репо, хук onCheckoutSuccess. */
 import { generateKeyPairSync } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -13,6 +13,7 @@ import { SshSecretsService } from '../src/main/ssh/secrets'
 import { SshKnownHosts } from '../src/main/ssh/known-hosts'
 import { GitService } from '../src/main/git/git-service'
 import { DeployService, mapDeployPath } from '../src/main/deploy/deploy-service'
+import { reverseMapDeployPath } from '../src/shared/deploy-paths'
 import { mergeDeployTargets, mergeProjectDeployTargets, mergeDbConnections } from '../src/main/settings/settings-sanitize'
 import type { DeployTargetEntry, ProjectEntry, Settings, SshServerEntry } from '../src/shared/ipc-contracts'
 
@@ -35,6 +36,7 @@ class FakeSftpServer {
   readonly server: SshServer
   readonly files = new Map<string, FakeFile>()
   readonly dirs = new Set<string>(['/', FAKE_HOME])
+  readonly modes = new Map<string, number>()
 
   constructor(hostKeyPem: string) {
     this.server = new SshServer({ hostKeys: [hostKeyPem] }, (client) => {
@@ -68,9 +70,10 @@ class FakeSftpServer {
   }
 
   private attrs(path: string): { mode: number; size: number; mtime: number } | null {
-    if (this.dirs.has(path)) return { mode: 0o040755, size: 0, mtime: 1 }
+    const override = this.modes.get(path)
+    if (this.dirs.has(path)) return { mode: 0o040000 | (override ?? 0o755), size: 0, mtime: 1 }
     const file = this.files.get(path)
-    if (file !== undefined) return { mode: 0o100644, size: file.data.length, mtime: file.mtime }
+    if (file !== undefined) return { mode: 0o100000 | (override ?? 0o644), size: file.data.length, mtime: file.mtime }
     return null
   }
 
@@ -143,7 +146,14 @@ class FakeSftpServer {
       if (attrs === null) noSuch(reqid)
       else sftp.attrs(reqid, attrs)
     })
-    sftp.on('SETSTAT', (reqid: number) => ok(reqid))
+    sftp.on('SETSTAT', (reqid: number, path: string, attrs: { mode?: number }) => {
+      if (!this.files.has(path) && !this.dirs.has(path)) {
+        noSuch(reqid)
+        return
+      }
+      if (typeof attrs.mode === 'number') this.modes.set(path, attrs.mode & 0o7777)
+      ok(reqid)
+    })
     sftp.on('FSETSTAT', (reqid: number) => ok(reqid))
     sftp.on('MKDIR', (reqid: number, path: string) => {
       this.dirs.add(path)
@@ -234,6 +244,7 @@ afterAll(() => {
 beforeEach(() => {
   server.files.clear()
   server.dirs.clear()
+  server.modes.clear()
   server.dirs.add('/')
   server.dirs.add(FAKE_HOME)
 })
@@ -286,6 +297,22 @@ describe('mapDeployPath', () => {
   })
   it('outside mappings → null', () => {
     expect(mapDeployPath([{ local: 'src', remote: '/srv' }], 'lib/x.ts')).toBeNull()
+  })
+})
+
+describe('reverseMapDeployPath', () => {
+  const mappings = [
+    { local: 'src', remote: '/var/www/app' },
+    { local: '', remote: '/var/www/root' }
+  ]
+  it('longest remote prefix wins, whole-project mapping is the fallback', () => {
+    expect(reverseMapDeployPath(mappings, '/var/www/app/a/b.ts')).toBe('src/a/b.ts')
+    expect(reverseMapDeployPath(mappings, '/var/www/app')).toBe('src')
+    expect(reverseMapDeployPath(mappings, '/var/www/root/docs/x.md')).toBe('docs/x.md')
+    expect(reverseMapDeployPath(mappings, '/var/www/root')).toBe('')
+  })
+  it('outside mappings → null', () => {
+    expect(reverseMapDeployPath([{ local: 'src', remote: '/srv' }], '/etc/x')).toBeNull()
   })
 })
 
@@ -622,5 +649,147 @@ describe('DeployService remote file (readFile/writeFile)', () => {
     const result = await deploy.writeFile(target, '/etc/passwd', 'x')
     expect(result.ok).toBe(false)
     expect(server.files.has('/etc/passwd')).toBe(false)
+  })
+})
+
+describe('DeployService upload/download/permissions/copy', () => {
+  function makeOpsService(): { deploy: DeployService; target: DeployTargetEntry; project: ProjectEntry; projectDir: string } {
+    const projectDir = tempDir('piwright-deploy-')
+    const project: ProjectEntry = { kind: 'native', dir: projectDir }
+    const target: DeployTargetEntry = {
+      id: 'dep-ops', name: 'prod', serverId: 'srv-1',
+      mappings: [{ local: '', remote: '/var/www' }],
+      deployMode: 'off', watchMode: 'watcher', deleteRemote: true
+    }
+    const { deploy } = makeDeployService({
+      projects: [project],
+      servers: [makeServerEntry('srv-1')],
+      targets: {},
+      secretsDir: tempDir('piwright-deploy-sec-')
+    })
+    return { deploy, target, project, projectDir }
+  }
+
+  it('uploadHere uploads a local file over the remote one', async () => {
+    const { deploy, target, project, projectDir } = makeOpsService()
+    writeFileSync(join(projectDir, 'a.txt'), 'local version')
+    server.files.set('/var/www/a.txt', { data: Buffer.from('old'), mtime: 1 })
+    const result = await deploy.uploadHere(project, target, '/var/www/a.txt')
+    expect(result.ok).toBe(true)
+    expect(result.uploaded).toBe(1)
+    expect(server.files.get('/var/www/a.txt')?.data.toString('utf8')).toBe('local version')
+  })
+
+  it('uploadHere uploads a local directory recursively', async () => {
+    const { deploy, target, project, projectDir } = makeOpsService()
+    mkdirSync(join(projectDir, 'sub', 'inner'), { recursive: true })
+    writeFileSync(join(projectDir, 'sub', 'x.txt'), 'x')
+    writeFileSync(join(projectDir, 'sub', 'inner', 'y.txt'), 'y')
+    server.dirs.add('/var/www')
+    const result = await deploy.uploadHere(project, target, '/var/www/sub')
+    expect(result.ok).toBe(true)
+    expect(result.uploaded).toBe(2)
+    expect(server.files.get('/var/www/sub/x.txt')?.data.toString('utf8')).toBe('x')
+    expect(server.files.get('/var/www/sub/inner/y.txt')?.data.toString('utf8')).toBe('y')
+  })
+
+  it('uploadHere fails when the local counterpart is missing', async () => {
+    const { deploy, target, project } = makeOpsService()
+    server.dirs.add('/var/www')
+    const result = await deploy.uploadHere(project, target, '/var/www/missing.txt')
+    expect(result.ok).toBe(false)
+  })
+
+  it('uploadHere outside mappings is rejected', async () => {
+    const { deploy, target, project } = makeOpsService()
+    const result = await deploy.uploadHere(project, target, '/etc/x')
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('outside deploy mappings')
+  })
+
+  it('downloadHere saves a remote file into the project', async () => {
+    const { deploy, target, project, projectDir } = makeOpsService()
+    server.dirs.add('/var/www')
+    server.files.set('/var/www/d.txt', { data: Buffer.from('from server'), mtime: 1 })
+    const result = await deploy.downloadHere(project, target, '/var/www/d.txt')
+    expect(result.ok).toBe(true)
+    expect(result.uploaded).toBe(1)
+    expect(readFileSync(join(projectDir, 'd.txt'), 'utf8')).toBe('from server')
+  })
+
+  it('downloadHere saves a remote directory recursively', async () => {
+    const { deploy, target, project, projectDir } = makeOpsService()
+    server.dirs.add('/var/www')
+    server.dirs.add('/var/www/tree')
+    server.dirs.add('/var/www/tree/nested')
+    server.files.set('/var/www/tree/f1.txt', { data: Buffer.from('f1'), mtime: 1 })
+    server.files.set('/var/www/tree/nested/f2.txt', { data: Buffer.from('f2'), mtime: 1 })
+    const result = await deploy.downloadHere(project, target, '/var/www/tree')
+    expect(result.ok).toBe(true)
+    expect(result.uploaded).toBe(2)
+    expect(readFileSync(join(projectDir, 'tree', 'f1.txt'), 'utf8')).toBe('f1')
+    expect(readFileSync(join(projectDir, 'tree', 'nested', 'f2.txt'), 'utf8')).toBe('f2')
+  })
+
+  it('downloadHere outside mappings is rejected', async () => {
+    const { deploy, target, project } = makeOpsService()
+    const result = await deploy.downloadHere(project, target, '/etc/passwd')
+    expect(result.ok).toBe(false)
+  })
+
+  it('statEntry returns mode and chmod applies it', async () => {
+    const { deploy, target } = makeOpsService()
+    server.dirs.add('/var/www')
+    server.files.set('/var/www/a.txt', { data: Buffer.from('a'), mtime: 1 })
+    const before = await deploy.statEntry(target, '/var/www/a.txt')
+    expect(before.ok).toBe(true)
+    expect(before.isDir).toBe(false)
+    expect(before.mode & 0o777).toBe(0o644)
+    const changed = await deploy.chmod(target, '/var/www/a.txt', 0o600)
+    expect(changed.ok).toBe(true)
+    const after = await deploy.statEntry(target, '/var/www/a.txt')
+    expect(after.mode & 0o777).toBe(0o600)
+  })
+
+  it('chmod outside mappings is rejected', async () => {
+    const { deploy, target } = makeOpsService()
+    const result = await deploy.chmod(target, '/etc/passwd', 0o644)
+    expect(result.ok).toBe(false)
+  })
+
+  it('copyPath copies a file on the server', async () => {
+    const { deploy, target } = makeOpsService()
+    server.dirs.add('/var/www')
+    server.files.set('/var/www/a.txt', { data: Buffer.from('body'), mtime: 1 })
+    const result = await deploy.copyPath(target, '/var/www/a.txt', '/var/www/b.txt')
+    expect(result.ok).toBe(true)
+    expect(server.files.get('/var/www/b.txt')?.data.toString('utf8')).toBe('body')
+    expect(server.files.has('/var/www/a.txt')).toBe(true)
+  })
+
+  it('copyPath copies a directory recursively', async () => {
+    const { deploy, target } = makeOpsService()
+    server.dirs.add('/var/www')
+    server.dirs.add('/var/www/src')
+    server.dirs.add('/var/www/src/deep')
+    server.files.set('/var/www/src/f1.txt', { data: Buffer.from('f1'), mtime: 1 })
+    server.files.set('/var/www/src/deep/f2.txt', { data: Buffer.from('f2'), mtime: 1 })
+    const result = await deploy.copyPath(target, '/var/www/src', '/var/www/dst')
+    expect(result.ok).toBe(true)
+    expect(server.files.get('/var/www/dst/f1.txt')?.data.toString('utf8')).toBe('f1')
+    expect(server.files.get('/var/www/dst/deep/f2.txt')?.data.toString('utf8')).toBe('f2')
+  })
+
+  it('copyPath outside mappings is rejected', async () => {
+    const { deploy, target } = makeOpsService()
+    const result = await deploy.copyPath(target, '/var/www/a.txt', '/etc/x')
+    expect(result.ok).toBe(false)
+  })
+
+  it('copyPath fails when the source does not exist', async () => {
+    const { deploy, target } = makeOpsService()
+    server.dirs.add('/var/www')
+    const result = await deploy.copyPath(target, '/var/www/nope', '/var/www/x')
+    expect(result.ok).toBe(false)
   })
 })

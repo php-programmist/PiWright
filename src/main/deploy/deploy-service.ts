@@ -5,11 +5,12 @@
  *  события: onLocalWrite (редактор), onTurnEnd (git status), onCheckout (reflog-дифф).
  *  ssh-проекты не деплоятся (файлы уже на сервере). */
 import { promises as fs } from 'node:fs'
-import { posix, win32 } from 'node:path'
+import { join as joinPath, dirname as dirnamePath, posix, win32 } from 'node:path'
 import * as chokidar from 'chokidar'
 import type { SFTPWrapper } from 'ssh2'
-import type { DeployMapping, DeployOpResult, DeployTargetEntry, FileReadResult, ProjectEntry, Settings, SshListDirResult, SshOpResult, SshServerEntry } from '../../shared/ipc-contracts'
+import type { DeployOpResult, DeployStatResult, DeployTargetEntry, FileReadResult, ProjectEntry, Settings, SshListDirResult, SshOpResult, SshServerEntry } from '../../shared/ipc-contracts'
 import { errorMessage } from '../../shared/errors'
+import { mapDeployPath, reverseMapDeployPath } from '../../shared/deploy-paths'
 import { SshProjectFs } from '../fs/project-fs'
 import { resolveWithinRootHost } from '../files/file-service'
 import { projectKeyOf } from '../settings/project-settings'
@@ -21,24 +22,7 @@ const MAX_EDIT_BYTES = 2 * 1024 * 1024
 const WSL_POLL_INTERVAL_MS = 1500
 const WATCHER_IGNORES = ['**/.git/**', '**/node_modules/**', '**/.piwright/**']
 
-/** rel-путь → удалённый путь по маппингам (самый длинный префикс); null — вне маппингов. */
-export function mapDeployPath(mappings: DeployMapping[], relPath: string): string | null {
-  let best: DeployMapping | null = null
-  for (const mapping of mappings) {
-    if (mapping.local === '') {
-      // Весь проект — самый низкий приоритет: конкретный префикс всегда точнее.
-      if (best === null) best = mapping
-      continue
-    }
-    if (relPath === mapping.local || relPath.startsWith(`${mapping.local}/`)) {
-      if (best === null || mapping.local.length > best.local.length) best = mapping
-    }
-  }
-  if (best === null) return null
-  const tail = best.local === '' ? relPath : relPath.slice(best.local.length + 1)
-  if (tail.length === 0) return best.remote
-  return `${best.remote}/${tail}`
-}
+export { mapDeployPath } from '../../shared/deploy-paths'
 
 interface ProjectState {
   watcher: chokidar.FSWatcher | null
@@ -164,6 +148,139 @@ export class DeployService {
       return { ok: true, error: null }
     } catch (err) {
       return { ok: false, error: errorMessage(err) }
+    }
+  }
+
+  /** Права доступа файла/каталога на хосте (mode — octal-биты без типа). */
+  async chmod(target: DeployTargetEntry, path: string, mode: number): Promise<SshOpResult> {
+    if (!this.withinMappings(target, path)) return { ok: false, error: 'Path is outside deploy mappings' }
+    const resolved = this.pfsFor(target)
+    if (resolved === null) return { ok: false, error: 'SSH server not found in settings' }
+    try {
+      const sftp = await this.ssh.sftp(resolved.server)
+      await new Promise<void>((resolve, reject) => sftp.chmod(path, mode, (err) => (err ? reject(err) : resolve())))
+      return { ok: true, error: null }
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) }
+    }
+  }
+
+  /** Стат файла/каталога на хосте (для диалога прав и сравнения). */
+  async statEntry(target: DeployTargetEntry, path: string): Promise<DeployStatResult> {
+    if (!this.withinMappings(target, path)) return { ok: false, error: 'Path is outside deploy mappings', isDir: false, size: 0, mode: 0 }
+    const resolved = this.pfsFor(target)
+    if (resolved === null) return { ok: false, error: 'SSH server not found in settings', isDir: false, size: 0, mode: 0 }
+    try {
+      const sftp = await this.ssh.sftp(resolved.server)
+      const st = await new Promise<{ isDirectory(): boolean; size?: number; mode?: number }>((resolve, reject) =>
+        sftp.stat(path, (err, s) => (err ? reject(err) : resolve(s)))
+      )
+      return { ok: true, error: null, isDir: st.isDirectory(), size: Number(st.size ?? 0), mode: Number(st.mode ?? 0) & 0o7777 }
+    } catch (err) {
+      return { ok: false, error: errorMessage(err), isDir: false, size: 0, mode: 0 }
+    }
+  }
+
+  /** Upload Here: локальный файл/папку по обратному маппингу грузим в удалённый путь (перезапись). */
+  async uploadHere(project: ProjectEntry, target: DeployTargetEntry, remotePath: string): Promise<DeployOpResult> {
+    if (!this.withinMappings(target, remotePath)) return { ok: false, error: 'Path is outside deploy mappings', uploaded: 0, deleted: 0 }
+    const rel = reverseMapDeployPath(target.mappings, remotePath)
+    const abs = rel !== null ? resolveWithinRootHost(project.dir, rel) : null
+    if (rel === null || abs === null) return { ok: false, error: 'No local mapping for this path', uploaded: 0, deleted: 0 }
+    const resolved = this.pfsFor(target)
+    if (resolved === null) return { ok: false, error: 'SSH server not found in settings', uploaded: 0, deleted: 0 }
+    try {
+      const st = await fs.stat(abs)
+      const sftp = await this.ssh.sftp(resolved.server)
+      const uploaded = st.isFile() ? await this.putFile(sftp, abs, remotePath) : await this.putDir(sftp, abs, remotePath)
+      return { ok: true, error: null, uploaded, deleted: 0 }
+    } catch (err) {
+      return { ok: false, error: errorMessage(err), uploaded: 0, deleted: 0 }
+    }
+  }
+
+  /** Download from Here: удалённый файл/папку скачиваем в локальный путь по обратному маппингу (перезапись). */
+  async downloadHere(project: ProjectEntry, target: DeployTargetEntry, remotePath: string): Promise<DeployOpResult> {
+    if (!this.withinMappings(target, remotePath)) return { ok: false, error: 'Path is outside deploy mappings', uploaded: 0, deleted: 0 }
+    const rel = reverseMapDeployPath(target.mappings, remotePath)
+    const abs = rel !== null ? resolveWithinRootHost(project.dir, rel) : null
+    if (rel === null || abs === null) return { ok: false, error: 'No local mapping for this path', uploaded: 0, deleted: 0 }
+    const resolved = this.pfsFor(target)
+    if (resolved === null) return { ok: false, error: 'SSH server not found in settings', uploaded: 0, deleted: 0 }
+    try {
+      const sftp = await this.ssh.sftp(resolved.server)
+      const st = await new Promise<{ isDirectory(): boolean }>((resolve, reject) =>
+        sftp.stat(remotePath, (err, s) => (err ? reject(err) : resolve(s)))
+      )
+      const downloaded = st.isDirectory() ? await this.getDir(sftp, remotePath, abs) : await this.getFile(sftp, remotePath, abs)
+      return { ok: true, error: null, uploaded: downloaded, deleted: 0 }
+    } catch (err) {
+      return { ok: false, error: errorMessage(err), uploaded: 0, deleted: 0 }
+    }
+  }
+
+  /** Копирование файла/каталога на сервере (from/to — в пределах маппингов цели). */
+  async copyPath(target: DeployTargetEntry, from: string, to: string): Promise<SshOpResult> {
+    if (!this.withinMappings(target, from) || !this.withinMappings(target, to)) {
+      return { ok: false, error: 'Path is outside deploy mappings' }
+    }
+    const resolved = this.pfsFor(target)
+    if (resolved === null) return { ok: false, error: 'SSH server not found in settings' }
+    try {
+      await this.copyRemote(resolved.pfs, from, to)
+      return { ok: true, error: null }
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) }
+    }
+  }
+
+  private async putFile(sftp: SFTPWrapper, localPath: string, remotePath: string): Promise<number> {
+    await this.mkdirp(sftp, posix.dirname(remotePath))
+    await this.sftpWriteFile(sftp, localPath, remotePath)
+    return 1
+  }
+
+  private async putDir(sftp: SFTPWrapper, localDir: string, remoteDir: string): Promise<number> {
+    let count = 0
+    await this.mkdirp(sftp, remoteDir)
+    for (const item of await fs.readdir(localDir, { withFileTypes: true })) {
+      const local = joinPath(localDir, item.name)
+      const remote = `${remoteDir}/${item.name}`
+      count += item.isDirectory() ? await this.putDir(sftp, local, remote) : await this.putFile(sftp, local, remote)
+    }
+    return count
+  }
+
+  private async getFile(sftp: SFTPWrapper, remotePath: string, localPath: string): Promise<number> {
+    await fs.mkdir(dirnamePath(localPath), { recursive: true })
+    await new Promise<void>((resolve, reject) => sftp.fastGet(remotePath, localPath, (err) => (err ? reject(err) : resolve())))
+    return 1
+  }
+
+  private async getDir(sftp: SFTPWrapper, remoteDir: string, localDir: string): Promise<number> {
+    let count = 0
+    await fs.mkdir(localDir, { recursive: true })
+    const items = await new Promise<{ filename: string; attrs: { isDirectory(): boolean } }[]>((resolve, reject) =>
+      sftp.readdir(remoteDir, (err, list) => (err ? reject(err) : resolve(list as never)))
+    )
+    for (const item of items) {
+      const remote = `${remoteDir}/${item.filename}`
+      const local = joinPath(localDir, item.filename)
+      count += item.attrs.isDirectory() ? await this.getDir(sftp, remote, local) : await this.getFile(sftp, remote, local)
+    }
+    return count
+  }
+
+  private async copyRemote(pfs: SshProjectFs, from: string, to: string): Promise<void> {
+    const st = await pfs.stat(from)
+    if (st === null) throw new Error(`Remote file not found: ${from}`)
+    if (!st.isDir) {
+      await pfs.writeFile(to, await pfs.readFile(from))
+      return
+    }
+    await pfs.mkdir(to, { recursive: true })
+    for (const entry of await pfs.readdir(from)) {
+      await this.copyRemote(pfs, `${from}/${entry.name}`, `${to}/${entry.name}`)
     }
   }
 

@@ -97,10 +97,13 @@ async function main() {
   })
   await until(async () => (await page.locator('.files-menu').count()) > 0, 5000, 'context menu')
   const menuText = await page.locator('.files-menu').textContent()
-  check('menu items', menuText.includes('Rename') && menuText.includes('Delete') && menuText.includes('Copy path') && menuText.includes('Refresh'), menuText ?? '')
+  check('menu items', menuText.includes('Rename') && menuText.includes('Delete') && menuText.includes('Copy Absolute Path') && menuText.includes('Refresh'), menuText ?? '')
 
   // 6. Rename via dialog.
-  await evalClick('.files-menu .project-menu-item:first-child')
+  await page.evaluate(() => {
+    const items = [...document.querySelectorAll('.files-menu .project-menu-item')]
+    items.find((i) => i.textContent === 'Rename')?.click()
+  })
   await until(async () => (await page.locator('.files-rename-box input').count()) > 0, 5000, 'rename dialog')
   await page.locator('.files-rename-box input').fill('renamed.txt')
   await evalClick('.files-rename-box .files-rename-actions button.primary')
@@ -132,7 +135,7 @@ async function main() {
   await until(async () => (await page.locator('.files-menu').count()) > 0, 5000, 'context menu')
   await page.evaluate(() => {
     const items = [...document.querySelectorAll('.files-menu .project-menu-item')]
-    items.find((i) => i.textContent === 'Copy path')?.click()
+    items.find((i) => i.textContent === 'Copy Absolute Path')?.click()
   })
   let copied = ''
   try {
@@ -140,7 +143,7 @@ async function main() {
   } catch {
     copied = '(clipboard unreadable)'
   }
-  check('copy path', copied === '/www/lib', copied)
+  check('copy absolute path', copied === '/www/lib', copied)
 
   // 9. Refresh: new file on disk appears after Refresh on root.
   fs.writeFileSync(path.join(REMOTE_ROOT, 'www', 'fresh.txt'), 'fresh')
