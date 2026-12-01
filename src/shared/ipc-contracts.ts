@@ -1316,6 +1316,10 @@ export interface PiWrightApi {
   deployRename(target: DeployTargetEntry, from: string, to: string): Promise<SshOpResult>
   /** Удаление файла или каталога (рекурсивно) на внешнем хосте. */
   deployDelete(target: DeployTargetEntry, path: string): Promise<SshOpResult>
+  /** Чтение файла с внешнего хоста для редактора (path — абсолютный POSIX-путь в пределах маппингов цели). */
+  deployReadFile(target: DeployTargetEntry, path: string): Promise<FileReadResult>
+  /** Запись файла на внешний хост из редактора (path — абсолютный POSIX-путь в пределах маппингов цели). */
+  deployWriteFile(target: DeployTargetEntry, path: string, content: string): Promise<SshOpResult>
   /** Показать каталог проекта в проводнике (WSL POSIX-путь конвертируется в UNC). */
   revealProject(project: ProjectEntry): Promise<{ ok: boolean; error: string | null }>
   prompt(hostId: string, text: string, images?: string[], behavior?: PromptBehavior): Promise<PromptResult>
@@ -1584,6 +1588,8 @@ export const DEPLOY_SYNC_CHECKOUT_CHANNEL = 'deploy:sync-checkout'
 export const DEPLOY_LIST_DIR_CHANNEL = 'deploy:list-dir'
 export const DEPLOY_RENAME_CHANNEL = 'deploy:rename'
 export const DEPLOY_DELETE_CHANNEL = 'deploy:delete'
+export const DEPLOY_READ_FILE_CHANNEL = 'deploy:read-file'
+export const DEPLOY_WRITE_FILE_CHANNEL = 'deploy:write-file'
 export const PROJECTS_REVEAL_CHANNEL = 'projects:reveal'
 export const SESSION_PROMPT_CHANNEL = 'session:prompt'
 export const SESSION_EDIT_PROMPT_CHANNEL = 'session:edit-prompt'

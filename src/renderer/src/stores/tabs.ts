@@ -45,6 +45,7 @@ export type TabKind =
   | 'db-console'
   | 'db-settings'
   | 'deploy-settings'
+  | 'remote-file'
 
 export interface ProjectTab {
   kind: TabKind
@@ -95,6 +96,10 @@ export function mruAlive(entry: MruEntry): boolean {
 }
 
 export function tabId(tab: Pick<ProjectTab, 'kind' | 'path' | 'hash' | 'boardId' | 'taskId' | 'connectionId' | 'schema' | 'table'>): string {
+  // remote-file: один и тот же путь может быть открыт с разных хостов — ключ по цели + путь.
+  if (tab.kind === 'remote-file' && tab.connectionId !== undefined && tab.path !== undefined) {
+    return `${tab.kind}\u0000${tab.connectionId}\u0000${tab.path}`
+  }
   if (tab.path !== undefined) {
     return tab.hash === undefined ? `${tab.kind}\u0000${tab.path}` : `${tab.kind}\u0000${tab.path}\u0000${tab.hash}`
   }
@@ -121,7 +126,7 @@ function persist(key: string, tabs: ProjectTab[], activeId: string | null): void
       const settings = useSessionsStore.getState().settings
       if (settings === null) return
       const saved: SavedProjectTab[] = tabs
-        .filter((t) => t.kind !== 'transcript' && t.kind !== 'tool-diff')
+        .filter((t) => t.kind !== 'transcript' && t.kind !== 'tool-diff' && t.kind !== 'remote-file')
         .map((t): SavedProjectTab => {
           const savedTab: SavedProjectTab =
             t.path !== undefined ? { kind: t.kind as ProjectTabKind, path: t.path } : { kind: t.kind as ProjectTabKind }

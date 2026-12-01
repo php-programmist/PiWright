@@ -7,6 +7,7 @@ import { useSessionsStore } from '../stores/sessions'
 import { useChatStore } from '../stores/chat'
 import { parentTabKey, tabId, useCenterProject, useTabsStore, type ProjectTab, type TabKind } from '../stores/tabs'
 import { useFilesStore } from '../stores/files'
+import { useDeployStore } from '../stores/deploy'
 import { useGitStore } from '../stores/git'
 import { useT } from '../lib/i18n'
 import { closeSessionAndSweepWorktree, makeSessionBackground } from '../lib/worktree-cleanup'
@@ -130,10 +131,16 @@ export const TAB_ICONS: Record<TabKind, React.JSX.Element> = {
       <path d="M2.5 9.5v3c0 .6.4 1 1 1h9c.6 0 1-.4 1-1v-3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
     </svg>
   ),
+  'remote-file': (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M3.5 1.5h6L13 5v9.5h-9.5Z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+      <path d="M8 11.5V7M6.3 8.7 8 7l1.7 1.7" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
 }
 
 export function tabLabel(tab: ProjectTab, t: T): string {
-  if (tab.kind === 'file' || tab.kind === 'diff' || tab.kind === 'tool-diff') return baseName(tab.path ?? '')
+  if (tab.kind === 'file' || tab.kind === 'diff' || tab.kind === 'tool-diff' || tab.kind === 'remote-file') return tab.title ?? baseName(tab.path ?? '')
   if (tab.kind === 'transcript') return tab.title ?? baseName(tab.path ?? '')
   if (tab.kind === 'kanban') return tab.title ?? t('Kanban')
   if (tab.kind === 'task') return tab.title ?? t('Task')
@@ -158,6 +165,7 @@ function typeLabel(kind: MenuState['kind'], t: T): string {
     case 'db-console': return t('Console')
     case 'db-settings': return t('Databases')
     case 'deploy-settings': return t('Remote host')
+    case 'remote-file': return t('Remote files')
     case 'transcript': return t('Transcripts')
   }
 }
@@ -253,6 +261,7 @@ export function TabBar(): React.JSX.Element | null {
 
   const closeTabById = (tab: ProjectTab): void => {
     if (tab.kind === 'file') useFilesStore.getState().closeContent(tab.project, tab.path ?? '')
+    if (tab.kind === 'remote-file') useDeployStore.getState().closeRemoteFile(tab.connectionId ?? '', tab.path ?? '')
     if (tab.kind === 'diff' && tab.hash === undefined) {
       const git = useGitStore.getState()
       if (git.selectedPath === tab.path) git.closeFile()

@@ -11,6 +11,17 @@ export interface RemoteDirState {
   error: string | null
 }
 
+/** Содержимое удалённого файла, открытого в редакторе (кэш на время жизни вкладки). */
+export interface RemoteFileState {
+  content: string
+  loading: boolean
+  error: string | null
+}
+
+export function remoteFileKey(targetId: string, path: string): string {
+  return `${targetId}\u0000${path}`
+}
+
 /** Корень дерева цели: маппинг с local='' (весь проект), иначе самый короткий local. */
 export function defaultRoot(mappings: DeployMapping[]): string | null {
   if (mappings.length === 0) return null
@@ -43,7 +54,14 @@ function pruneTree(targets: DeployTargetEntry[]): void {
       changed = true
     }
   }
-  if (changed) useDeployStore.setState({ tree, expanded })
+  const remoteFiles = { ...state.remoteFiles }
+  for (const key of Object.keys(remoteFiles)) {
+    if (!alive.has(key.split('\u0000')[0] ?? '')) {
+      delete remoteFiles[key]
+      changed = true
+    }
+  }
+  if (changed) useDeployStore.setState({ tree, expanded, remoteFiles })
 }
 
 interface DeployState {
@@ -70,6 +88,11 @@ interface DeployState {
   /** Дерево файлов: targetId → абсолютный remote-путь каталога → список. */
   tree: Record<string, Record<string, RemoteDirState>>
   expanded: Record<string, Record<string, boolean>>
+  /** Содержимое открытых удалённых файлов: targetId\0path → состояние. */
+  remoteFiles: Record<string, RemoteFileState>
+  openRemoteFile: (target: DeployTargetEntry, path: string) => Promise<void>
+  saveRemoteFile: (target: DeployTargetEntry, path: string, value: string) => Promise<boolean>
+  closeRemoteFile: (targetId: string, path: string) => void
   toggleDir: (target: DeployTargetEntry, dir: string) => Promise<void>
   reloadDir: (target: DeployTargetEntry, dir: string) => Promise<void>
   renameEntry: (target: DeployTargetEntry, from: string, to: string) => Promise<boolean>
@@ -117,6 +140,51 @@ export const useDeployStore = create<DeployState>((set, get) => ({
 
   tree: {},
   expanded: {},
+  remoteFiles: {},
+
+  openRemoteFile: async (target, path) => {
+    const key = remoteFileKey(target.id, path)
+    if (get().remoteFiles[key] !== undefined) return
+    set((state) => ({ remoteFiles: { ...state.remoteFiles, [key]: { content: '', loading: true, error: null } } }))
+    try {
+      const result = await window.piwright.deployReadFile(target, path)
+      set((state) => ({
+        remoteFiles: {
+          ...state.remoteFiles,
+          [key]: result.ok
+            ? { content: result.content, loading: false, error: null }
+            : { content: '', loading: false, error: result.error ?? 'Failed to read file' }
+        }
+      }))
+    } catch (err) {
+      set((state) => ({
+        remoteFiles: { ...state.remoteFiles, [key]: { content: '', loading: false, error: err instanceof Error ? err.message : String(err) } }
+      }))
+    }
+  },
+
+  saveRemoteFile: async (target, path, value) => {
+    const result = await window.piwright.deployWriteFile(target, path, value)
+    if (!result.ok) return false
+    const key = remoteFileKey(target.id, path)
+    set((state) => {
+      const current = state.remoteFiles[key]
+      if (current === undefined) return state
+      return { remoteFiles: { ...state.remoteFiles, [key]: { ...current, content: value } } }
+    })
+    return true
+  },
+
+  closeRemoteFile: (targetId, path) => {
+    const key = remoteFileKey(targetId, path)
+    set((state) => {
+      if (state.remoteFiles[key] === undefined) return state
+      const remoteFiles = { ...state.remoteFiles }
+      delete remoteFiles[key]
+      return { remoteFiles }
+    })
+  },
+
   toggleDir: async (target, dir) => {
     const isOpen = get().expanded[target.id]?.[dir] === true
     set((state) => ({

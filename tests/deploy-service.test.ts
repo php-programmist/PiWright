@@ -118,6 +118,20 @@ class FakeSftpServer {
       this.files.set(state.path, { data, mtime: Date.now() })
       ok(reqid)
     })
+    sftp.on('READ', (reqid: number, handle: Buffer, offset: number, size: number) => {
+      const state = handles.get(handleNum(handle))
+      const file = state !== undefined ? this.files.get(state.path) : undefined
+      if (file === undefined) {
+        fail(reqid)
+        return
+      }
+      const chunk = file.data.subarray(offset, offset + size)
+      if (chunk.length === 0) {
+        sftp.status(reqid, STATUS_CODE.EOF)
+        return
+      }
+      sftp.data(reqid, chunk)
+    })
     sftp.on('CLOSE', (reqid: number) => ok(reqid))
     sftp.on('FSTAT', (reqid: number, handle: Buffer) => {
       const state = handles.get(handleNum(handle))
@@ -536,5 +550,77 @@ describe('DeployService remote tree (listDir/rename/remove)', () => {
     const { deploy, target } = makeTreeService()
     const result = await deploy.remove(target, '/etc')
     expect(result.ok).toBe(false)
+  })
+})
+
+describe('DeployService remote file (readFile/writeFile)', () => {
+  function makeFileService(): { deploy: DeployService; target: DeployTargetEntry } {
+    const projectDir = tempDir('piwright-deploy-')
+    const project: ProjectEntry = { kind: 'native', dir: projectDir }
+    const target: DeployTargetEntry = {
+      id: 'dep-file', name: 'prod', serverId: 'srv-1',
+      mappings: [{ local: '', remote: '/var/www' }],
+      deployMode: 'off', watchMode: 'watcher', deleteRemote: true
+    }
+    const { deploy } = makeDeployService({
+      projects: [project],
+      servers: [makeServerEntry('srv-1')],
+      targets: {},
+      secretsDir: tempDir('piwright-deploy-sec-')
+    })
+    return { deploy, target }
+  }
+
+  it('readFile returns file content', async () => {
+    const { deploy, target } = makeFileService()
+    server.files.set('/var/www/a.txt', { data: Buffer.from('hello'), mtime: 1 })
+    const result = await deploy.readFile(target, '/var/www/a.txt')
+    expect(result.ok).toBe(true)
+    expect(result.content).toBe('hello')
+  })
+
+  it('readFile outside mappings is rejected', async () => {
+    const { deploy, target } = makeFileService()
+    const result = await deploy.readFile(target, '/etc/passwd')
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('outside deploy mappings')
+  })
+
+  it('readFile rejects a directory', async () => {
+    const { deploy, target } = makeFileService()
+    server.dirs.add('/var/www/src')
+    const result = await deploy.readFile(target, '/var/www/src')
+    expect(result.ok).toBe(false)
+    expect(result.error).toBe('Not a regular file')
+  })
+
+  it('readFile rejects a binary file', async () => {
+    const { deploy, target } = makeFileService()
+    server.files.set('/var/www/a.bin', { data: Buffer.from([0x00, 0x01, 0x02]), mtime: 1 })
+    const result = await deploy.readFile(target, '/var/www/a.bin')
+    expect(result.ok).toBe(false)
+    expect(result.error).toBe('Binary file cannot be edited')
+  })
+
+  it('readFile rejects an oversized file', async () => {
+    const { deploy, target } = makeFileService()
+    server.files.set('/var/www/big.txt', { data: Buffer.alloc(2 * 1024 * 1024 + 1, 0x61), mtime: 1 })
+    const result = await deploy.readFile(target, '/var/www/big.txt')
+    expect(result.ok).toBe(false)
+    expect(result.error).toBe('File is too large to edit')
+  })
+
+  it('writeFile writes content to the host', async () => {
+    const { deploy, target } = makeFileService()
+    const result = await deploy.writeFile(target, '/var/www/a.txt', 'new content')
+    expect(result.ok).toBe(true)
+    expect(server.files.get('/var/www/a.txt')?.data.toString('utf8')).toBe('new content')
+  })
+
+  it('writeFile outside mappings is rejected', async () => {
+    const { deploy, target } = makeFileService()
+    const result = await deploy.writeFile(target, '/etc/passwd', 'x')
+    expect(result.ok).toBe(false)
+    expect(server.files.has('/etc/passwd')).toBe(false)
   })
 })

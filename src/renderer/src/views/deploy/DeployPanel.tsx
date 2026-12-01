@@ -117,11 +117,18 @@ function RemoteFileRow({ target, dir, name, depth, onMenu }: {
   onMenu: (state: EntryMenuState) => void
 }): React.JSX.Element {
   const path = joinRemote(dir, name)
+  const project = useCenterProject()
+  const open = (): void => {
+    if (project === null) return
+    useTabsStore.getState().openTab(project, { kind: 'remote-file', path, connectionId: target.id, title: name })
+    void useDeployStore.getState().openRemoteFile(target, path)
+  }
   return (
     <div
       className="tree-row file"
       style={{ paddingLeft: 6 + depth * 14 + 16 }}
       title={path}
+      onClick={open}
       onContextMenu={(e) => {
         e.preventDefault()
         onMenu({ x: e.clientX, y: e.clientY, target, path, isDir: false, isRoot: false })

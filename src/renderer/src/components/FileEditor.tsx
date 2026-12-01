@@ -12,11 +12,13 @@ interface FileEditorProps {
   wordWrap: boolean
   /** Явный язык Monaco (иначе выводится из расширения URI). */
   language?: string
+  /** Свой канал сохранения (удалённый файл — deploy:write-file); иначе files-стор. */
+  onSave?: (value: string) => void
   /** Доступ к редактору для надстроек (HTTP-клиент: запуск запросов). */
   onReady?: (editor: monaco.editor.IStandaloneCodeEditor) => void
 }
 
-export function FileEditor({ project, path, content, wordWrap, language, onReady }: FileEditorProps): React.JSX.Element {
+export function FileEditor({ project, path, content, wordWrap, language, onSave, onReady }: FileEditorProps): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
   const modelRef = useRef<monaco.editor.ITextModel | null>(null)
@@ -39,8 +41,9 @@ export function FileEditor({ project, path, content, wordWrap, language, onReady
     const pending = pendingRef.current
     pendingRef.current = null
     if (pending === null) return
-    void saveContent(pending.project, pending.path, pending.value)
-  }, [saveContent])
+    if (onSave !== undefined) onSave(pending.value)
+    else void saveContent(pending.project, pending.path, pending.value)
+  }, [saveContent, onSave])
 
   useEffect(() => {
     flushRef.current = flush

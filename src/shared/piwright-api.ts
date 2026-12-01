@@ -181,6 +181,8 @@ import {
   DEPLOY_LIST_DIR_CHANNEL,
   DEPLOY_RENAME_CHANNEL,
   DEPLOY_DELETE_CHANNEL,
+  DEPLOY_READ_FILE_CHANNEL,
+  DEPLOY_WRITE_FILE_CHANNEL,
   SSH_LIST_DIR_CHANNEL,
   SSH_SECRET_STATUS_CHANNEL,
   SSH_SET_SECRET_CHANNEL,
@@ -277,6 +279,8 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     deployListDir: (target, path) => invoke(DEPLOY_LIST_DIR_CHANNEL, target, path),
     deployRename: (target, from, to) => invoke(DEPLOY_RENAME_CHANNEL, target, from, to),
     deployDelete: (target, path) => invoke(DEPLOY_DELETE_CHANNEL, target, path),
+    deployReadFile: (target, path) => invoke(DEPLOY_READ_FILE_CHANNEL, target, path),
+    deployWriteFile: (target, path, content) => invoke(DEPLOY_WRITE_FILE_CHANNEL, target, path, content),
     revealProject: (project: ProjectEntry) => invoke(PROJECTS_REVEAL_CHANNEL, project),
     prompt: (hostId: string, text: string, images?: string[], behavior?: PromptBehavior) =>
       invoke(SESSION_PROMPT_CHANNEL, hostId, text, images ?? [], behavior),

@@ -168,6 +168,8 @@ import {
   DEPLOY_LIST_DIR_CHANNEL,
   DEPLOY_RENAME_CHANNEL,
   DEPLOY_DELETE_CHANNEL,
+  DEPLOY_READ_FILE_CHANNEL,
+  DEPLOY_WRITE_FILE_CHANNEL,
   SSH_LIST_DIR_CHANNEL,
   SSH_SECRET_STATUS_CHANNEL,
   SSH_SET_SECRET_CHANNEL,
@@ -218,7 +220,7 @@ import { mergeKanbanCardAttention } from '../../shared/kanban'
 import { chooseAttachment, putAttachment } from '../attachments/attachments'
 import { getSshService } from '../ssh/ssh-service'
 import { SshProjectFs } from '../fs/project-fs'
-import type { SshSecretInput, SshSecretStatus, SshServerEntry, SshListDirResult, SshOpResult, SshTestResult } from '../../shared/ipc-contracts'
+import type { SshSecretInput, SshSecretStatus, SshServerEntry, SshListDirResult, SshOpResult, SshTestResult, FileReadResult } from '../../shared/ipc-contracts'
 import type { DbConnectionsResult, DbConnectionEntry, DbOpResult, DbPendingChange, DbQueryResult, DbSchemasResult, DbSecretInput, DbSubmitInput, DbSubmitPreviewResult, DbSubmitResult, DbTablesResult, DbTableDataInput, DbTableDataResult, DbTestResult, DeployOpResult, DeployTargetEntry, DeployTestResult } from '../../shared/ipc-contracts'
 import type { DbService } from '../db/db-service'
 import { chooseSoundFile, readSoundFile, saveSoundFile } from '../sounds/sounds'
@@ -905,6 +907,22 @@ export function registerIpc(
       return { ok: false, error: 'Invalid deploy target' }
     }
     return deploy.remove(target, path)
+  })
+
+  router.handle(DEPLOY_READ_FILE_CHANNEL, async (target: unknown, path: unknown): Promise<FileReadResult> => {
+    const deploy = notifications?.deploy
+    if (deploy === undefined || !isDeployTargetEntry(target) || typeof path !== 'string') {
+      return { ok: false, error: 'Invalid deploy target', content: '' }
+    }
+    return deploy.readFile(target, path)
+  })
+
+  router.handle(DEPLOY_WRITE_FILE_CHANNEL, async (target: unknown, path: unknown, content: unknown): Promise<SshOpResult> => {
+    const deploy = notifications?.deploy
+    if (deploy === undefined || !isDeployTargetEntry(target) || typeof path !== 'string' || typeof content !== 'string') {
+      return { ok: false, error: 'Invalid deploy target' }
+    }
+    return deploy.writeFile(target, path, content)
   })
 
   router.handle(SESSIONS_LIST_CHANNEL, () => {

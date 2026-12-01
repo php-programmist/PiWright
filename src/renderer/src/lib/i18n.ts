@@ -543,6 +543,7 @@ const RU: Record<string, string> = {
   'New connection': 'Новое подключение',
   'Save connection': 'Сохранить подключение',
   'Remote host': 'Внешний хост',
+  'Remote files': 'Файлы внешнего хоста',
   'No targets yet — add one with the + button above': 'Пока нет подключений — добавьте одно кнопкой + выше',
   'Deployment is not available for SSH projects — the files are already on the server': 'Деплой недоступен для SSH-проектов — файлы уже на сервере',
   'empty = server name': 'пусто = имя сервера',

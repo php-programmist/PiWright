@@ -19,6 +19,7 @@ import { DbConsoleTab } from './views/db/DbConsoleTab'
 import { DbSettingsTab } from './views/db/DbSettingsTab'
 import { DeployPanel } from './views/deploy/DeployPanel'
 import { DeploySettingsTab } from './views/deploy/DeploySettingsTab'
+import { RemoteFileViewer } from './views/deploy/RemoteFileViewer'
 import { termWrite, termWriteExit } from './views/terminal/term-registry'
 import { ChatView } from './views/chat/ChatView'
 import { TranscriptView } from './views/chat/TranscriptView'
@@ -471,6 +472,8 @@ export function App(): React.JSX.Element {
                   <DbSettingsTab key={tabId(activeTab)} tab={activeTab} />
                 ) : activeTab.kind === 'deploy-settings' ? (
                   <DeploySettingsTab key={tabId(activeTab)} tab={activeTab} />
+                ) : activeTab.kind === 'remote-file' ? (
+                  <RemoteFileViewer key={tabId(activeTab)} tab={activeTab} />
                 ) : (
                   <TranscriptView key={activeTab.path} project={activeTab.project} summary={activeTab.summary!} />
                 )}

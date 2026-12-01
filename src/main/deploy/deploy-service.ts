@@ -8,7 +8,7 @@ import { promises as fs } from 'node:fs'
 import { posix, win32 } from 'node:path'
 import * as chokidar from 'chokidar'
 import type { SFTPWrapper } from 'ssh2'
-import type { DeployMapping, DeployOpResult, DeployTargetEntry, ProjectEntry, Settings, SshListDirResult, SshOpResult, SshServerEntry } from '../../shared/ipc-contracts'
+import type { DeployMapping, DeployOpResult, DeployTargetEntry, FileReadResult, ProjectEntry, Settings, SshListDirResult, SshOpResult, SshServerEntry } from '../../shared/ipc-contracts'
 import { errorMessage } from '../../shared/errors'
 import { SshProjectFs } from '../fs/project-fs'
 import { resolveWithinRootHost } from '../files/file-service'
@@ -17,6 +17,7 @@ import type { GitService } from '../git/git-service'
 import type { SshService } from '../ssh/ssh-service'
 
 const DEBOUNCE_MS = 1500
+const MAX_EDIT_BYTES = 2 * 1024 * 1024
 const WSL_POLL_INTERVAL_MS = 1500
 const WATCHER_IGNORES = ['**/.git/**', '**/node_modules/**', '**/.piwright/**']
 
@@ -130,6 +131,36 @@ export class DeployService {
     if (resolved === null) return { ok: false, error: 'SSH server not found in settings' }
     try {
       await resolved.pfs.rm(path)
+      return { ok: true, error: null }
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) }
+    }
+  }
+
+  /** Чтение файла с хоста для редактора (path — в пределах маппингов цели). */
+  async readFile(target: DeployTargetEntry, path: string): Promise<FileReadResult> {
+    if (!this.withinMappings(target, path)) return { ok: false, error: 'Path is outside deploy mappings', content: '' }
+    const resolved = this.pfsFor(target)
+    if (resolved === null) return { ok: false, error: 'SSH server not found in settings', content: '' }
+    try {
+      const st = await resolved.pfs.stat(path)
+      if (st === null || st.isDir) return { ok: false, error: 'Not a regular file', content: '' }
+      if (st.size > MAX_EDIT_BYTES) return { ok: false, error: 'File is too large to edit', content: '' }
+      const buffer = await resolved.pfs.readFile(path)
+      if (buffer.includes(0)) return { ok: false, error: 'Binary file cannot be edited', content: '' }
+      return { ok: true, error: null, content: buffer.toString('utf8') }
+    } catch (err) {
+      return { ok: false, error: errorMessage(err), content: '' }
+    }
+  }
+
+  /** Запись файла на хост из редактора (path — в пределах маппингов цели). */
+  async writeFile(target: DeployTargetEntry, path: string, content: string): Promise<SshOpResult> {
+    if (!this.withinMappings(target, path)) return { ok: false, error: 'Path is outside deploy mappings' }
+    const resolved = this.pfsFor(target)
+    if (resolved === null) return { ok: false, error: 'SSH server not found in settings' }
+    try {
+      await resolved.pfs.writeFile(path, content)
       return { ok: true, error: null }
     } catch (err) {
       return { ok: false, error: errorMessage(err) }
