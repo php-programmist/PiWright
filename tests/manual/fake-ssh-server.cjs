@@ -111,6 +111,53 @@ const server = new Server({ hostKeys: [hostKey] }, (client) => {
             noSuch(reqid)
           }
         })
+        sftp.on('OPENDIR', (reqid, virtualPath) => {
+          if (!fs.existsSync(realPath(virtualPath)) || !fs.statSync(realPath(virtualPath)).isDirectory()) {
+            noSuch(reqid)
+            return
+          }
+          const handle = Buffer.alloc(4)
+          handle.writeUInt32BE(nextHandle, 0)
+          handles.set(nextHandle, { path: virtualPath, write: false, dirRead: false })
+          nextHandle += 1
+          sftp.handle(reqid, handle)
+        })
+        sftp.on('READDIR', (reqid, handle) => {
+          const state = handles.get(handleNum(handle))
+          if (state === undefined || state.write) {
+            fail(reqid)
+            return
+          }
+          // Клиент ssh2 читает каталог до статуса EOF: первый READDIR — список, повторный — EOF.
+          if (state.dirRead) {
+            sftp.status(reqid, STATUS_CODE.EOF)
+            return
+          }
+          state.dirRead = true
+          const real = realPath(state.path)
+          const items = fs.readdirSync(real, { withFileTypes: true }).map((e) => ({
+            filename: e.name,
+            longname: e.name,
+            attrs: attrsOf(path.join(state.path, e.name).replace(/\\/g, '/')) ?? { mode: e.isDirectory() ? 0o040755 : 0o100644, size: 0, mtime: 1 }
+          }))
+          sftp.name(reqid, items)
+        })
+        sftp.on('RENAME', (reqid, from, to) => {
+          try {
+            fs.renameSync(realPath(from), realPath(to))
+            ok(reqid)
+          } catch {
+            noSuch(reqid)
+          }
+        })
+        sftp.on('RMDIR', (reqid, virtualPath) => {
+          try {
+            fs.rmdirSync(realPath(virtualPath))
+            ok(reqid)
+          } catch {
+            noSuch(reqid)
+          }
+        })
         sftp.on('REALPATH', (reqid, virtualPath) => {
           sftp.name(reqid, [{ filename: virtualPath, longname: virtualPath, attrs: { mode: 0o040755, size: 0, mtime: 1 } }])
         })

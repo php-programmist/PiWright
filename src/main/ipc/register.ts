@@ -165,6 +165,9 @@ import {
   DEPLOY_TEST_CHANNEL,
   DEPLOY_SYNC_STATUS_CHANNEL,
   DEPLOY_SYNC_CHECKOUT_CHANNEL,
+  DEPLOY_LIST_DIR_CHANNEL,
+  DEPLOY_RENAME_CHANNEL,
+  DEPLOY_DELETE_CHANNEL,
   SSH_LIST_DIR_CHANNEL,
   SSH_SECRET_STATUS_CHANNEL,
   SSH_SET_SECRET_CHANNEL,
@@ -878,6 +881,30 @@ export function registerIpc(
     const deploy = notifications?.deploy
     if (deploy === undefined || !isProjectEntry(project)) return Promise.resolve({ ok: false, error: 'Invalid request', uploaded: 0, deleted: 0 })
     return deploy.onCheckout(project)
+  })
+
+  router.handle(DEPLOY_LIST_DIR_CHANNEL, async (target: unknown, path: unknown): Promise<SshListDirResult> => {
+    const deploy = notifications?.deploy
+    if (deploy === undefined || !isDeployTargetEntry(target) || typeof path !== 'string') {
+      return { ok: false, error: 'Invalid deploy target', path: '', entries: [] }
+    }
+    return deploy.listDir(target, path)
+  })
+
+  router.handle(DEPLOY_RENAME_CHANNEL, async (target: unknown, from: unknown, to: unknown): Promise<SshOpResult> => {
+    const deploy = notifications?.deploy
+    if (deploy === undefined || !isDeployTargetEntry(target) || typeof from !== 'string' || typeof to !== 'string') {
+      return { ok: false, error: 'Invalid deploy target' }
+    }
+    return deploy.rename(target, from, to)
+  })
+
+  router.handle(DEPLOY_DELETE_CHANNEL, async (target: unknown, path: unknown): Promise<SshOpResult> => {
+    const deploy = notifications?.deploy
+    if (deploy === undefined || !isDeployTargetEntry(target) || typeof path !== 'string') {
+      return { ok: false, error: 'Invalid deploy target' }
+    }
+    return deploy.remove(target, path)
   })
 
   router.handle(SESSIONS_LIST_CHANNEL, () => {

@@ -1274,6 +1274,15 @@ body {
   font-size: 12px;
 }
 
+.deploy-root-select {
+  padding: 2px 8px 4px 26px;
+}
+
+.deploy-root-select select {
+  width: 100%;
+  font-size: 12px;
+}
+
 .ssh-test-result {
   width: 100%;
   font-size: 12px;

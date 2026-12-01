@@ -8,8 +8,9 @@ import { promises as fs } from 'node:fs'
 import { posix, win32 } from 'node:path'
 import * as chokidar from 'chokidar'
 import type { SFTPWrapper } from 'ssh2'
-import type { DeployMapping, DeployOpResult, DeployTargetEntry, ProjectEntry, Settings, SshServerEntry } from '../../shared/ipc-contracts'
+import type { DeployMapping, DeployOpResult, DeployTargetEntry, ProjectEntry, Settings, SshListDirResult, SshOpResult, SshServerEntry } from '../../shared/ipc-contracts'
 import { errorMessage } from '../../shared/errors'
+import { SshProjectFs } from '../fs/project-fs'
 import { resolveWithinRootHost } from '../files/file-service'
 import { projectKeyOf } from '../settings/project-settings'
 import type { GitService } from '../git/git-service'
@@ -75,6 +76,64 @@ export class DeployService {
 
   private serverFor(target: DeployTargetEntry): SshServerEntry | null {
     return this.getSettings().sshServers.find((s) => s.id === target.serverId) ?? null
+  }
+
+  /** Путь лежит в одном из маппингов цели (равен корню или внутри него). */
+  private withinMappings(target: DeployTargetEntry, path: string): boolean {
+    return target.mappings.some((m) => path === m.remote || path.startsWith(`${m.remote}/`))
+  }
+
+  private pfsFor(target: DeployTargetEntry): { pfs: SshProjectFs; server: SshServerEntry } | null {
+    const server = this.serverFor(target)
+    if (server === null) return null
+    const ssh = this.ssh
+    return { pfs: new SshProjectFs(() => ssh.sftp(server)), server }
+  }
+
+  /** Список файлов на хосте для дерева панели (path — в пределах маппингов цели). */
+  async listDir(target: DeployTargetEntry, path: string): Promise<SshListDirResult> {
+    if (typeof path !== 'string' || path.length === 0 || !this.withinMappings(target, path)) {
+      return { ok: false, error: 'Path is outside deploy mappings', path, entries: [] }
+    }
+    const resolved = this.pfsFor(target)
+    if (resolved === null) return { ok: false, error: 'SSH server not found in settings', path, entries: [] }
+    try {
+      const entries = await resolved.pfs.readdir(path)
+      const sorted = entries
+        .map((item) => ({ name: item.name, isDir: item.isDir }))
+        .sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1))
+      return { ok: true, error: null, path, entries: sorted }
+    } catch (err) {
+      return { ok: false, error: errorMessage(err), path, entries: [] }
+    }
+  }
+
+  /** Переименование/перемещение на хосте (оба пути — в пределах маппингов цели). */
+  async rename(target: DeployTargetEntry, from: string, to: string): Promise<SshOpResult> {
+    if (!this.withinMappings(target, from) || !this.withinMappings(target, to)) {
+      return { ok: false, error: 'Path is outside deploy mappings' }
+    }
+    const resolved = this.pfsFor(target)
+    if (resolved === null) return { ok: false, error: 'SSH server not found in settings' }
+    try {
+      await resolved.pfs.rename(from, to)
+      return { ok: true, error: null }
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) }
+    }
+  }
+
+  /** Удаление файла или каталога (рекурсивно) на хосте. */
+  async remove(target: DeployTargetEntry, path: string): Promise<SshOpResult> {
+    if (!this.withinMappings(target, path)) return { ok: false, error: 'Path is outside deploy mappings' }
+    const resolved = this.pfsFor(target)
+    if (resolved === null) return { ok: false, error: 'SSH server not found in settings' }
+    try {
+      await resolved.pfs.rm(path)
+      return { ok: true, error: null }
+    } catch (err) {
+      return { ok: false, error: errorMessage(err) }
+    }
   }
 
   /** Проверка подключения: коннект + существование папок маппинга на сервере. */

@@ -1310,6 +1310,12 @@ export interface PiWrightApi {
   deploySyncStatus(project: ProjectEntry): Promise<DeployOpResult>
   /** Синхронизация после переключения ветки (reflog-дифф + git status; режим auto + events). */
   deploySyncCheckout(project: ProjectEntry): Promise<DeployOpResult>
+  /** Список файлов на внешнем хосте (path — абсолютный POSIX-путь в пределах маппингов цели). */
+  deployListDir(target: DeployTargetEntry, path: string): Promise<SshListDirResult>
+  /** Переименование/перемещение на внешнем хосте (from/to — абсолютные POSIX-пути). */
+  deployRename(target: DeployTargetEntry, from: string, to: string): Promise<SshOpResult>
+  /** Удаление файла или каталога (рекурсивно) на внешнем хосте. */
+  deployDelete(target: DeployTargetEntry, path: string): Promise<SshOpResult>
   /** Показать каталог проекта в проводнике (WSL POSIX-путь конвертируется в UNC). */
   revealProject(project: ProjectEntry): Promise<{ ok: boolean; error: string | null }>
   prompt(hostId: string, text: string, images?: string[], behavior?: PromptBehavior): Promise<PromptResult>
@@ -1575,6 +1581,9 @@ export const DB_DISCONNECT_CHANNEL = 'db:disconnect'
 export const DEPLOY_TEST_CHANNEL = 'deploy:test'
 export const DEPLOY_SYNC_STATUS_CHANNEL = 'deploy:sync-status'
 export const DEPLOY_SYNC_CHECKOUT_CHANNEL = 'deploy:sync-checkout'
+export const DEPLOY_LIST_DIR_CHANNEL = 'deploy:list-dir'
+export const DEPLOY_RENAME_CHANNEL = 'deploy:rename'
+export const DEPLOY_DELETE_CHANNEL = 'deploy:delete'
 export const PROJECTS_REVEAL_CHANNEL = 'projects:reveal'
 export const SESSION_PROMPT_CHANNEL = 'session:prompt'
 export const SESSION_EDIT_PROMPT_CHANNEL = 'session:edit-prompt'

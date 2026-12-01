@@ -1,15 +1,21 @@
 /** Панель «Внешний хост» (правый рельс): деплой-цели проекта (SFTP-автозагрузка изменений).
  *  Цели хранятся на проект (settings.projectDeployTargets[projectKey]); «+» открывает вкладку
- *  настроек новой цели, контекстное меню — Edit / Test / Delete. */
+ *  настроек новой цели, контекстное меню — Edit / Test / Delete. Раскрытая цель показывает
+ *  дерево файлов хоста от корня выбранного маппинга (селектор при нескольких маппингах),
+ *  контекстное меню файла/папки — Rename / Delete / Copy path / Refresh. */
 import { useEffect, useRef, useState } from 'react'
 import { useCenterProject, parentTabKey, useTabsStore } from '../../stores/tabs'
-import { useDeployStore } from '../../stores/deploy'
+import { useDeployStore, defaultRoot } from '../../stores/deploy'
 import { persistPanel } from '../../stores/panels-prefs'
 import { useSessionsStore } from '../../stores/sessions'
+import { confirmDialog } from '../../components/ConfirmDialog'
 import { useT } from '../../lib/i18n'
 import type { DeployMode, DeployTargetEntry } from '../../../../shared/ipc-contracts'
 
 type T = (key: string, params?: Record<string, string | number>) => string
+
+const CHEVRON_CLOSED = '▸'
+const CHEVRON_OPEN = '▾'
 
 export function deployModeLabel(mode: DeployMode, t: T): string {
   if (mode === 'save') return t('Upload on save (Ctrl+S)')
@@ -28,6 +34,238 @@ async function runTargetTest(target: DeployTargetEntry, t: T): Promise<void> {
   }
 }
 
+function joinRemote(dir: string, name: string): string {
+  return dir === '/' ? `/${name}` : `${dir}/${name}`
+}
+
+function basename(path: string): string {
+  return path === '/' ? '/' : path.slice(path.lastIndexOf('/') + 1)
+}
+
+async function copyText(text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    // буфер обмена недоступен — молча
+  }
+}
+
+interface EntryMenuState {
+  x: number
+  y: number
+  target: DeployTargetEntry
+  path: string
+  isDir: boolean
+  isRoot: boolean
+}
+
+interface RenameDialogState {
+  target: DeployTargetEntry
+  path: string
+  value: string
+}
+
+function RemoteDirRow({ target, dir, depth, onMenu }: {
+  target: DeployTargetEntry
+  dir: string
+  depth: number
+  onMenu: (state: EntryMenuState) => void
+}): React.JSX.Element {
+  const t = useT()
+  const isOpen = useDeployStore((s) => s.expanded[target.id]?.[dir] === true)
+  const dirState = useDeployStore((s) => s.tree[target.id]?.[dir])
+  const toggle = (): void => {
+    void useDeployStore.getState().toggleDir(target, dir)
+  }
+  return (
+    <>
+      <div
+        className="tree-row"
+        style={{ paddingLeft: 6 + depth * 14 }}
+        title={dir}
+        onClick={toggle}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          onMenu({ x: e.clientX, y: e.clientY, target, path: dir, isDir: true, isRoot: depth === 0 })
+        }}
+      >
+        <span className="tree-caret">{isOpen ? CHEVRON_OPEN : CHEVRON_CLOSED}</span>
+        <span className="tree-name">{basename(dir)}</span>
+      </div>
+      {isOpen && (
+        <>
+          {dirState?.loading === true && <div className="db-tree-hint" style={{ paddingLeft: 22 + depth * 14 }}>{t('loading…')}</div>}
+          {dirState?.error != null && <div className="db-tree-hint" style={{ paddingLeft: 22 + depth * 14 }}>{dirState.error}</div>}
+          {dirState?.entries.map((entry) =>
+            entry.isDir ? (
+              <RemoteDirRow key={joinRemote(dir, entry.name)} target={target} dir={joinRemote(dir, entry.name)} depth={depth + 1} onMenu={onMenu} />
+            ) : (
+              <RemoteFileRow key={joinRemote(dir, entry.name)} target={target} dir={dir} name={entry.name} depth={depth + 1} onMenu={onMenu} />
+            )
+          )}
+        </>
+      )}
+    </>
+  )
+}
+
+function RemoteFileRow({ target, dir, name, depth, onMenu }: {
+  target: DeployTargetEntry
+  dir: string
+  name: string
+  depth: number
+  onMenu: (state: EntryMenuState) => void
+}): React.JSX.Element {
+  const path = joinRemote(dir, name)
+  return (
+    <div
+      className="tree-row file"
+      style={{ paddingLeft: 6 + depth * 14 + 16 }}
+      title={path}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        onMenu({ x: e.clientX, y: e.clientY, target, path, isDir: false, isRoot: false })
+      }}
+    >
+      <span className="tree-name">{name}</span>
+    </div>
+  )
+}
+
+/** Дерево файлов хоста от корня выбранного маппинга; селектор маппинга при нескольких. */
+function RemoteTree({ target }: { target: DeployTargetEntry }): React.JSX.Element | null {
+  const t = useT()
+  const root = useDeployStore((s) => s.roots[target.id] ?? defaultRoot(target.mappings))
+  const [menu, setMenu] = useState<EntryMenuState | null>(null)
+  const [dialog, setDialog] = useState<RenameDialogState | null>(null)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (menu === null) return
+    const onDown = (e: MouseEvent): void => {
+      if (menuRef.current !== null && !menuRef.current.contains(e.target as Node)) setMenu(null)
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setMenu(null)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [menu])
+
+  if (root === null) return null
+
+  const submitRename = (): void => {
+    if (dialog === null) return
+    const name = dialog.value.trim()
+    const to = joinRemote(dialog.path.slice(0, dialog.path.lastIndexOf('/')) || '/', name)
+    setDialog(null)
+    if (name.length === 0 || to === dialog.path) return
+    void useDeployStore.getState().renameEntry(dialog.target, dialog.path, to)
+  }
+
+  const removeEntry = (state: EntryMenuState): void => {
+    const name = basename(state.path)
+    void confirmDialog({ message: t('Delete "{name}"?', { name }), confirmLabel: t('Delete'), danger: true }).then((ok) => {
+      if (ok) void useDeployStore.getState().deleteEntry(state.target, state.path)
+    })
+  }
+
+  return (
+    <>
+      {target.mappings.length > 1 && (
+        <div className="deploy-root-select" style={{ paddingLeft: 26 }}>
+          <select
+            value={root}
+            onChange={(e) => useDeployStore.getState().setRoot(target, e.target.value)}
+          >
+            {target.mappings.map((m) => (
+              <option key={m.remote} value={m.remote}>{m.remote}</option>
+            ))}
+          </select>
+        </div>
+      )}
+      <RemoteDirRow target={target} dir={root} depth={0} onMenu={setMenu} />
+      {menu !== null && (
+        <div className="files-menu" style={{ left: menu.x, top: menu.y }} ref={menuRef}>
+          {!menu.isRoot && (
+            <button
+              className="project-menu-item"
+              onClick={() => {
+                setDialog({ target: menu.target, path: menu.path, value: basename(menu.path) })
+                setMenu(null)
+              }}
+            >
+              {t('Rename')}
+            </button>
+          )}
+          {!menu.isRoot && (
+            <button
+              className="project-menu-item danger"
+              onClick={() => {
+                const state = menu
+                setMenu(null)
+                removeEntry(state)
+              }}
+            >
+              {t('Delete')}
+            </button>
+          )}
+          {!menu.isRoot && (
+            <button
+              className="project-menu-item"
+              onClick={() => {
+                void copyText(menu.path)
+                setMenu(null)
+              }}
+            >
+              {t('Copy path')}
+            </button>
+          )}
+          <button
+            className="project-menu-item"
+            onClick={() => {
+              void useDeployStore.getState().reloadDir(menu.target, menu.path)
+              setMenu(null)
+            }}
+          >
+            {t('Refresh')}
+          </button>
+        </div>
+      )}
+      {dialog !== null && (
+        <div
+          className="files-rename-overlay"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setDialog(null)
+          }}
+        >
+          <div className="files-rename-box">
+            <div className="files-rename-title">{t('Rename')}</div>
+            <input
+              autoFocus
+              value={dialog.value}
+              onChange={(e) => setDialog({ ...dialog, value: e.target.value })}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') submitRename()
+                if (e.key === 'Escape') setDialog(null)
+              }}
+              onFocus={(e) => e.target.select()}
+            />
+            <div className="files-rename-actions">
+              <button onClick={() => setDialog(null)}>{t('Cancel')}</button>
+              <button className="primary" onClick={submitRename}>{t('Rename')}</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  )
+}
+
 function TargetNode({ target, serverName, onMenu }: {
   target: DeployTargetEntry
   serverName: string
@@ -36,6 +274,14 @@ function TargetNode({ target, serverName, onMenu }: {
   const t = useT()
   const project = useCenterProject()
   const testResult = useDeployStore((s) => s.panelTests[target.id])
+  const [open, setOpen] = useState(false)
+  const root = useDeployStore((s) => s.roots[target.id] ?? defaultRoot(target.mappings))
+  const toggleOpen = (): void => {
+    if (!open && root !== null && useDeployStore.getState().tree[target.id]?.[root] === undefined) {
+      void useDeployStore.getState().reloadDir(target, root)
+    }
+    setOpen(!open)
+  }
   return (
     <>
       <div
@@ -45,6 +291,9 @@ function TargetNode({ target, serverName, onMenu }: {
           onMenu(target, e.clientX, e.clientY)
         }}
       >
+        <button className="db-tree-chevron" onClick={toggleOpen} title={t('Remote host')}>
+          {open ? CHEVRON_OPEN : CHEVRON_CLOSED}
+        </button>
         <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
           <path d="M8 10.5V2.5M4.8 5.7 8 2.5l3.2 3.2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
           <path d="M2.5 9.5v3c0 .6.4 1 1 1h9c.6 0 1-.4 1-1v-3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
@@ -77,6 +326,7 @@ function TargetNode({ target, serverName, onMenu }: {
           </svg>
         </button>
       </div>
+      {open && <RemoteTree target={target} />}
       {testResult?.running === true && <div className="db-tree-hint" style={{ paddingLeft: 34 }}>{t('loading…')}</div>}
       {testResult !== undefined && !testResult.running && (
         <div className={`ssh-test-result ${testResult.ok ? 'ok' : 'err'}`} style={{ paddingLeft: 26 }}>{testResult.text}</div>

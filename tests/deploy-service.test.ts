@@ -88,7 +88,7 @@ class FakeSftpServer {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     name(reqid: number, items: any): void
   }): void {
-    const handles = new Map<number, { path: string; write: boolean }>()
+    const handles = new Map<number, { path: string; write: boolean; read?: boolean }>()
     let nextHandle = 1
     const handleNum = (handle: Buffer): number => (Buffer.isBuffer(handle) && handle.length === 4 ? handle.readUInt32BE(0) : -1)
     const ok = (reqid: number): void => sftp.status(reqid, STATUS_CODE.OK)
@@ -138,6 +138,61 @@ class FakeSftpServer {
     sftp.on('REMOVE', (reqid: number, path: string) => {
       if (this.files.delete(path)) ok(reqid)
       else noSuch(reqid)
+    })
+    sftp.on('OPENDIR', (reqid: number, path: string) => {
+      if (!this.dirs.has(path)) {
+        noSuch(reqid)
+        return
+      }
+      const handle = Buffer.alloc(4)
+      handle.writeUInt32BE(nextHandle, 0)
+      handles.set(nextHandle, { path, write: false })
+      nextHandle += 1
+      sftp.handle(reqid, handle)
+    })
+    sftp.on('READDIR', (reqid: number, handle: Buffer) => {
+      const state = handles.get(handleNum(handle))
+      const path = state?.path
+      if (state === undefined || path === undefined || !this.dirs.has(path)) {
+        noSuch(reqid)
+        return
+      }
+      // Клиент ssh2 читает каталог до статуса EOF: первый READDIR — список, повторный — EOF.
+      if (state.read) {
+        sftp.status(reqid, STATUS_CODE.EOF)
+        return
+      }
+      state.read = true
+      const prefix = path === '/' ? '/' : `${path}/`
+      const items: { filename: string; longname: string; attrs: { mode: number; size: number; mtime: number } }[] = []
+      for (const dir of this.dirs) {
+        if (dir !== path && dir.startsWith(prefix) && !dir.slice(prefix.length).includes('/')) {
+          items.push({ filename: dir.slice(prefix.length), longname: dir, attrs: { mode: 0o040755, size: 0, mtime: 1 } })
+        }
+      }
+      for (const name of this.files.keys()) {
+        if (name.startsWith(prefix) && !name.slice(prefix.length).includes('/')) {
+          const file = this.files.get(name)
+          items.push({ filename: name.slice(prefix.length), longname: name, attrs: { mode: 0o100644, size: file?.data.length ?? 0, mtime: 1 } })
+        }
+      }
+      sftp.name(reqid, items)
+    })
+    sftp.on('RENAME', (reqid: number, from: string, to: string) => {
+      const file = this.files.get(from)
+      if (file !== undefined) {
+        this.files.delete(from)
+        this.files.set(to, file)
+        ok(reqid)
+        return
+      }
+      if (this.dirs.has(from)) {
+        this.dirs.delete(from)
+        this.dirs.add(to)
+        ok(reqid)
+        return
+      }
+      noSuch(reqid)
     })
     sftp.on('REALPATH', (reqid: number, path: string) => {
       sftp.name(reqid, [{ filename: path, longname: path, attrs: { mode: 0o040755, size: 0, mtime: 1 } }])
@@ -416,4 +471,70 @@ describe('DeployService upload/delete', () => {
     expect(server.files.get('/var/www/src/w.txt')?.data.toString('utf8')).toBe('watched')
     deploy.dispose()
   }, 15000)
+})
+
+describe('DeployService remote tree (listDir/rename/remove)', () => {
+  function makeTreeService(): { deploy: DeployService; target: DeployTargetEntry } {
+    const projectDir = tempDir('piwright-deploy-')
+    const project: ProjectEntry = { kind: 'native', dir: projectDir }
+    const target: DeployTargetEntry = {
+      id: 'dep-tree', name: 'prod', serverId: 'srv-1',
+      mappings: [{ local: '', remote: '/var/www' }],
+      deployMode: 'off', watchMode: 'watcher', deleteRemote: true
+    }
+    const { deploy } = makeDeployService({
+      projects: [project],
+      servers: [makeServerEntry('srv-1')],
+      targets: {},
+      secretsDir: tempDir('piwright-deploy-sec-')
+    })
+    return { deploy, target }
+  }
+
+  it('listDir returns dirs-first sorted entries', async () => {
+    const { deploy, target } = makeTreeService()
+    server.dirs.add('/var/www')
+    server.dirs.add('/var/www/src')
+    server.files.set('/var/www/b.txt', { data: Buffer.from('b'), mtime: 1 })
+    server.files.set('/var/www/a.txt', { data: Buffer.from('a'), mtime: 1 })
+    const result = await deploy.listDir(target, '/var/www')
+    expect(result.ok).toBe(true)
+    expect(result.entries.map((e) => `${e.name}${e.isDir ? '/' : ''}`)).toEqual(['src/', 'a.txt', 'b.txt'])
+  })
+
+  it('listDir outside mappings is rejected', async () => {
+    const { deploy, target } = makeTreeService()
+    const result = await deploy.listDir(target, '/etc')
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('outside deploy mappings')
+  })
+
+  it('rename moves a file within mappings', async () => {
+    const { deploy, target } = makeTreeService()
+    server.files.set('/var/www/a.txt', { data: Buffer.from('a'), mtime: 1 })
+    const result = await deploy.rename(target, '/var/www/a.txt', '/var/www/b.txt')
+    expect(result.ok).toBe(true)
+    expect(server.files.has('/var/www/a.txt')).toBe(false)
+    expect(server.files.get('/var/www/b.txt')?.data.toString('utf8')).toBe('a')
+  })
+
+  it('rename outside mappings is rejected', async () => {
+    const { deploy, target } = makeTreeService()
+    const result = await deploy.rename(target, '/var/www/a.txt', '/etc/passwd')
+    expect(result.ok).toBe(false)
+  })
+
+  it('remove deletes a file', async () => {
+    const { deploy, target } = makeTreeService()
+    server.files.set('/var/www/a.txt', { data: Buffer.from('a'), mtime: 1 })
+    const result = await deploy.remove(target, '/var/www/a.txt')
+    expect(result.ok).toBe(true)
+    expect(server.files.has('/var/www/a.txt')).toBe(false)
+  })
+
+  it('remove outside mappings is rejected', async () => {
+    const { deploy, target } = makeTreeService()
+    const result = await deploy.remove(target, '/etc')
+    expect(result.ok).toBe(false)
+  })
 })
