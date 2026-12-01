@@ -21,6 +21,7 @@
     "src/shared/**/*.ts",
     "resources/kanban/lib/**/*.ts",
   "resources/handoff/lib/**/*.ts",
+  "src/renderer/src/lib/handoff.ts",
     "src/renderer/src/stores/chat.ts",
     "src/renderer/src/stores/sessions.ts",
     "src/renderer/src/stores/terminal.ts",
