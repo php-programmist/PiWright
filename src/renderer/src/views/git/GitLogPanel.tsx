@@ -325,6 +325,16 @@ export function GitLogPanel(): React.JSX.Element {
     void useGitStore.getState().refresh(project)
   }
 
+  /** Чекаут через git-стор: блокировка локальными изменениями открывает диалог
+   *  «Git Checkout Problem», прочие ошибки — модальный диалог. */
+  const runCheckout = async (name: string): Promise<void> => {
+    if (project === null) return
+    setMenu(null)
+    setResetHash(null)
+    await useGitStore.getState().checkout(project, name, false)
+    void useGitLogStore.getState().refresh(project)
+  }
+
   const openMenu = (entry: GitLogEntry, x: number, y: number): void => {
     setResetHash(null)
     setMenu({ x, y, hash: entry.hash })
@@ -570,7 +580,7 @@ export function GitLogPanel(): React.JSX.Element {
             <div className="project-menu-sep" />
             <button
               className="project-menu-item"
-              onClick={() => void runOp(() => window.piwright.gitCheckout(project, menuEntry.hash, false))}
+              onClick={() => void runCheckout(menuEntry.hash)}
             >
               {t('Checkout Revision')}
             </button>
@@ -601,7 +611,7 @@ export function GitLogPanel(): React.JSX.Element {
               <button
                 key={r}
                 className="project-menu-item"
-                onClick={() => void runOp(() => window.piwright.gitCheckout(project, r, false))}
+                onClick={() => void runCheckout(r)}
               >
                 {t("Checkout '{name}'", { name: r })}
               </button>
@@ -610,9 +620,7 @@ export function GitLogPanel(): React.JSX.Element {
               <button
                 key={r}
                 className="project-menu-item"
-                onClick={() =>
-                  void runOp(() => window.piwright.gitCheckout(project, r.slice(r.indexOf('/') + 1), false))
-                }
+                onClick={() => void runCheckout(r.slice(r.indexOf('/') + 1))}
               >
                 {t("Checkout '{name}'", { name: r })}
               </button>

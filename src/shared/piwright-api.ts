@@ -319,8 +319,8 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     gitCommitFileDiff: (project, hash, path, repo) =>
       invoke(GIT_COMMIT_FILE_DIFF_CHANNEL, project, hash, path, repo ?? null),
     gitBranches: (project, all, repo) => invoke(GIT_BRANCHES_CHANNEL, project, all ?? false, repo ?? null),
-    gitCheckout: (project, name, create, startPoint, repo) =>
-      invoke(GIT_CHECKOUT_CHANNEL, project, name, create, startPoint ?? null, repo ?? null),
+    gitCheckout: (project, name, create, startPoint, repo, mode) =>
+      invoke(GIT_CHECKOUT_CHANNEL, project, name, create, startPoint ?? null, repo ?? null, mode ?? null),
     gitBranchRename: (project, oldName, newName) => invoke(GIT_BRANCH_RENAME_CHANNEL, project, oldName, newName),
     gitBranchDelete: (project, name) => invoke(GIT_BRANCH_DELETE_CHANNEL, project, name),
     gitCherryPick: (project, hash, repo) => invoke(GIT_CHERRY_PICK_CHANNEL, project, hash, repo ?? null),

@@ -1,6 +1,16 @@
 import { create } from 'zustand'
-import type { GitBranchSync, GitSequencerState, GitStatus, ProjectEntry } from '../../../shared/ipc-contracts'
+import type { GitBranchSync, GitCheckoutMode, GitSequencerState, GitStatus, ProjectEntry } from '../../../shared/ipc-contracts'
+import { parseCheckoutBlockedFiles } from '../../../shared/checkout-problem'
+import { confirmDialog } from '../lib/confirm'
 import { projectKey } from './sessions'
+
+/** Диалог «Git Checkout Problem»: чекаут name заблокирован локальными изменениями файлов. */
+interface CheckoutProblemState {
+  project: ProjectEntry
+  name: string
+  files: string[]
+  error: string
+}
 
 /** Состояние git-панели для активного проекта; смена проекта сбрасывает всё, кроме open/width. */
 type GitData = Pick<
@@ -22,6 +32,7 @@ type GitData = Pick<
   | 'conflict'
   | 'conflictOpen'
   | 'groupByRepo'
+  | 'checkoutProblem'
 >
 
 interface GitState {
@@ -52,6 +63,8 @@ interface GitState {
   conflictOpen: boolean
   /** Группировать изменения по репозиториям (видна только при нескольких репо). */
   groupByRepo: boolean
+  /** Неблочный чекаут отклонён локальными изменениями — открыт диалог «Git Checkout Problem». */
+  checkoutProblem: CheckoutProblemState | null
   setProject: (project: ProjectEntry | null) => void
   refresh: (project: ProjectEntry) => Promise<void>
   /** Только статус; silent — не трогать error/status при сбое (поллинг, конец хода). */
@@ -91,6 +104,8 @@ interface GitState {
   /** Отменить rebase/merge. */
   abortConflict: (project: ProjectEntry) => Promise<void>
   checkout: (project: ProjectEntry, name: string, create: boolean, startPoint?: string) => Promise<void>
+  /** Выбор в диалоге «Git Checkout Problem»: force/smart — повторить чекаут, cancel — закрыть. */
+  checkoutResolve: (mode: GitCheckoutMode | 'cancel') => Promise<void>
   renameBranch: (project: ProjectEntry, oldName: string, newName: string) => Promise<void>
   deleteBranch: (project: ProjectEntry, name: string) => Promise<void>
   generate: (project: ProjectEntry) => Promise<void>
@@ -119,7 +134,8 @@ function resetState(): GitData {
     branchSync: [],
     conflict: null,
     conflictOpen: false,
-    groupByRepo: false
+    groupByRepo: false,
+    checkoutProblem: null
   }
 }
 
@@ -129,6 +145,18 @@ export const useGitStore = create<GitState>((set, get) => {
   const afterOpFailure = async (project: ProjectEntry): Promise<void> => {
     await Promise.all([get().refreshStatus(project, true), get().refreshConflict(project)])
     if (get().conflict !== null) set({ conflictOpen: true })
+  }
+
+  /** Провал чекаута: блокировка локальными изменениями — диалог «Git Checkout Problem»,
+   *  прочие ошибки — модальный диалог с ошибкой (виден при закрытой Git-панели). */
+  const reportCheckoutFailure = (project: ProjectEntry, name: string, error: string | null): void => {
+    const message = error ?? 'Checkout failed'
+    const files = parseCheckoutBlockedFiles(message)
+    if (files !== null) {
+      set({ checkoutProblem: { project, name, files, error: message } })
+      return
+    }
+    void confirmDialog({ message, okOnly: true })
   }
 
   return {
@@ -308,7 +336,13 @@ export const useGitStore = create<GitState>((set, get) => {
     if (result.ok) {
       get().closeFile()
       await get().refresh(project)
-    } else await afterOpFailure(project)
+    } else {
+      await afterOpFailure(project)
+      // Без sequencer-конфликта ошибка ушла бы только в баннер Git-панели — дублируем модально.
+      if (result.error !== null && get().conflictOpen === false) {
+        void confirmDialog({ message: result.error, okOnly: true })
+      }
+    }
   },
 
   refreshConflict: async (project) => {
@@ -351,11 +385,29 @@ export const useGitStore = create<GitState>((set, get) => {
     set({ busy: true, error: null })
     const result = await window.piwright.gitCheckout(project, name, create, startPoint)
     if (!result.ok) {
-      set({ busy: false, error: result.error })
+      set({ busy: false })
+      reportCheckoutFailure(project, name, result.error)
       return
     }
     get().closeFile()
     await get().refresh(project)
+    set({ busy: false })
+  },
+
+  checkoutResolve: async (mode) => {
+    const problem = get().checkoutProblem
+    if (problem === null) return
+    set({ checkoutProblem: null })
+    if (mode === 'cancel') return
+    set({ busy: true, error: null })
+    const result = await window.piwright.gitCheckout(problem.project, problem.name, false, undefined, undefined, mode)
+    if (!result.ok) {
+      set({ busy: false })
+      reportCheckoutFailure(problem.project, problem.name, result.error)
+      return
+    }
+    get().closeFile()
+    await get().refresh(problem.project)
     set({ busy: false })
   },
 

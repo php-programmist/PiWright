@@ -4729,6 +4729,37 @@ pre.code-block {
   color: #fff;
 }
 
+.checkout-problem-box {
+  width: 420px;
+}
+
+.checkout-problem-text {
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.checkout-problem-files {
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 4px 0;
+  background: var(--bg);
+}
+
+.checkout-problem-file {
+  padding: 2px 10px;
+  font-size: 12px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.checkout-problem-force {
+  margin-right: auto;
+}
+
 .tab-switcher-overlay {
   align-items: flex-start;
 }

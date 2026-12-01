@@ -450,6 +450,10 @@ export interface GitOpResult {
   error: string | null
 }
 
+/** Режим чекаута ветки: force — `git checkout -f` (локальные изменения отбрасываются),
+ *  smart — stash → checkout → stash pop (конфликт возврата — откат чекаута). */
+export type GitCheckoutMode = 'force' | 'smart'
+
 /** Синк локальной ветки с upstream: количества коммитов на push/pull (из %(upstream:track)). */
 export interface GitBranchSync {
   name: string
@@ -1331,8 +1335,9 @@ export interface PiWrightApi {
   /** Дифф файла в коммите: original = <hash>^:<path>, modified = <hash>:<path>; repo — вложенный репозиторий. */
   gitCommitFileDiff(project: ProjectEntry, hash: string, path: string, repo?: string): Promise<GitCommitFileDiffResult>
   gitBranches(project: ProjectEntry, all?: boolean, repo?: string): Promise<GitBranchesResult>
-  /** create — `git checkout -b <name> [startPoint]` (создать и переключиться), иначе `git checkout <name>`; repo — вложенный репозиторий. */
-  gitCheckout(project: ProjectEntry, name: string, create: boolean, startPoint?: string, repo?: string): Promise<GitOpResult>
+  /** create — `git checkout -b <name> [startPoint]` (создать и переключиться), иначе `git checkout <name>`;
+   *  mode — см. GitCheckoutMode; repo — вложенный репозиторий. */
+  gitCheckout(project: ProjectEntry, name: string, create: boolean, startPoint?: string, repo?: string, mode?: GitCheckoutMode): Promise<GitOpResult>
   /** `git branch -m <oldName> <newName>`. */
   gitBranchRename(project: ProjectEntry, oldName: string, newName: string): Promise<GitOpResult>
   /** `git branch -d <name>` (безопасное удаление; неслитая ветка — ошибка git). */

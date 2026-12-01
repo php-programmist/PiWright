@@ -25,6 +25,7 @@ import { SkillsView } from './views/skills/SkillsView'
 import { SettingsView } from './views/settings/SettingsView'
 import { StatsView } from './views/stats/StatsView'
 import { ConfirmDialogHost, confirmDialog } from './components/ConfirmDialog'
+import { CheckoutProblemDialog } from './components/CheckoutProblemDialog'
 import { RenameDialogHost } from './components/RenameDialog'
 import { ResolveConflictsDialog } from './components/ResolveConflictsDialog'
 import { TabSwitcherHost } from './components/TabSwitcher'
@@ -351,6 +352,7 @@ export function App(): React.JSX.Element {
     <div className="app">
       <AppHeader />
       <ConfirmDialogHost />
+      <CheckoutProblemDialog />
       <ResolveConflictsDialog />
       <RenameDialogHost />
       <TabSwitcherHost />

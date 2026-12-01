@@ -12,6 +12,7 @@ import type {
   GitBranchSync,
   GitBranchSyncResult,
   GitBranchesResult,
+  GitCheckoutMode,
   GitCommitFileDiffResult,
   GitCommitFilesResult,
   GitConflictStateResult,
@@ -683,14 +684,61 @@ export class GitService {
     return { ok: true, error: null, branches }
   }
 
-  async checkout(project: ProjectEntry, name: string, create: boolean, startPoint?: string, repo?: string): Promise<GitOpResult> {
+  async checkout(project: ProjectEntry, name: string, create: boolean, startPoint?: string, repo?: string, mode?: GitCheckoutMode): Promise<GitOpResult> {
     const trimmed = name.trim()
     if (trimmed.length === 0 || /\s/.test(trimmed)) return { ok: false, error: 'Invalid branch name' }
     const start = startPoint?.trim() ?? ''
     if (start.length > 0 && /\s/.test(start)) return { ok: false, error: 'Invalid branch name' }
+    const cwd = this.repoCwd(project, repo)
+    if (!create && mode === 'force') {
+      const args = ['checkout', '-f', trimmed]
+      const result = await this.run(project, args, GIT_TIMEOUT_MS, cwd)
+      return result.code === 0 ? OK : { ok: false, error: errorOf(result, args) }
+    }
+    if (!create && mode === 'smart') return this.smartCheckout(project, trimmed, cwd)
     const args = create ? ['checkout', '-b', trimmed, ...(start.length > 0 ? [start] : [])] : ['checkout', trimmed]
-    const result = await this.run(project, args, GIT_TIMEOUT_MS, this.repoCwd(project, repo))
+    const result = await this.run(project, args, GIT_TIMEOUT_MS, cwd)
     return result.code === 0 ? OK : { ok: false, error: errorOf(result, args) }
+  }
+
+  /** Smart checkout: stash → checkout → stash pop. Если возврат изменений конфликтует
+   *  на новой ветке — откат: назад на исходную позицию HEAD и восстановление изменений там. */
+  private async smartCheckout(project: ProjectEntry, name: string, cwd: string): Promise<GitOpResult> {
+    const head = await this.run(project, ['rev-parse', '--abbrev-ref', 'HEAD'], GIT_TIMEOUT_MS, cwd)
+    const original = head.code === 0 ? head.stdout.trim() : ''
+    const stash = await this.run(
+      project,
+      ['stash', 'push', '--include-untracked', '-m', `PiWright: before checkout ${name}`],
+      GIT_TIMEOUT_MS,
+      cwd
+    )
+    if (stash.code !== 0) return { ok: false, error: errorOf(stash, ['stash', 'push']) }
+    const stashed = !stash.stdout.includes('No local changes to save')
+    const args = ['checkout', name]
+    const checkout = await this.run(project, args, GIT_TIMEOUT_MS, cwd)
+    if (checkout.code !== 0) {
+      if (stashed) await this.run(project, ['stash', 'pop'], GIT_TIMEOUT_MS, cwd)
+      return { ok: false, error: errorOf(checkout, args) }
+    }
+    if (!stashed) return OK
+    const pop = await this.run(project, ['stash', 'pop'], GIT_TIMEOUT_MS, cwd)
+    if (pop.code === 0) return OK
+    if (original.length > 0) {
+      await this.run(project, ['checkout', '-f', original], GIT_TIMEOUT_MS, cwd)
+      const back = await this.run(project, ['stash', 'pop'], GIT_TIMEOUT_MS, cwd)
+      if (back.code === 0) {
+        return {
+          ok: false,
+          error: `Checkout of '${name}' aborted: the stashed changes conflict with it, the original branch was restored.`
+        }
+      }
+      // Повторный pop мог споткнуться на untracked-файлах, уже возвращённых конфликтным apply,
+      // при том что tracked-изменения он тоже вернул — добираем содержимое стеша напрямую и снимаем запись.
+      const rescue = await this.run(project, ['checkout', 'stash@{0}', '--', '.'], GIT_TIMEOUT_MS, cwd)
+      if (rescue.code === 0) await this.run(project, ['stash', 'drop'], GIT_TIMEOUT_MS, cwd)
+      return { ok: false, error: `Checkout of '${name}' aborted: the stashed changes conflict with it, the original branch was restored.` }
+    }
+    return { ok: false, error: `Checkout of '${name}' succeeded, but restoring the stashed changes failed, they are kept in stash.` }
   }
 
   async renameBranch(project: ProjectEntry, oldName: string, newName: string): Promise<GitOpResult> {

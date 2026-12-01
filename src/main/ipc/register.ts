@@ -1299,11 +1299,19 @@ export function registerIpc(
     return git.branches(project, all === true, parseRepo(repo))
   })
 
-  router.handle(GIT_CHECKOUT_CHANNEL, async (project: unknown, name: unknown, create: unknown, startPoint: unknown, repo: unknown) => {
+  router.handle(GIT_CHECKOUT_CHANNEL, async (project: unknown, name: unknown, create: unknown, startPoint: unknown, repo: unknown, mode: unknown) => {
     if (!isProjectEntry(project) || typeof name !== 'string' || typeof create !== 'boolean') {
       return { ok: false, error: 'Invalid request' }
     }
-    return git.checkout(project, name, create, typeof startPoint === 'string' ? startPoint : undefined, parseRepo(repo))
+    const checkoutMode = mode === 'force' || mode === 'smart' ? mode : undefined
+    return git.checkout(
+      project,
+      name,
+      create,
+      typeof startPoint === 'string' ? startPoint : undefined,
+      parseRepo(repo),
+      checkoutMode
+    )
   })
 
   router.handle(GIT_BRANCH_RENAME_CHANNEL, async (project: unknown, oldName: unknown, newName: unknown) => {

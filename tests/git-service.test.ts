@@ -219,6 +219,60 @@ describe('GitService against a real repository', () => {
     expect((await git.branches(project)).branches).not.toContain('merged-b')
   })
 
+  it('checkout blocked by local changes reports the files and switches nothing', async () => {
+    run('git checkout -q -b blocked-target')
+    writeFileSync(join(dir, 'a.txt'), 'target-version')
+    run('git commit -q -am target')
+    run('git checkout -q main')
+    writeFileSync(join(dir, 'a.txt'), 'local-edit')
+
+    const blocked = await git.checkout(project, 'blocked-target', false)
+    expect(blocked.ok).toBe(false)
+    expect(blocked.error).toContain('would be overwritten by checkout')
+    expect(blocked.error).toContain('a.txt')
+    const status = await git.status(project)
+    expect(status.status?.branch).toBe('main')
+    expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('local-edit')
+  })
+
+  it('smart checkout rolls back when the stashed changes conflict with the target', async () => {
+    const result = await git.checkout(project, 'blocked-target', false, undefined, undefined, 'smart')
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('aborted')
+    const status = await git.status(project)
+    expect(status.status?.branch).toBe('main')
+    expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('local-edit')
+    expect(execSync('git stash list', { cwd: dir, stdio: 'pipe' }).toString().trim()).toBe('')
+  })
+
+  it('force checkout discards local changes and switches', async () => {
+    const result = await git.checkout(project, 'blocked-target', false, undefined, undefined, 'force')
+    expect(result.ok).toBe(true)
+    const status = await git.status(project)
+    expect(status.status?.branch).toBe('blocked-target')
+    expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('target-version')
+    run('git checkout -q -f main')
+  })
+
+  it('smart checkout keeps changes when they merge cleanly onto the target', async () => {
+    run('git checkout -q -b smart-base')
+    writeFileSync(join(dir, 'a.txt'), 'l1\nl2\nl3\n')
+    run('git commit -q -am base3')
+    run('git checkout -q -b smart-target')
+    writeFileSync(join(dir, 'a.txt'), 'L1\nl2\nl3\n')
+    run('git commit -q -am target-first')
+    run('git checkout -q smart-base')
+    writeFileSync(join(dir, 'a.txt'), 'l1\nl2\nL3\n')
+
+    const result = await git.checkout(project, 'smart-target', false, undefined, undefined, 'smart')
+    expect(result.ok).toBe(true)
+    const status = await git.status(project)
+    expect(status.status?.branch).toBe('smart-target')
+    expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('L1\nl2\nL3\n')
+    expect(execSync('git stash list', { cwd: dir, stdio: 'pipe' }).toString().trim()).toBe('')
+    run('git checkout -q -f main')
+  })
+
   it('status fails outside a repository', async () => {
     const notARepo = mkdtempSync(join(tmpdir(), 'piwright-nogit-'))
     try {

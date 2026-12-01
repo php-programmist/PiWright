@@ -1,48 +1,10 @@
-/** Общий диалог подтверждения вместо window.confirm: zustand-очередь из одного
- *  pending-запроса + хост-компонент (монтируется в App). confirm() возвращает Promise. */
+/** Хост общего диалога подтверждения (стор и confirm() — в lib/confirm.ts). Монтируется в App. */
 import { useEffect, useRef } from 'react'
-import { create } from 'zustand'
+import { useConfirmStore } from '../lib/confirm'
 import { useT } from '../lib/i18n'
 
-export interface ConfirmOptions {
-  message: string
-  /** Текст кнопки подтверждения; по умолчанию «OK». */
-  confirmLabel?: string
-  /** Красная кнопка подтверждения (удаление). */
-  danger?: boolean
-}
-
-interface Pending extends ConfirmOptions {
-  resolve: (value: boolean) => void
-}
-
-interface ConfirmState {
-  pending: Pending | null
-  confirm: (options: ConfirmOptions) => Promise<boolean>
-  answer: (value: boolean) => void
-}
-
-export const useConfirmStore = create<ConfirmState>((set, get) => ({
-  pending: null,
-
-  confirm: (options) =>
-    new Promise<boolean>((resolve) => {
-      const previous = get().pending
-      if (previous !== null) previous.resolve(false)
-      set({ pending: { ...options, resolve } })
-    }),
-
-  answer: (value) => {
-    const pending = get().pending
-    if (pending === null) return
-    set({ pending: null })
-    pending.resolve(value)
-  }
-}))
-
-export function confirmDialog(options: ConfirmOptions): Promise<boolean> {
-  return useConfirmStore.getState().confirm(options)
-}
+export { confirmDialog, useConfirmStore } from '../lib/confirm'
+export type { ConfirmOptions } from '../lib/confirm'
 
 export function ConfirmDialogHost(): React.JSX.Element | null {
   const t = useT()
@@ -73,7 +35,7 @@ export function ConfirmDialogHost(): React.JSX.Element | null {
       <div className="files-rename-box confirm-box">
         <div className="files-rename-title confirm-message">{pending.message}</div>
         <div className="files-rename-actions">
-          <button onClick={() => answer(false)}>{t('Cancel')}</button>
+          {!pending.okOnly && <button onClick={() => answer(false)}>{t('Cancel')}</button>}
           <button
             ref={confirmRef}
             className={`primary${pending.danger ? ' danger' : ''}`}
