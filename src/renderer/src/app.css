@@ -4392,6 +4392,182 @@ pre.code-block {
   position: relative;
 }
 
+.browser-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  color: var(--faint);
+  font-size: 12px;
+  text-align: center;
+}
+
+.browser-tabbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px 6px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  overflow-y: hidden;
+  min-height: 28px;
+  flex: none;
+}
+
+.browser-tab {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 4px 3px 8px;
+  border-radius: 5px 5px 0 0;
+  cursor: pointer;
+  color: var(--muted);
+  max-width: 170px;
+  min-width: 0;
+  flex: none;
+  user-select: none;
+}
+
+.browser-tab:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.browser-tab.active {
+  color: var(--text);
+  background: var(--active);
+}
+
+.browser-tab-favicon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border-radius: 2px;
+}
+
+.browser-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.browser-tab-audio {
+  flex: none;
+  color: var(--accent, var(--text));
+}
+
+.browser-tab-close {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+}
+
+.browser-tab-close:hover {
+  color: var(--red);
+}
+
+.browser-tab-add {
+  flex: none;
+  align-self: center;
+  height: 22px;
+  margin-bottom: 3px;
+}
+
+.browser-addressbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+  flex: none;
+}
+
+.browser-nav {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+}
+
+.browser-nav:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.browser-url {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--input-bg);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.browser-url:focus {
+  outline: none;
+  border-color: var(--accent, var(--text));
+}
+
+.browser-url:disabled {
+  opacity: 0.5;
+}
+
+.browser-progress {
+  height: 2px;
+  flex: none;
+  background: linear-gradient(90deg, transparent, var(--accent, var(--text)), transparent);
+  background-size: 40% 100%;
+  background-repeat: no-repeat;
+  animation: browser-progress-slide 1s linear infinite;
+}
+
+@keyframes browser-progress-slide {
+  from {
+    background-position: -40% 0;
+  }
+  to {
+    background-position: 140% 0;
+  }
+}
+
+.browser-status {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  font-size: 11px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  flex: none;
+  min-width: 0;
+}
+
+.browser-status.error {
+  color: var(--red);
+}
+
+.browser-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.browser-status-close {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  margin-left: auto;
+}
+
 .git-section-title {
   display: flex;
   align-items: center;

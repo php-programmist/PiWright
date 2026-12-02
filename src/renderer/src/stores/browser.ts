@@ -1,20 +1,80 @@
-/** Состояние панели браузера (правый рельс): видимость и ширина; переживает перезапуск
- *  через settings.panels.browser (hydrate в panels-prefs.ts). Табы и их события приходят
- *  push-каналом browser:event — стор табов появится вместе с UI панели (план браузера). */
+/** Состояние панели браузера (правый рельс): видимость, ширина (persist panels.browser,
+ *  hydrate в panels-prefs.ts) и табы. Табы приходят push-каналом browser:event; снапшот
+ *  после перезагрузки renderer'а — browserList() в BrowserPanel при монтировании. */
 import { create } from 'zustand'
+import type { BrowserTabEvent, BrowserTabInfo } from '../../../shared/ipc-contracts'
+
+/** Ошибка загрузки активного таба (показывается в статусной строке панели). */
+interface BrowserError {
+  tabId: string
+  description: string
+}
 
 interface BrowserState {
   /** Панель видима (кнопка в вертикальной панели справа, только при browserEnabled). */
   open: boolean
   /** Ширина панели, тянется за левую границу. */
   width: number
+  tabs: BrowserTabInfo[]
+  activeId: string | null
+  error: BrowserError | null
   toggleOpen: () => void
   setWidth: (width: number) => void
+  /** Снапшот списка табов (browserList при монтировании панели). */
+  setTabs: (tabs: BrowserTabInfo[]) => void
+  setActive: (id: string | null) => void
+  setError: (error: BrowserError | null) => void
+  /** Применить push-событие таба из main (browser:event). */
+  applyEvent: (tabId: string, event: BrowserTabEvent) => void
 }
 
-export const useBrowserStore = create<BrowserState>((set) => ({
+function patchTab(tabs: BrowserTabInfo[], tabId: string, partial: Partial<BrowserTabInfo>): BrowserTabInfo[] {
+  return tabs.map((tab) => (tab.id === tabId ? { ...tab, ...partial } : tab))
+}
+
+export const useBrowserStore = create<BrowserState>((set, get) => ({
   open: false,
   width: 420,
+  tabs: [],
+  activeId: null,
+  error: null,
   toggleOpen: () => set((state) => ({ open: !state.open })),
-  setWidth: (width) => set({ width: Math.min(Math.max(width, 280), window.innerWidth - 560) })
+  setWidth: (width) => set({ width: Math.min(Math.max(width, 280), window.innerWidth - 560) }),
+  setTabs: (tabs) => set({ tabs }),
+  setActive: (activeId) => set({ activeId }),
+  setError: (error) => set({ error }),
+  applyEvent: (tabId, event) => {
+    const { tabs, activeId } = get()
+    switch (event.type) {
+      case 'created':
+        if (!tabs.some((tab) => tab.id === tabId)) set({ tabs: [...tabs, event.tab] })
+        break
+      case 'closed': {
+        const remaining = tabs.filter((tab) => tab.id !== tabId)
+        set({ tabs: remaining, activeId: activeId === tabId ? null : activeId, error: null })
+        break
+      }
+      case 'navigated':
+        set({ tabs: patchTab(tabs, tabId, { url: event.url, canGoBack: event.canGoBack, canGoForward: event.canGoForward }) })
+        break
+      case 'title':
+        set({ tabs: patchTab(tabs, tabId, { title: event.title }) })
+        break
+      case 'favicon':
+        set({ tabs: patchTab(tabs, tabId, { favicon: event.url }) })
+        break
+      case 'audio':
+        set({ tabs: patchTab(tabs, tabId, { audio: event.audible }) })
+        break
+      case 'loading':
+        set({
+          tabs: patchTab(tabs, tabId, { loading: event.loading }),
+          error: event.loading ? null : get().error
+        })
+        break
+      case 'failed':
+        if (activeId === tabId) set({ error: { tabId, description: event.description } })
+        break
+    }
+  }
 }))

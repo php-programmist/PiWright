@@ -1,14 +1,149 @@
-/** Панель браузера (правый рельс): оболочка панели — шапка, ресайз, пустая область таба.
- *  Таб-бар, адресная строка и bounds-синхронизация WebContentsView — следующая задача
- *  плана браузера (spec/browser-plan.md, задача 2). */
+/** Панель браузера (правый рельс): таб-бар (+/×/индикатор звука), адресная строка
+ *  (back/forward/reload), статус загрузки и пустая область таба — поверх неё main
+ *  позиционирует WebContentsView через browser:set-bounds (ресайз/скролл/переключение
+ *  вкладок, throttle через rAF). Закрытие панели открепляет view (browserActivate(null)).
+ *  План: spec/browser-plan.md, задача 2. */
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useBrowserStore } from '../../stores/browser'
 import { persistPanel } from '../../stores/panels-prefs'
 import { useT } from '../../lib/i18n'
+
+/** URL из адресной строки: без схемы — https://; about:blank, file:// и т.п. проходят как есть. */
+function normalizeUrl(raw: string): string {
+  const value = raw.trim()
+  if (value === '') return ''
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) return value
+  return `https://${value}`
+}
 
 export function BrowserPanel(): React.JSX.Element {
   const t = useT()
   const width = useBrowserStore((s) => s.width)
   const setWidth = useBrowserStore((s) => s.setWidth)
+  const tabs = useBrowserStore((s) => s.tabs)
+  const activeId = useBrowserStore((s) => s.activeId)
+  const error = useBrowserStore((s) => s.error)
+  const [urlDraft, setUrlDraft] = useState<string | null>(null)
+  const areaRef = useRef<HTMLDivElement>(null)
+  const rafRef = useRef<number | null>(null)
+
+  const active = tabs.find((tab) => tab.id === activeId) ?? null
+
+  const sendBounds = useCallback((tabId: string): void => {
+    const area = areaRef.current
+    if (area === null) return
+    const rect = area.getBoundingClientRect()
+    window.piwright.browserSetBounds(tabId, {
+      x: rect.left,
+      y: rect.top,
+      width: rect.width,
+      height: rect.height
+    })
+  }, [])
+
+  /** Коалесцируем серии обновлений геометрии (перетаскивание ресайзера, анимации) в один
+   *  IPC-вызов на кадр; активный таб читается в кадре, чтобы не отправить bounds старому. */
+  const scheduleBounds = useCallback((): void => {
+    if (rafRef.current !== null) return
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null
+      const id = useBrowserStore.getState().activeId
+      if (id !== null) sendBounds(id)
+    })
+  }, [sendBounds])
+
+  const activateTab = useCallback(
+    async (id: string): Promise<void> => {
+      const store = useBrowserStore.getState()
+      store.setActive(id)
+      store.setError(null)
+      setUrlDraft(null)
+      await window.piwright.browserActivate(id)
+      sendBounds(id)
+    },
+    [sendBounds]
+  )
+
+  const newTab = useCallback(async (): Promise<void> => {
+    const res = await window.piwright.browserCreate('about:blank')
+    if (!res.ok || res.tab === null) return
+    useBrowserStore.getState().applyEvent(res.tab.id, { type: 'created', tab: res.tab })
+    void activateTab(res.tab.id)
+  }, [activateTab])
+
+  const closeTab = useCallback(
+    async (id: string): Promise<void> => {
+      const state = useBrowserStore.getState()
+      const index = state.tabs.findIndex((tab) => tab.id === id)
+      const remaining = state.tabs.filter((tab) => tab.id !== id)
+      await window.piwright.browserClose(id)
+      const next = remaining[Math.min(Math.max(index, 0), remaining.length - 1)] ?? null
+      if (next !== null) void activateTab(next.id)
+      else {
+        useBrowserStore.getState().setActive(null)
+        await window.piwright.browserActivate(null)
+      }
+    },
+    [activateTab]
+  )
+
+  const navigate = (raw: string): void => {
+    if (activeId === null) return
+    const url = normalizeUrl(raw)
+    if (url === '') return
+    setUrlDraft(null)
+    void window.piwright.browserNavigate(activeId, url)
+  }
+
+  // Монтирование: снапшот табов из main (после перезагрузки renderer'а табы живут там)
+  // и активация первого; размонтирование — открепить view от окна.
+  useEffect(() => {
+    let disposed = false
+    void (async () => {
+      const res = await window.piwright.browserList()
+      if (disposed || !res.ok) return
+      const store = useBrowserStore.getState()
+      store.setTabs(res.tabs)
+      const first = res.tabs[0] ?? null
+      if (first === null) {
+        await window.piwright.browserActivate(null)
+        return
+      }
+      store.setActive(first.id)
+      await window.piwright.browserActivate(first.id)
+      sendBounds(first.id)
+    })()
+    return () => {
+      disposed = true
+      void window.piwright.browserActivate(null)
+      const store = useBrowserStore.getState()
+      store.setActive(null)
+      store.setTabs([])
+      store.setError(null)
+    }
+  }, [sendBounds])
+
+  // Push-события табов из main.
+  useEffect(
+    () => window.piwright.onBrowserEvent((message) => useBrowserStore.getState().applyEvent(message.tabId, message.event)),
+    []
+  )
+
+  // Геометрия области таба: любой ресайз (панель, окно, доки) и скролл → bounds в main.
+  useEffect(() => {
+    const area = areaRef.current
+    if (area === null) return
+    const observer = new ResizeObserver(scheduleBounds)
+    observer.observe(area)
+    window.addEventListener('resize', scheduleBounds)
+    window.addEventListener('scroll', scheduleBounds, true)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('resize', scheduleBounds)
+      window.removeEventListener('scroll', scheduleBounds, true)
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
+    }
+  }, [scheduleBounds])
 
   const startResize = (down: React.MouseEvent): void => {
     down.preventDefault()
@@ -45,7 +180,134 @@ export function BrowserPanel(): React.JSX.Element {
           </svg>
         </button>
       </div>
-      <div className="browser-body" />
+      <div className="browser-tabbar" data-testid="browser-tabbar" role="tablist">
+        {tabs.map((tab) => (
+          <div
+            key={tab.id}
+            role="tab"
+            aria-selected={tab.id === activeId}
+            className={`browser-tab${tab.id === activeId ? ' active' : ''}`}
+            data-testid="browser-tab"
+            data-tabid={tab.id}
+            title={tab.title !== '' ? tab.title : tab.url}
+            onClick={() => void activateTab(tab.id)}
+          >
+            {tab.favicon !== null && (
+              <img
+                className="browser-tab-favicon"
+                src={tab.favicon}
+                alt=""
+                onError={(e) => {
+                  e.currentTarget.style.display = 'none'
+                }}
+              />
+            )}
+            <span className="browser-tab-title">{tab.title !== '' ? tab.title : tab.url}</span>
+            {tab.audio && (
+              <svg className="browser-tab-audio" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+                <title>{t('Tab is playing audio')}</title>
+                <path d="M2 6h3l4-3v10l-4-3H2z" fill="currentColor" />
+                <path d="M11.5 5.5c1 .9 1 4.1 0 5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+              </svg>
+            )}
+            <button
+              className="icon browser-tab-close"
+              title={t('Close tab')}
+              data-testid="browser-tab-close"
+              onClick={(e) => {
+                e.stopPropagation()
+                void closeTab(tab.id)
+              }}
+            >
+              <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
+        ))}
+        <button className="icon browser-tab-add" title={t('New tab')} data-testid="browser-tab-add" onClick={() => void newTab()}>
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          </svg>
+        </button>
+      </div>
+      <div className="browser-addressbar">
+        <button
+          className="icon browser-nav"
+          title={t('Back')}
+          data-testid="browser-back"
+          disabled={active === null || !active.canGoBack}
+          onClick={() => {
+            if (activeId !== null) void window.piwright.browserBack(activeId)
+          }}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M10 3L5 8l5 5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+        <button
+          className="icon browser-nav"
+          title={t('Forward')}
+          data-testid="browser-forward"
+          disabled={active === null || !active.canGoForward}
+          onClick={() => {
+            if (activeId !== null) void window.piwright.browserForward(activeId)
+          }}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M6 3l5 5-5 5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+        <button
+          className="icon browser-nav"
+          title={t('Reload')}
+          data-testid="browser-reload"
+          disabled={active === null}
+          onClick={() => {
+            if (activeId !== null) void window.piwright.browserReload(activeId)
+          }}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+            <path
+              d="M13 8A5 5 0 1 1 11.5 4.4M13 2.5V5h-2.5"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </button>
+        <input
+          className="browser-url"
+          data-testid="browser-url"
+          placeholder={t('Search or type a URL')}
+          value={urlDraft ?? active?.url ?? ''}
+          disabled={active === null}
+          spellCheck={false}
+          onChange={(e) => setUrlDraft(e.target.value)}
+          onBlur={() => setUrlDraft(null)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') navigate(e.currentTarget.value)
+          }}
+        />
+      </div>
+      {active !== null && active.loading && <div className="browser-progress" data-testid="browser-progress" />}
+      {error !== null && error.tabId === activeId && (
+        <div className="browser-status error" data-testid="browser-status">
+          <span className="browser-status-text">
+            {t('Failed to load')}: {error.description}
+          </span>
+          <button className="icon browser-status-close" title={t('Close')} onClick={() => useBrowserStore.getState().setError(null)}>
+            <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            </svg>
+          </button>
+        </div>
+      )}
+      <div className="browser-body" ref={areaRef} data-testid="browser-area">
+        {active === null && <div className="browser-empty">{t('No tabs yet — open one with the + button above')}</div>}
+      </div>
     </aside>
   )
 }

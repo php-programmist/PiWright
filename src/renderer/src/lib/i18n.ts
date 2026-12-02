@@ -494,6 +494,14 @@ const RU: Record<string, string> = {
   'Enable kanban boards (agent tools and the boards panel)':
     'Включить канбан-доски (инструменты агента и панель досок)',
   'Browser': 'Браузер',
+  'New tab': 'Новая вкладка',
+  'Back': 'Назад',
+  'Forward': 'Вперёд',
+  'Reload': 'Обновить',
+  'Search or type a URL': 'Введите адрес или запрос',
+  'Tab is playing audio': 'Вкладка воспроизводит звук',
+  'Failed to load': 'Не удалось загрузить',
+  'No tabs yet — open one with the + button above': 'Вкладок нет — откройте новую кнопкой + выше',
   'Enable the browser panel (embedded Chromium in an isolated session)':
     'Включить панель браузера (встроенный Chromium в изолированной сессии)',
   'The panel embeds a real Chromium (WebContentsView) with its own session partition — cookies, cache and storage are isolated from the system browser. While the panel is open, the agent connects to the same tabs over CDP (Playwright).':

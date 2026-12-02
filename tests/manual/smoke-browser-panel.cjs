@@ -71,6 +71,80 @@ const { chromium } = require('playwright-core')
   const width = await p.evaluate(() => document.querySelector('[data-testid="browser-panel"]').style.width)
   log('width restored', width === '500px', width)
 
+  // 8. UI: новый таб через +
+  await p.locator('[data-testid="browser-tab-add"]').click()
+  await p.waitForFunction(() => document.querySelectorAll('[data-testid="browser-tab"]').length === 1, null, { timeout: 5000 })
+  log('new tab appears', true)
+  const url0 = await p.inputValue('[data-testid="browser-url"]')
+  log('address shows new tab url', url0 === 'about:blank', url0)
+
+  // 9. Навигация по URL из адресной строки (без схемы — нормализация в https://)
+  await p.fill('[data-testid="browser-url"]', 'example.com')
+  await p.press('[data-testid="browser-url"]', 'Enter')
+  await p.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="browser-url"]')
+    return el instanceof HTMLInputElement && el.value.includes('example.com')
+  }, null, { timeout: 10000 })
+  log('address bar navigation', true)
+
+  // 10. Back: возврат на about:blank
+  await p.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="browser-back"]')
+    return el instanceof HTMLButtonElement && !el.disabled
+  }, null, { timeout: 10000 })
+  await p.locator('[data-testid="browser-back"]').click()
+  await p.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="browser-url"]')
+    return el instanceof HTMLInputElement && el.value === 'about:blank'
+  }, null, { timeout: 10000 })
+  log('back returns to about:blank', true)
+
+  // 11. Forward: снова example.com
+  await p.locator('[data-testid="browser-forward"]').click()
+  await p.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="browser-url"]')
+    return el instanceof HTMLInputElement && el.value.includes('example.com')
+  }, null, { timeout: 10000 })
+  log('forward returns to example.com', true)
+
+  // 12. Reload: индикатор загрузки появляется и исчезает
+  await p.locator('[data-testid="browser-reload"]').click()
+  await p.waitForSelector('[data-testid="browser-progress"]', { state: 'visible', timeout: 5000 }).catch(() => null)
+  const progressSeen = (await p.locator('[data-testid="browser-progress"]').count()) > 0
+  await p.waitForSelector('[data-testid="browser-progress"]', { state: 'detached', timeout: 15000 })
+  log('reload shows loading indicator', progressSeen)
+
+  // 13. Второй таб и переключение кликом
+  await p.locator('[data-testid="browser-tab-add"]').click()
+  await p.waitForFunction(() => document.querySelectorAll('[data-testid="browser-tab"]').length === 2, null, { timeout: 5000 })
+  const tabs2 = await p.locator('[data-testid="browser-tab"]')
+  await tabs2.nth(0).click()
+  await p.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="browser-url"]')
+    return el instanceof HTMLInputElement && el.value.includes('example.com')
+  }, null, { timeout: 5000 })
+  const firstActive = await tabs2.nth(0).evaluate((el) => el.classList.contains('active'))
+  log('tab switch activates first', firstActive)
+
+  // 14. Закрытие активного таба крестиком: остаётся второй, он активен
+  await tabs2.nth(0).locator('[data-testid="browser-tab-close"]').click()
+  await p.waitForFunction(() => document.querySelectorAll('[data-testid="browser-tab"]').length === 1, null, { timeout: 5000 })
+  const remaining = await p.locator('[data-testid="browser-tab"]')
+  const remainingActive = await remaining.nth(0).evaluate((el) => el.classList.contains('active'))
+  const remainingUrl = await p.inputValue('[data-testid="browser-url"]')
+  log('close tab keeps remaining active', remainingActive && remainingUrl === 'about:blank', remainingUrl)
+
+  // 15. Нет горизонтального переполнения
+  const overflow = await p.evaluate(() => {
+    const doc = document.documentElement
+    const panel = document.querySelector('[data-testid="browser-panel"]')
+    return {
+      doc: doc.scrollWidth - doc.clientWidth,
+      panel: panel === null ? 0 : panel.scrollWidth - panel.clientWidth
+    }
+  })
+  log('no horizontal overflow', overflow.doc <= 1 && overflow.panel <= 1, JSON.stringify(overflow))
+
   // Уборка: выключить флаг
   await p.evaluate(() => window.piwright.setSettings({ browserEnabled: false, panels: { browser: { open: false } } }))
   await b.close()
