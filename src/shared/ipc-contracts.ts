@@ -1313,6 +1313,8 @@ export interface PiWrightApi {
   updateDevEmit(version: string | null, phase?: 'idle' | 'downloaded'): Promise<UpdateStatus>
   listSessions(): Promise<SessionsSnapshot>
   sessionHistory(project: ProjectEntry): Promise<SessionSummary[]>
+  /** Подъём восстановленных вкладок сессий проекта (ленивая загрузка при переключении). */
+  activateProjectSessions(projectKey: string): Promise<void>
   /** Транскрипт сессии без запуска pi: UiEvent-ы из JSONL (для просмотра сессии субагента). */
   sessionTranscript(project: ProjectEntry, sessionPath: string): Promise<SessionTranscriptResult>
   newSession(project: ProjectEntry): Promise<HostRef>
@@ -1621,6 +1623,7 @@ export const APP_UPDATE_DISMISS_CHANNEL = 'app:update-dismiss'
 export const APP_UPDATE_DEV_EMIT_CHANNEL = 'app:update-dev-emit'
 export const SESSIONS_LIST_CHANNEL = 'sessions:list'
 export const SESSIONS_HISTORY_CHANNEL = 'sessions:history'
+export const SESSIONS_ACTIVATE_PROJECT_CHANNEL = 'sessions:activate-project'
 export const SESSIONS_TRANSCRIPT_CHANNEL = 'sessions:transcript'
 export const SESSIONS_NEW_CHANNEL = 'sessions:new'
 export const SESSIONS_OPEN_CHANNEL = 'sessions:open'

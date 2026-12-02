@@ -116,6 +116,7 @@ import {
   PROJECTS_REVEAL_CHANNEL,
   SESSIONS_CLOSE_CHANNEL,
   SESSIONS_BACKGROUND_CHANNEL,
+  SESSIONS_ACTIVATE_PROJECT_CHANNEL,
   SESSIONS_DELETE_HISTORY_CHANNEL,
   SESSIONS_HISTORY_CHANNEL,
   SESSIONS_LIST_CHANNEL,
@@ -1015,6 +1016,11 @@ export function registerIpc(
   router.handle(SESSIONS_HISTORY_CHANNEL, async (project: unknown) => {
     if (!isProjectEntry(project)) return []
     return listProjectHistory(project, settings.get())
+  })
+
+  router.handle(SESSIONS_ACTIVATE_PROJECT_CHANNEL, (key: unknown) => {
+    // Переключение проекта в renderer: подъём отложенных восстановленных вкладок (ленивая загрузка).
+    if (typeof key === 'string') piHost.activateProject(key)
   })
 
   router.handle(SESSIONS_NEW_CHANNEL, (project: unknown) => {

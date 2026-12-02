@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { useSessionsStore } from '../src/renderer/src/stores/sessions'
 import { useTabsStore, type ProjectTab } from '../src/renderer/src/stores/tabs'
 import type { ProjectEntry } from '../src/shared/ipc-contracts'
@@ -70,6 +70,13 @@ describe('tabs MRU', () => {
   })
 
   it('forgetHost активной сессии возвращается на предыдущую сессию того же проекта из MRU', () => {
+    vi.stubGlobal('window', {
+      piwright: {
+        activateProjectSessions: vi.fn().mockResolvedValue(undefined),
+        setSettings: vi.fn().mockResolvedValue(undefined),
+        sessionHistory: vi.fn().mockResolvedValue([])
+      }
+    })
     useSessionsStore.setState({
       active: [session('h1', projA), session('h2', projA), session('h3', projB)],
       activeHostId: 'h1',
@@ -88,6 +95,7 @@ describe('tabs MRU', () => {
     useSessionsStore.getState().forgetHost('h1')
 
     expect(useSessionsStore.getState().activeHostId).toBe('h2')
+    vi.unstubAllGlobals()
   })
 
   it('forgetHost: если в MRU вкладка того же проекта — активируется вкладка', () => {

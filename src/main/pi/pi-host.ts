@@ -2,6 +2,7 @@
  *  По плану §2 — `PiHost`. Renderer'у уходят статусы и события, помеченные hostId. */
 import type { ExtensionDialog } from '../../shared/agent-events'
 import type { BackendMode, HostRef, PiEventMessage, PiStatus, ProjectEntry, SavedSessionTab, Settings } from '../../shared/ipc-contracts'
+import { normalizeDir, splitWorktreeHostDir } from '../../shared/worktree'
 import type { HandoffSignal } from '../../shared/agent-events'
 import type { PiModelInfo } from '../../shared/protocol-types'
 import { SessionHost } from './session-host'
@@ -27,6 +28,10 @@ export class PiHost {
   /** Прерванные убийством демона ходы (hostId → промпт продолжения): уходят после первого
    *  ensureAllStarted — реплей транскрипта уже идёт в готовое окно. */
   private readonly pendingContinues = new Map<string, string>()
+  /** Отложенные восстановленные вкладки (ленивая загрузка проектов): хосты неактивных при
+   *  старте проектов не создаются до первого переключения (activateProject), но сохраняются
+   *  в настройках вместе с открытыми вкладками. */
+  private readonly deferredTabs = new Map<string, SavedSessionTab>()
 
   constructor(
     private readonly getSettings: () => Settings,
@@ -103,14 +108,19 @@ export class PiHost {
     const existing = this.openTabs.get(hostId)
     if (existing === undefined || existing.sessionFile !== sessionFile) {
       this.openTabs.set(hostId, { project, sessionFile })
-      this.persistOpenTabs?.([...this.openTabs.values()])
+      this.persistTabs()
     }
     const host = this.hosts.get(hostId)
     if (host !== undefined) this.onSessionFileKnown?.(host, sessionFile)
   }
 
+  /** В настройках — открытые вкладки плюс отложенные (ленивая загрузка не должна их терять). */
+  private persistTabs(): void {
+    this.persistOpenTabs?.([...this.openTabs.values(), ...this.deferredTabs.values()])
+  }
+
   private forgetOpenTab(hostId: string): void {
-    if (this.openTabs.delete(hostId)) this.persistOpenTabs?.([...this.openTabs.values()])
+    if (this.openTabs.delete(hostId)) this.persistTabs()
   }
 
   /** Форк сессии в новую (порт openForkTab из jb-pi): новый хост стартует на файле родителя,
@@ -255,9 +265,10 @@ export class PiHost {
   disposeAll(): void {
     for (const host of this.hosts.values()) host.dispose()
     this.hosts.clear()
-    if (this.openTabs.size > 0) {
+    if (this.openTabs.size > 0 || this.deferredTabs.size > 0) {
       this.openTabs.clear()
-      this.persistOpenTabs?.([])
+      this.deferredTabs.clear()
+      this.persistTabs()
     }
   }
 
@@ -267,6 +278,32 @@ export class PiHost {
   ensureAllStarted(): void {
     for (const host of this.hosts.values()) void host.ensureStarted().catch(() => {})
     this.dispatchContinues()
+  }
+
+  /** Отложить вкладку неактивного при старте проекта: хост не создаётся до переключения.
+   *  Персист сразу — create() соседней вкладки не должен вытеснить её из настроек. */
+  deferTab(tab: SavedSessionTab): void {
+    this.deferredTabs.set(tab.sessionFile, tab)
+    this.persistTabs()
+  }
+
+  /** Ключ набора вкладок проекта (как parentTabKey в renderer): worktree → корневой проект. */
+  private tabKeyOf(project: ProjectEntry): string {
+    const wt = splitWorktreeHostDir(project.dir)
+    return `${project.kind}\u0000${normalizeDir(wt !== null ? wt.root : project.dir)}`
+  }
+
+  /** Переключение проекта в renderer: создать и поднять отложенные восстановленные вкладки
+   *  этого проекта. Идемпотентно — отложенные удаляются из карты при создании. */
+  activateProject(key: string): void {
+    for (const [sessionFile, tab] of [...this.deferredTabs]) {
+      if (this.tabKeyOf(tab.project) !== key) continue
+      this.deferredTabs.delete(sessionFile)
+      // Хост мог уже появиться вне этого пути (возобновление прерванного хода из демона).
+      if (this.bySessionFile(sessionFile) !== null) continue
+      const host = this.create(tab.project, sessionFile)
+      void host.ensureStarted().catch(() => {})
+    }
   }
 
   /** Однократная отправка отложенных продолжений: ход мог не прерваться (демон пережил

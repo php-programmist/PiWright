@@ -22,7 +22,7 @@ function seedStore(active: ProjectEntry[], dot: 'idle' | 'busy' = 'idle', backgr
       shared: false,
       background: false
     })),
-    projects: [{ project, history: [], historyLoading: false, showAllHistory: false }],
+    projects: [{ project, history: [], historyLoading: false, historyLoaded: false, showAllHistory: false }],
     settings: backgroundSessions === undefined ? null : ({ backgroundSessions } as Settings)
   })
 }

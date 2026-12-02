@@ -267,6 +267,11 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       activeProjectKey: key,
       byProject: key === null ? state.byProject : { ...state.byProject, [key]: entry }
     }))
+    if (key !== null) {
+      // Ленивая подгрузка проекта: история сессий + подъём отложенных восстановленных вкладок.
+      useSessionsStore.getState().ensureHistory(key)
+      void window.piwright.activateProjectSessions(key)
+    }
     if (key !== null && entry.activeId !== null && entry.tabs.some((t) => tabId(t) === entry.activeId)) {
       get().touchTab(projectForKey(key), entry.activeId)
     }

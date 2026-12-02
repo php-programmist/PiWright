@@ -608,6 +608,11 @@ export function SessionsPanel(): React.JSX.Element {
   const bgSessions = useMemo(() => mergeBackgroundSessions(daemon, activeAll), [daemon, activeAll])
   const daemonBgRef = useRef<HTMLSpanElement>(null)
   const [query, setQuery] = useState('')
+  // Поиск по панели ищет и по истории свернутых проектов — подтягиваем историю всех проектов.
+  useEffect(() => {
+    if (query.trim() === '') return
+    for (const row of projects) useSessionsStore.getState().ensureHistory(projectKey(row.project))
+  }, [query, projects])
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const [dragKey, setDragKey] = useState<string | null>(null)
   const [dropIndex, setDropIndex] = useState<number | null>(null)

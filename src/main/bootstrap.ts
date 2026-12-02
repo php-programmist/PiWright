@@ -15,8 +15,9 @@ import {
   TERM_DATA_CHANNEL,
   TERM_EXIT_CHANNEL
 } from '../shared/ipc-contracts'
-import type { DaemonSkewInfo, DaemonStatus, DaemonStopResult, PiStatus, Settings } from '../shared/ipc-contracts'
+import type { DaemonSkewInfo, DaemonStatus, DaemonStopResult, PiStatus, ProjectEntry, Settings } from '../shared/ipc-contracts'
 import type { RpcPlatform } from '../shared/rpc-transport'
+import { normalizeDir, splitWorktreeHostDir } from '../shared/worktree'
 import { registerIpc, type IpcHost } from './ipc/register'
 import { RpcRouter } from './ipc/router'
 import { EventBroadcaster } from './ipc/events'
@@ -304,10 +305,19 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
   // Раннее подключение к демону: обнаружение version-skew до восстановления вкладок
   // (спавнеры при skew не делают локальный фолбэк — иначе дубли процессов на файл сессии).
   void getDaemonClient()?.connect().catch(() => {})
-  // Восстановление открытых вкладок сессий: хосты создаются сразу (видны в панели), подъём —
-  // на первом sessions:list из рендерера, чтобы реплей транскрипта не ушёл в пустоту.
+  // Восстановление открытых вкладок сессий: подъём — на первом sessions:list из рендерера,
+  // чтобы реплей транскрипта не ушёл в пустоту. Ленивая загрузка проектов: хосты создаются
+  // только для вкладок последнего активного проекта (lastProjectKey), остальные — при первом
+  // переключении (sessions:activate-project из renderer). Без lastProjectKey — старое
+  // поведение (восстанавливаем всё).
+  const initialProjectKey = settings.get().lastProjectKey
+  const tabProjectKey = (project: ProjectEntry): string => {
+    const wt = splitWorktreeHostDir(project.dir)
+    return `${project.kind}\u0000${normalizeDir(wt !== null ? wt.root : project.dir)}`
+  }
   for (const tab of settings.get().openSessionTabs) {
-    piHost.create(tab.project, tab.sessionFile)
+    if (initialProjectKey !== null && tabProjectKey(tab.project) !== initialProjectKey) piHost.deferTab(tab)
+    else piHost.create(tab.project, tab.sessionFile)
   }
   // Прерванные убийством демона ходы (записи пишет демон на agent_start): хосты возобновления
   // создаются вместе с вкладками, промпт «Continue» уйдёт после первого sessions:list.

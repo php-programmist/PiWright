@@ -566,6 +566,69 @@ describe('PiHost', () => {
     expect(child.sent.filter((c) => c['type'] === 'get_state')).toHaveLength(afterFirst)
   })
 
+  it('deferTab: вкладка неактивного проекта не создаётся до activateProject и не теряется из настроек', async () => {
+    const childA = scriptedChild('C:\\proj\\a.jsonl')
+    const childB = scriptedChild('C:\\proj-b\\b.jsonl')
+    currentChild = childA
+    const persisted: SavedSessionTab[][] = []
+    const children = [childA, childB]
+    const backend: PiBackend = {
+      displayName: 'fake',
+      spawner: async () => {
+        const child = children.shift()
+        if (child === undefined) throw new Error('no more scripted children')
+        return child as unknown as ChildProcess
+      }
+    }
+    const created: CreateBackendResult = { backend, error: null }
+    const piHost = new PiHost(
+      () => SETTINGS,
+      { onStatus: () => {}, onEvent: () => {}, onHandoffRequest: () => {} },
+      async () => created,
+      async () => [],
+      null,
+      (tabs) => persisted.push([...tabs])
+    )
+    const projectB = { kind: 'native' as const, dir: 'C:\\proj-b' }
+    const a = piHost.create(PROJECT, 'C:\\proj\\a.jsonl')
+    piHost.deferTab({ project: projectB, sessionFile: 'C:\\proj-b\\b.jsonl' })
+    piHost.ensureAllStarted()
+    await vi.waitFor(() => {
+      expect(a.lastStatus()?.state).toBe('ready')
+    })
+    // Отложенный хост не создан: процесса нет, в реестре тоже.
+    expect(piHost.bySessionFile('C:\\proj-b\\b.jsonl')).toBeNull()
+    expect(childB.sent).toHaveLength(0)
+    // Настройки не потеряли отложенную вкладку (персист открытых вкладок включает отложенные).
+    expect(persisted[persisted.length - 1]).toEqual([
+      { project: PROJECT, sessionFile: 'C:\\proj\\a.jsonl' },
+      { project: projectB, sessionFile: 'C:\\proj-b\\b.jsonl' }
+    ])
+    // Переключение проекта: хост создан и поднят.
+    piHost.activateProject('native\u0000C:/proj-b')
+    await vi.waitFor(() => {
+      expect(piHost.bySessionFile('C:\\proj-b\\b.jsonl')?.lastStatus()?.state).toBe('ready')
+    })
+    // Повторное переключение — идемпотентно (дубль хоста не создаётся).
+    piHost.activateProject('native\u0000C:/proj-b')
+    expect(childB.sent.filter((c) => c['type'] === 'get_state')).toHaveLength(2)
+    a.dispose()
+    piHost.close(piHost.bySessionFile('C:\\proj-b\\b.jsonl')!.id)
+  })
+
+  it('deferTab: хост, созданный вне activateProject (возобновление хода), не дублируется', async () => {
+    const child = scriptedChild('C:\\proj-b\\b.jsonl')
+    currentChild = child
+    const { piHost } = makePiHost([child])
+    const projectB = { kind: 'native' as const, dir: 'C:\\proj-b' }
+    piHost.deferTab({ project: projectB, sessionFile: 'C:\\proj-b\\b.jsonl' })
+    // Хост появился по другой причине (resume-запись демона) — activateProject не создаёт второй.
+    const resumed = piHost.create(projectB, 'C:\\proj-b\\b.jsonl')
+    piHost.activateProject('native\u0000C:/proj-b')
+    expect(piHost.bySessionFile('C:\\proj-b\\b.jsonl')).toBe(resumed)
+    resumed.dispose()
+  })
+
   it('bySessionFile finds a host by session file', async () => {
     const child = scriptedChild('C:\\proj\\a.jsonl')
     currentChild = child

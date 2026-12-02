@@ -127,6 +127,7 @@ import {
   SESSIONS_BACKGROUND_CHANNEL,
   SESSIONS_CHOOSE_DIR_CHANNEL,
   SESSIONS_CLOSE_CHANNEL,
+  SESSIONS_ACTIVATE_PROJECT_CHANNEL,
   SESSIONS_DELETE_HISTORY_CHANNEL,
   SESSIONS_HISTORY_CHANNEL,
   SESSIONS_LIST_CHANNEL,
@@ -254,6 +255,7 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     updateDevEmit: (version: string | null, phase?: 'idle' | 'downloaded') => invoke(APP_UPDATE_DEV_EMIT_CHANNEL, version, phase),
     listSessions: () => invoke(SESSIONS_LIST_CHANNEL),
     sessionHistory: (project: ProjectEntry) => invoke(SESSIONS_HISTORY_CHANNEL, project),
+    activateProjectSessions: (projectKey: string) => invoke(SESSIONS_ACTIVATE_PROJECT_CHANNEL, projectKey),
     sessionTranscript: (project: ProjectEntry, sessionPath: string) =>
       invoke(SESSIONS_TRANSCRIPT_CHANNEL, project, sessionPath),
     newSession: (project: ProjectEntry) => invoke(SESSIONS_NEW_CHANNEL, project),

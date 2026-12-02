@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { projectKey, useSessionsStore } from '../src/renderer/src/stores/sessions'
-import type { ProjectEntry, SessionSummary } from '../src/shared/ipc-contracts'
+import type { ProjectEntry, SessionSummary, Settings } from '../src/shared/ipc-contracts'
 
 /** refreshHistory: первая загрузка с лоадером, повторная — тихая (список не дёргается). */
 
@@ -12,7 +12,7 @@ function summary(id: string, parent: string | null = null): SessionSummary {
 
 function seedProject(history: SessionSummary[]): void {
   useSessionsStore.setState({
-    projects: [{ project, history, historyLoading: false, showAllHistory: false }]
+    projects: [{ project, history, historyLoading: false, historyLoaded: history.length > 0, showAllHistory: false }]
   })
 }
 
@@ -71,6 +71,100 @@ describe('sessions store refreshHistory', () => {
   })
 })
 
+describe('sessions store lazy history', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    useSessionsStore.setState({ projects: [], active: [], expanded: {}, activeHostId: null })
+  })
+
+  const pa: ProjectEntry = { kind: 'native', dir: 'D:\\tmp\\a' }
+  const pb: ProjectEntry = { kind: 'native', dir: 'D:\\tmp\\b' }
+
+  function settingsStub(overrides: Partial<Settings>): Settings {
+    return {
+      projects: [pa, pb],
+      expandedProjects: {},
+      lastProjectKey: null,
+      ...overrides
+    } as unknown as Settings
+  }
+
+  function stubApi(api: Record<string, unknown>): void {
+    vi.stubGlobal('window', { piwright: api })
+  }
+
+  it('load(): история грузится только для последнего активного проекта и раскрытых', async () => {
+    const fetched: string[] = []
+    const sessionHistory = vi.fn().mockImplementation((p: ProjectEntry) => {
+      fetched.push(projectKey(p))
+      return Promise.resolve([])
+    })
+    stubApi({
+      listSessions: vi.fn().mockResolvedValue({ active: [] }),
+      getSettings: vi.fn().mockResolvedValue(
+        settingsStub({ lastProjectKey: projectKey(pb), expandedProjects: { [projectKey(pa)]: true } })
+      ),
+      sessionHistory
+    })
+    await useSessionsStore.getState().load()
+    expect([...fetched].sort()).toEqual([projectKey(pa), projectKey(pb)].sort())
+    vi.unstubAllGlobals()
+  })
+
+  it('load(): без lastProjectKey — история первого проекта, остальные лениво', async () => {
+    const fetched: string[] = []
+    const sessionHistory = vi.fn().mockImplementation((p: ProjectEntry) => {
+      fetched.push(projectKey(p))
+      return Promise.resolve([])
+    })
+    stubApi({
+      listSessions: vi.fn().mockResolvedValue({ active: [] }),
+      getSettings: vi.fn().mockResolvedValue(settingsStub({})),
+      sessionHistory
+    })
+    await useSessionsStore.getState().load()
+    expect(fetched).toEqual([projectKey(pa)])
+    vi.unstubAllGlobals()
+  })
+
+  it('ensureHistory: загруженная история не перечитывается, незагруженная — грузится один раз', async () => {
+    const sessionHistory = vi.fn().mockResolvedValue([])
+    stubApi({ sessionHistory })
+    useSessionsStore.setState({
+      expanded: {},
+      projects: [
+        { project: pa, history: [summary('a')], historyLoading: false, historyLoaded: true, showAllHistory: false },
+        { project: pb, history: [], historyLoading: false, historyLoaded: false, showAllHistory: false }
+      ]
+    })
+    useSessionsStore.getState().ensureHistory(projectKey(pa))
+    expect(sessionHistory).not.toHaveBeenCalled()
+    useSessionsStore.getState().ensureHistory(projectKey(pb))
+    await vi.waitFor(() => {
+      expect(sessionHistory).toHaveBeenCalledTimes(1)
+    })
+    useSessionsStore.getState().ensureHistory(projectKey(pb))
+    expect(sessionHistory).toHaveBeenCalledTimes(1)
+    vi.unstubAllGlobals()
+  })
+
+  it('toggleExpanded: раскрытие подтягивает историю, сворачивание — нет', async () => {
+    const sessionHistory = vi.fn().mockResolvedValue([])
+    stubApi({ sessionHistory, setSettings: vi.fn().mockResolvedValue(undefined) })
+    useSessionsStore.setState({
+      expanded: {},
+      projects: [{ project: pa, history: [], historyLoading: false, historyLoaded: false, showAllHistory: false }]
+    })
+    useSessionsStore.getState().toggleExpanded(projectKey(pa))
+    await vi.waitFor(() => {
+      expect(sessionHistory).toHaveBeenCalledTimes(1)
+    })
+    useSessionsStore.getState().toggleExpanded(projectKey(pa))
+    expect(sessionHistory).toHaveBeenCalledTimes(1)
+    vi.unstubAllGlobals()
+  })
+})
+
 describe('sessions store moveProject', () => {
   const pa: ProjectEntry = { kind: 'native', dir: 'D:\\tmp\\a' }
   const pb: ProjectEntry = { kind: 'native', dir: 'D:\\tmp\\b' }
@@ -78,7 +172,7 @@ describe('sessions store moveProject', () => {
 
   function seed3(): void {
     useSessionsStore.setState({
-      projects: [pa, pb, pc].map((p) => ({ project: p, history: [], historyLoading: false, showAllHistory: false }))
+      projects: [pa, pb, pc].map((p) => ({ project: p, history: [], historyLoading: false, historyLoaded: false, showAllHistory: false }))
     })
   }
 

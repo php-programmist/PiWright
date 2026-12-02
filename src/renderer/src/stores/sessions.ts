@@ -24,11 +24,13 @@ export interface SessionRow {
   background: boolean
 }
 
-/** Проект панели: строка + его история (подгружается лениво). */
+/** Проект панели: строка + его история (подгружается лениво — при первом переключении/раскрытии). */
 export interface ProjectRow {
   project: ProjectEntry
   history: SessionSummary[]
   historyLoading: boolean
+  /** История уже загружалась (в т.ч. пустой результат) — повторный ensureHistory не дёргает диск. */
+  historyLoaded: boolean
   showAllHistory: boolean
 }
 
@@ -65,6 +67,9 @@ interface SessionsState {
   /** Перестановка проекта в списке (drag-and-drop): index — позиция вставки в полном списке. */
   moveProject: (key: string, index: number) => void
   toggleExpanded: (key: string) => void
+  /** Загрузить историю проекта, если ещё не загружена (ленивая подгрузка: переключение,
+   *  раскрытие проекта, поиск по панели). */
+  ensureHistory: (key: string) => void
   refreshHistory: (project: ProjectEntry) => Promise<void>
   setShowAll: (key: string, showAll: boolean) => void
   setSettings: (settings: Settings) => void
@@ -147,10 +152,26 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       expanded: { ...state.expanded, ...settings.expandedProjects },
       projects: settings.projects.map((project) => {
         const existing = state.projects.find((p) => projectKey(p.project) === projectKey(project))
-        return existing ?? { project, history: [], historyLoading: false, showAllHistory: false }
+        return existing ?? { project, history: [], historyLoading: false, historyLoaded: false, showAllHistory: false }
       })
     }))
-    for (const row of get().projects) void get().refreshHistory(row.project)
+    // Ленивая подгрузка: при старте — история последнего активного проекта и раскрытых проектов,
+    // остальные — при первом переключении/раскрытии (ensureHistory из setActiveProject/toggleExpanded).
+    const state = get()
+    const saved = settings.lastProjectKey ?? null
+    const known = saved !== null && (state.projects.some((p) => projectKey(p.project) === saved) || state.active.some((r) => parentTabKey(r.project) === saved))
+    const initialKey = known
+      ? saved
+      : snapshot.active[0] !== undefined
+        ? parentTabKey(snapshot.active[0].project)
+        : state.projects[0] !== undefined
+          ? projectKey(state.projects[0].project)
+          : null
+    if (initialKey !== null) get().ensureHistory(initialKey)
+    for (const row of get().projects) {
+      const key = projectKey(row.project)
+      if (get().expanded[key] === true) get().ensureHistory(key)
+    }
   },
 
   applyStatus: (status) => {
@@ -242,7 +263,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       settings,
       projects: settings.projects.map((p) => {
         const existing = state.projects.find((x) => projectKey(x.project) === projectKey(p))
-        return existing ?? { project: p, history: [], historyLoading: false, showAllHistory: false }
+        return existing ?? { project: p, history: [], historyLoading: false, historyLoaded: false, showAllHistory: false }
       })
     }))
     void get().refreshHistory(project)
@@ -277,7 +298,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
     const settings = await window.piwright.setSettings({ projects: projects.map((p) => p.project) })
     set({ settings, projects: settings.projects.map((p) => {
       const existing = projects.find((x) => projectKey(x.project) === projectKey(p))
-      return existing ?? { project: p, history: [], historyLoading: false, showAllHistory: false }
+      return existing ?? { project: p, history: [], historyLoading: false, historyLoaded: false, showAllHistory: false }
     }) })
   },
 
@@ -295,9 +316,16 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
   },
 
   toggleExpanded: (key) => {
-    const expanded = { ...get().expanded, [key]: !(get().expanded[key] ?? false) }
-    set({ expanded })
-    void window.piwright.setSettings({ expandedProjects: expanded })
+    const next = !(get().expanded[key] ?? false)
+    set({ expanded: { ...get().expanded, [key]: next } })
+    void window.piwright.setSettings({ expandedProjects: get().expanded })
+    if (next) get().ensureHistory(key)
+  },
+
+  ensureHistory: (key) => {
+    const row = get().projects.find((p) => projectKey(p.project) === key)
+    if (row === undefined || row.historyLoaded || row.historyLoading) return
+    void get().refreshHistory(row.project)
   },
 
   refreshHistory: async (project) => {
@@ -312,7 +340,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
     }
     const history = await window.piwright.sessionHistory(project)
     set((state) => ({
-      projects: state.projects.map((p) => (projectKey(p.project) === key ? { ...p, history, historyLoading: false } : p))
+      projects: state.projects.map((p) => (projectKey(p.project) === key ? { ...p, history, historyLoading: false, historyLoaded: true } : p))
     }))
   },
 
