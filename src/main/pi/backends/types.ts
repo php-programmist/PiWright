@@ -8,6 +8,9 @@ export interface PiSpawnRequest {
   cwd: string
   /** Аргументы pi после пути к бинарю (см. piArgs). */
   args: string[]
+  /** Доп. переменные окружения поверх системных (native — merge, WSL — export перед командой;
+   *  ssh игнорирует — удалённый хост не достучится до localhost-сервисов main). */
+  env?: Record<string, string> | null
 }
 
 /** SSH-часть спеки: сервер из настроек + расшифрованный секрет (только в памяти, не в settings/логах). */

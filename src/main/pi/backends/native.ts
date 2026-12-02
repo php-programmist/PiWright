@@ -85,6 +85,7 @@ export function buildNativeSpec(piPath: string, req: PiSpawnRequest, pathSep: st
     }
   }
   env['PATH'] = `${binDir}${pathSep}${originalPath}`
+  if (req.env !== undefined && req.env !== null) Object.assign(env, req.env)
   return { mode: 'native', piPath, args: req.args, cwd: req.cwd, env }
 }
 

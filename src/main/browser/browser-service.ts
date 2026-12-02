@@ -112,6 +112,11 @@ export class BrowserService {
     return Array.from(this.tabs.values(), (entry) => ({ ...entry.info }))
   }
 
+  /** Живой webContents таба (CDP-прокси цепляется к его debugger); null — таб неизвестен. */
+  webContentsOf(id: string): WebContentsLike | null {
+    return this.tabs.get(id)?.view.webContents ?? null
+  }
+
   /** Активировать таб (view привязывается к окну и получает сохранённые границы);
    *  null — открепить активный (панель закрыта). */
   activate(id: string | null): boolean {

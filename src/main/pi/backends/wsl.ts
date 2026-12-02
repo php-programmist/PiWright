@@ -110,16 +110,28 @@ export async function wslPathFor(distro: string, hostPath: string): Promise<stri
 }
 
 /** Спека WSL: cwd конвертируется в путь дистрибутива заранее (кэш конверсий в main);
- *  null — конвертация не удалась, спавн без --cd (пи стартует в домашнем каталоге, как раньше). */
+ *  null — конвертация не удалась, спавн без --cd (пи стартует в домашнем каталоге, как раньше).
+ *  env не передаётся через окружение — инжектируется export'ами в команду (см. buildWslBashCommand). */
 export async function buildWslSpec(distro: string, piPath: string, req: PiSpawnRequest): Promise<PiSpawnSpec> {
   const wslCwd = await wslPathFor(distro, req.cwd)
-  return { mode: 'wsl', piPath, args: req.args, cwd: req.cwd, env: null, wsl: { distro, cwd: wslCwd } }
+  return { mode: 'wsl', piPath, args: req.args, cwd: req.cwd, env: req.env ?? null, wsl: { distro, cwd: wslCwd } }
+}
+
+/** Команда для bash -lic: export'ы env (как в mcp-probe) + pi с аргументами. */
+export function buildWslBashCommand(spec: Pick<PiSpawnSpec, 'env' | 'piPath' | 'args'>): string {
+  const prefix =
+    spec.env === null
+      ? ''
+      : Object.entries(spec.env)
+          .map(([key, value]) => `export ${key}=${shellQuote(value)}; `)
+          .join('')
+  return prefix + buildBashCommand(spec.piPath, spec.args)
 }
 
 /** Спавн по спеке: `wsl.exe -d <distro> [--cd <wslCwd>] --exec bash -lic '<pi с аргументами>'`. */
 export function spawnFromSpec(spec: PiSpawnSpec): ChildProcess {
   const wslCwd = spec.wsl?.cwd ?? null
-  const bashCommand = buildBashCommand(spec.piPath, spec.args)
+  const bashCommand = buildWslBashCommand(spec)
   return spawn('wsl.exe', buildWslSpawnArgs(spec.wsl?.distro ?? '', wslCwd, bashCommand), {
     windowsHide: true,
     stdio: ['pipe', 'pipe', 'pipe']

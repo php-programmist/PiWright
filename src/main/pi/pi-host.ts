@@ -48,7 +48,9 @@ export class PiHost {
     /** Персист запомненных уровней thinking по моделям (settings.thinkingLevelByModel). */
     private readonly persistThinkingLevels?: (byModel: Record<string, string>) => void,
     /** Ответ на ask-диалог — в канбан-карточки сессии (card.qa). */
-    private readonly recordQa?: (project: ProjectEntry, sessionId: string, qa: { question: string; answer: string }[]) => void
+    private readonly recordQa?: (project: ProjectEntry, sessionId: string, qa: { question: string; answer: string }[]) => void,
+    /** Env встроенного браузера (CDP) для спавна сессий + managed MCP-запись; null — выключено. */
+    private readonly browserTools?: (project: ProjectEntry) => Promise<Record<string, string> | null>
   ) {}
 
   /** Переопределение последнего выбора пользователя — петля копирует модель/уровень родителя. */
@@ -90,6 +92,7 @@ export class PiHost {
         this.persistThinkingLevels?.({ ...byModel, [modelKey]: level })
       },
       recordQa: this.recordQa,
+      browserTools: this.browserTools,
       onSessionFile: (file, sessionKey) => {
         if (sessionKey !== null) this.detachedTabs.delete(sessionKey)
         this.trackOpenTab(host.id, project, file)
@@ -150,6 +153,7 @@ export class PiHost {
       seedThinkingLevels: seed?.thinkingLevels,
       initialSessionName: `(fork) ${parent.displayTitle}`,
       initialThinkingLevel: parent.lastStatus()?.thinkingLevel ?? null,
+      browserTools: this.browserTools,
       onSessionFile: (file, sessionKey) => {
         if (sessionKey !== null) this.detachedTabs.delete(sessionKey)
         this.trackOpenTab(host.id, parent.project, file)

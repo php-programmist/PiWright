@@ -31,6 +31,8 @@ import { KanbanThemeService } from './kanban/kanban-theme-service'
 import { TerminalService, createSshPty } from './terminal/terminal-service'
 import { BrowserService } from './browser/browser-service'
 import type { BrowserWindowLike } from './browser/browser-service'
+import { createBrowserCdp } from './browser/browser-cdp'
+import { syncBrowserMcp } from './browser/browser-mcp'
 import { getSshService, initSshService } from './ssh/ssh-service'
 import { DbSecretsService } from './db/db-secrets'
 import { DbService } from './db/db-service'
@@ -200,6 +202,15 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     // Ответ на ask-диалог — в канбан-карточки, привязанные к сессии (card.qa); fire-and-forget.
     (project, sessionId, qa) => {
       void kanbanService.recordQa(project, sessionId, qa).catch(() => {})
+    },
+    // Встроенный браузер: env CDP-прокси для сессии + managed MCP-запись piwright-browser.
+    // До спавна: pi читает mcp.json на старте и раздаёт env дочерним MCP-серверам.
+    async (project) => {
+      const current = settings.get()
+      const endpoint = current.browserEnabled ? browserCdp.endpoint() : null
+      await syncBrowserMcp(project, current, endpoint).catch(() => null)
+      if (endpoint === null) return null
+      return { PIWRIGHT_BROWSER_CDP: endpoint, PLAYWRIGHT_MCP_CDP_ENDPOINT: `http://${endpoint}` }
     }
   )
   loopController = new LoopController(piHost, (hostId, event) => {
@@ -244,8 +255,18 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     onExit: (id, code) => events.emit(TERM_EXIT_CHANNEL, { id, code })
   }, undefined, (server, cwd) => createSshPty(getSshService(), server, cwd))
   const browserService = new BrowserService({
-    onTabEvent: (id, event) => events.emit(BROWSER_EVENT_CHANNEL, { tabId: id, event })
+    onTabEvent: (id, event) => {
+      events.emit(BROWSER_EVENT_CHANNEL, { tabId: id, event })
+      browserCdp.onTabEvent(id, event)
+    }
   }, () => host.getWindow?.() ?? null)
+  const browserCdp = createBrowserCdp(browserService, {
+    appVersion: host.appVersion,
+    product: `Chrome/${process.versions.chrome ?? '0.0.0.0'}`,
+    userAgent: `Mozilla/5.0 (PiWright/${host.appVersion}) Chrome/${process.versions.chrome ?? '0.0.0.0'} Electron/${process.versions.electron ?? '0'}`,
+    jsVersion: `V8/${process.versions.v8 ?? '0'}`
+  })
+  browserCdp.applyEnabled(settings.get().browserEnabled)
   const httpService = new HttpService(() => settings.get(), (url) => host.ipc.openExternal(url))
   registerIpc(router, settings, piHost, gitService, fileService, terminalService, browserService, loopController, kanbanService, kanbanThemes, dbService, httpService, host.ipc, {
     tokenStore,
@@ -254,6 +275,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     onSettingsChanged: (next) => {
       bridge?.applySettings(next)
       deployService.syncWatchers()
+      browserCdp.applyEnabled(next.browserEnabled)
       host.onSettingsChanged?.(next)
     }
   }, scheduledService, statsService, host.updateInfo)
@@ -371,6 +393,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
       fileService.dispose()
       deployService.dispose()
       terminalService.disposeAll()
+      browserCdp.dispose()
       browserService.disposeAll()
       try {
         getSshService().closeAll()

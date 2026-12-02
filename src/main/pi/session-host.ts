@@ -142,6 +142,9 @@ export interface SessionHostOptions {
   onThinkingLevelChosen?: (modelKey: string, level: string) => void
   /** Ответ на ask-диалог записан в канбан-карточки, привязанные к сессии (card.qa). Fire-and-forget. */
   recordQa?: (project: ProjectEntry, sessionId: string, qa: { question: string; answer: string }[]) => void
+  /** Инструменты встроенного браузера: env-переменные CDP (PIWRIGHT_BROWSER_CDP и др.) для спавна
+   *  + синхронизация managed MCP-записи; null — браузер выключен/закрыт. */
+  browserTools?: (project: ProjectEntry) => Promise<Record<string, string> | null>
 }
 
 export class SessionHost {
@@ -206,6 +209,8 @@ export class SessionHost {
   private readonly onThinkingLevelChosen: ((modelKey: string, level: string) => void) | null
   /** Ответ на ask-диалог — в канбан-карточки сессии (card.qa); null — запись выключена. */
   private readonly recordQa: ((project: ProjectEntry, sessionId: string, qa: { question: string; answer: string }[]) => void) | null
+  /** Env браузера для спавна (CDP-прокси); null — выключено. */
+  private readonly browserTools: ((project: ProjectEntry) => Promise<Record<string, string> | null>) | null
   private checkpointsMap = new Map<number, { sha: string; ts: number }>()
   private checkpointsLoaded: Promise<void> | null = null
   /** Слот следующего промпта (= число user-промптов активной ветки); null — не синхронизировано. */
@@ -232,6 +237,7 @@ export class SessionHost {
     this.onSessionFile = opts.onSessionFile ?? null
     this.onThinkingLevelChosen = opts.onThinkingLevelChosen ?? null
     this.recordQa = opts.recordQa ?? null
+    this.browserTools = opts.browserTools ?? null
     this.status('idle')
   }
 
@@ -430,11 +436,13 @@ export class SessionHost {
     })
     try {
       const installed = await this.installExtensions(this.project, settings)
+      // Env браузера (CDP) + managed MCP-запись — до спавна: pi читает mcp.json на старте.
+      const browserEnv = this.browserTools !== null ? await this.browserTools(this.project) : null
       // WSL: pi внутри дистрибутива UNC-путь не видит — для `-e` нужен POSIX-путь.
       const extensionPaths = installed.map((path) =>
         path !== null && this.project.kind === 'wsl' ? (stripWslUncPrefix(path) ?? path) : path
       )
-      await conn.start({ cwd: projectDir, args: piArgs(this.sessionFile, extensionPaths, splitArgs(settings.piExtraArgs)) })
+      await conn.start({ cwd: projectDir, args: piArgs(this.sessionFile, extensionPaths, splitArgs(settings.piExtraArgs)), env: browserEnv })
       // Форк/клон до хендшейка — иначе pi писал бы в файл родительской сессии (как в jb-pi).
       if (this.forkSpec !== undefined) await this.branchAtStart(conn)
       // Handoff: линидж родителя — new_session до хендшейка, чтобы хендшейк увидел уже финальный файл.

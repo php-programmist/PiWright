@@ -1,0 +1,103 @@
+/** Мост BrowserService ↔ CdpProxyService: адаптер electron wc.debugger (структурная проверка —
+ *  electron не импортирует, сервис тестируется на фейках), синхронизация табов в цели прокси
+ *  и жизненный цикл: прокси жив, пока включён фича-флаг и есть хоть один таб. Порт можно
+ *  закрепить переменной PIWRIGHT_BROWSER_CDP_PORT (смоки), иначе ephemeral. */
+import type { BrowserTabEvent } from '../../shared/ipc-contracts'
+import type { BrowserService } from './browser-service'
+import { CdpProxyService, type CdpDebugger, type CdpProxyOptions, type CdpProxyTarget } from './cdp-proxy'
+
+interface RawDebugger {
+  attach(protocolVersion?: string): void
+  isAttached(): boolean
+  detach(): void
+  sendCommand(method: string, params?: Record<string, unknown>): Promise<unknown>
+  on(event: string, listener: (...args: unknown[]) => void): void
+}
+
+/** Структурный адаптер raw debugger'а (Electron или фейк) в CdpDebugger; null — не похож. */
+export function debuggerAdapter(raw: unknown): CdpDebugger | null {
+  if (raw === null || typeof raw !== 'object') return null
+  const dbg = raw as Partial<RawDebugger>
+  // bind обязателен: методы Electron-debugger завязаны на this, деструктуризация его рвёт.
+  const attach = typeof dbg.attach === 'function' ? dbg.attach.bind(dbg) : null
+  const detach = typeof dbg.detach === 'function' ? dbg.detach.bind(dbg) : null
+  const sendCommand = typeof dbg.sendCommand === 'function' ? dbg.sendCommand.bind(dbg) : null
+  const on = typeof dbg.on === 'function' ? dbg.on.bind(dbg) : null
+  if (attach === null || detach === null || sendCommand === null || on === null) {
+    return null
+  }
+  const isAttached = (): boolean => (typeof dbg.isAttached === 'function' ? dbg.isAttached() === true : false)
+  return {
+    attach: () => {
+      if (!isAttached()) attach('1.3')
+    },
+    detach: () => {
+      if (isAttached()) detach()
+    },
+    sendCommand: (method, params) => sendCommand(method, params ?? {}),
+    onMessage: (cb) => {
+      on('message', (...args: unknown[]) => {
+        const method = args[1]
+        if (typeof method === 'string') cb(method, args[2])
+      })
+    },
+    onDetach: (cb) => {
+      on('detach', () => cb())
+    }
+  }
+}
+
+export interface BrowserCdp {
+  onTabEvent(id: string, event: BrowserTabEvent): void
+  /** Фича-флаг: прокси поднимается/гасится вместе с ним (и с числом табов); await — порт готов. */
+  applyEnabled(enabled: boolean): Promise<void>
+  /** `localhost:PORT`; null — прокси не поднят (флаг выключен или табов нет). */
+  endpoint(): string | null
+  dispose(): void
+}
+
+export function createBrowserCdp(browser: BrowserService, options: CdpProxyOptions): BrowserCdp {
+  const proxy = new CdpProxyService(options)
+  proxy.createTab = (url) => browser.create(url)?.id ?? null
+  proxy.closeTab = (id) => browser.close(id)
+  const adapters = new WeakMap<object, CdpDebugger>()
+  let enabled = false
+  const preferredPort = Number(process.env['PIWRIGHT_BROWSER_CDP_PORT'] ?? '') || 0
+
+  const targetOf = (tabId: string): CdpProxyTarget => ({
+    id: tabId,
+    getUrl: () => browser.webContentsOf(tabId)?.getURL() ?? '',
+    getTitle: () => browser.webContentsOf(tabId)?.getTitle() ?? '',
+    debugger: () => {
+      const wc = browser.webContentsOf(tabId)
+      if (wc === null) return null
+      const raw = (wc as { debugger?: unknown }).debugger
+      if (raw === undefined || raw === null) return null
+      const cached = adapters.get(wc as object)
+      if (cached !== undefined) return cached
+      const created = debuggerAdapter(raw)
+      if (created === null) return null
+      adapters.set(wc as object, created)
+      return created
+    }
+  })
+
+  const sync = async (): Promise<void> => {
+    const tabs = browser.list()
+    if (enabled && tabs.length > 0 && !proxy.running) await proxy.start(preferredPort)
+    proxy.setTargets(tabs.map((tab) => targetOf(tab.id)))
+    if (!enabled || tabs.length === 0) proxy.stop()
+  }
+
+  return {
+    onTabEvent: () => {
+      void sync()
+    },
+    applyEnabled: async (value) => {
+      enabled = value
+      await sync()
+    },
+    endpoint: () => proxy.endpoint(),
+    dispose: () => proxy.dispose()
+  }
+}

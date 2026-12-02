@@ -37,6 +37,7 @@
   "devDependencies": {
     "@electron/rebuild": "^4.2.1",
     "@playwright/cli": "^0.1.25",
+    "playwright-core": "1.66.0-alpha-2026-11-18",
     "@types/node": "^26.6.6",
     "@types/pg": "^8.23.1",
     "@types/react": "^19.3.0",

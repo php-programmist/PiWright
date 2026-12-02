@@ -1,0 +1,267 @@
+import { describe, expect, it } from 'vitest'
+import http from 'node:http'
+import { chromium } from 'playwright-core'
+import { CdpProxyService, type CdpDebugger, type CdpProxyTarget } from '../src/main/browser/cdp-proxy'
+
+class FakePageDebugger implements CdpDebugger {
+  private listeners: ((method: string, params: unknown) => void)[] = []
+  private detachListeners: (() => void)[] = []
+  attached = 0
+  detached = 0
+  url: string
+  commands: { method: string; params: Record<string, unknown> | undefined }[] = []
+
+  constructor(
+    url = 'about:blank',
+    /** В Chromium id главного фрейма равен targetId — playwright на этом инварианте основывается. */
+    private readonly frameId = 'f1'
+  ) {
+    this.url = url
+  }
+
+  attach(): void {
+    this.attached += 1
+  }
+
+  detach(): void {
+    this.detached += 1
+  }
+
+  onMessage(cb: (method: string, params: unknown) => void): void {
+    this.listeners.push(cb)
+  }
+
+  onDetach(cb: () => void): void {
+    this.detachListeners.push(cb)
+  }
+
+  emit(method: string, params: unknown): void {
+    for (const listener of this.listeners) listener(method, params)
+  }
+
+  emitDetach(): void {
+    for (const listener of this.detachListeners) listener()
+  }
+
+  async sendCommand(method: string, params: Record<string, unknown> | undefined): Promise<unknown> {
+    this.commands.push({ method, params })
+    switch (method) {
+      case 'Page.navigate': {
+        const url = String(params?.['url'] ?? 'about:blank')
+        this.url = url
+        // Макротаск: ответ Page.navigate должен дойти до клиента раньше событий —
+        // playwright ставит барьер 'load' только после ответа. Жизненный цикл — через
+        // Page.lifecycleEvent (его слушает chromium-сессия playwright 1.66).
+        setTimeout(() => {
+          this.emit('Page.frameNavigated', { frame: { id: this.frameId, loaderId: 'l1', url } })
+          this.emit('Page.lifecycleEvent', { frameId: this.frameId, name: 'DOMContentLoaded', timestamp: 1 })
+          this.emit('Page.lifecycleEvent', { frameId: this.frameId, name: 'load', timestamp: 2 })
+          this.emit('Page.loadEventFired', { frameId: this.frameId, timestamp: 2 })
+        }, 0)
+        return { frameId: this.frameId, loaderId: 'l1' }
+      }
+      case 'Page.getFrameTree':
+      case 'Page.getResourceTree':
+        return {
+          frameTree: { frame: { id: this.frameId, loaderId: 'l1', url: this.url, mimeType: 'text/html' }, childFrames: [] }
+        }
+      case 'Target.getTargetInfo':
+        // Инвариант Chromium: id главного фрейма == targetId.
+        return { targetInfo: { targetId: this.frameId } }
+      case 'Page.addScriptToEvaluateOnNewDocument':
+        return { identifier: 's1' }
+      case 'Runtime.enable':
+        // playwright мапит console-события на execution context — регистрируем дефолтный.
+        setTimeout(() => {
+          this.emit('Runtime.executionContextCreated', {
+            context: { id: 1, name: '', origin: this.url, auxData: { frameId: this.frameId, isDefault: true } }
+          })
+        }, 0)
+        return {}
+      case 'Runtime.evaluate':
+        return { result: { type: 'string', value: 'ok' } }
+      default:
+        return {}
+    }
+  }
+}
+
+interface FakeTab {
+  id: string
+  debugger: FakePageDebugger
+}
+
+function fakeTarget(tab: FakeTab): CdpProxyTarget {
+  return {
+    id: tab.id,
+    getUrl: () => tab.debugger.url,
+    getTitle: () => `Title of ${tab.id}`,
+    debugger: () => tab.debugger
+  }
+}
+
+function harness(initialUrls: string[] = ['https://example.com/start']) {
+  const tabs: FakeTab[] = initialUrls.map((url, index) => ({ id: `target-${index}`, debugger: new FakePageDebugger(url, `target-${index}`) }))
+  const proxy = new CdpProxyService({
+    appVersion: '0.8.1',
+    product: 'Chrome/142.0.0.0',
+    userAgent: 'Mozilla/5.0 PiWright/0.8.1 Chrome/142.0.0.0',
+    jsVersion: 'V8/13.4'
+  })
+  let counter = tabs.length
+  proxy.createTab = (url) => {
+    const id = `target-${counter}`
+    const tab: FakeTab = { id, debugger: new FakePageDebugger(url, id) }
+    counter += 1
+    tabs.push(tab)
+    proxy.setTargets(tabs.map(fakeTarget))
+    return tab.id
+  }
+  proxy.closeTab = (id) => {
+    const index = tabs.findIndex((t) => t.id === id)
+    if (index < 0) return
+    tabs.splice(index, 1)
+    proxy.setTargets(tabs.map(fakeTarget))
+  }
+  proxy.setTargets(tabs.map(fakeTarget))
+  return { proxy, tabs }
+}
+
+async function startProxy(initialUrls?: string[]): Promise<{ proxy: CdpProxyService; tabs: FakeTab[]; port: number }> {
+  const { proxy, tabs } = harness(initialUrls)
+  const started = await proxy.start()
+  expect(started).toBe(true)
+  const endpoint = proxy.endpoint()
+  expect(endpoint).not.toBeNull()
+  return { proxy, tabs, port: Number(endpoint!.split(':')[1]) }
+}
+
+describe('CdpProxyService HTTP endpoints', () => {
+  it('serves /json/version with a webSocketDebuggerUrl', async () => {
+    const { proxy, port } = await startProxy()
+    const res = await fetch(`http://localhost:${port}/json/version`)
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as Record<string, unknown>
+    expect(body['Browser']).toBe('PiWright/0.8.1')
+    expect(body['Protocol-Version']).toBe('1.3')
+    expect(String(body['webSocketDebuggerUrl']).startsWith(`ws://localhost:${port}/devtools/browser/`)).toBe(true)
+    proxy.dispose()
+  })
+
+  it('serves /json/list with page targets', async () => {
+    const { proxy, port } = await startProxy(['https://a.example/', 'https://b.example/'])
+    const res = await fetch(`http://localhost:${port}/json/list`)
+    const list = (await res.json()) as Array<Record<string, unknown>>
+    expect(list).toHaveLength(2)
+    expect(list[0]['type']).toBe('page')
+    expect(list[0]['url']).toBe('https://a.example/')
+    expect(list[0]['title']).toBe('Title of target-0')
+    expect(String(list[0]['webSocketDebuggerUrl'])).toContain('/devtools/page/target-0')
+    proxy.dispose()
+  })
+
+  it('rejects non-loopback Host headers (DNS rebinding guard)', async () => {
+    const { proxy, port } = await startProxy()
+    // undici fetch перезаписывает Host — проверяем raw-запросом.
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = http.request({ host: 'localhost', port, path: '/json/version', headers: { Host: 'evil.example:1337' } }, (res) => {
+        res.resume()
+        resolve(res.statusCode ?? 0)
+      })
+      req.on('error', reject)
+      req.end()
+    })
+    expect(status).toBe(403)
+    proxy.dispose()
+  })
+
+  it('creates and closes tabs over /json/new and /json/close', async () => {
+    const { proxy, tabs, port } = await startProxy()
+    const res = await fetch(`http://localhost:${port}/json/new?url=https://new.example/`)
+    expect(res.status).toBe(200)
+    const entry = (await res.json()) as Record<string, unknown>
+    expect(tabs).toHaveLength(2)
+    expect(entry['id']).toBe(tabs[1].id)
+    expect(tabs[1].debugger.url).toBe('https://new.example/')
+    const close = await fetch(`http://localhost:${port}/json/close/${tabs[1].id}`)
+    expect(close.status).toBe(200)
+    expect(tabs).toHaveLength(1)
+    proxy.dispose()
+  })
+})
+
+describe('CdpProxyService over playwright-core connectOverCDP', () => {
+  it('connects, sees the existing page and navigates it', { timeout: 30_000 }, async () => {
+    const { proxy, tabs, port } = await startProxy()
+    const browser = await chromium.connectOverCDP(`http://localhost:${port}`)
+    const context = browser.contexts()[0]
+    expect(context).toBeDefined()
+    const pages = context.pages()
+    expect(pages).toHaveLength(1)
+    const page = pages[0]
+    await page.goto('https://example.com/other')
+    expect(page.url()).toBe('https://example.com/other')
+    // attach #1 — резолв настоящего targetId, #2 — сессия playwright.
+    expect(tabs[0].debugger.attached).toBeGreaterThanOrEqual(1)
+    expect(tabs[0].debugger.commands.some((c) => c.method === 'Page.navigate' && c.params?.['url'] === 'https://example.com/other')).toBe(true)
+    await browser.close()
+    // Browser.close синтетический: прокси и цели живут.
+    expect(proxy.running).toBe(true)
+    expect(tabs[0].debugger.detached).toBeGreaterThanOrEqual(1)
+    proxy.dispose()
+  })
+
+  it('creates a page through Target.createTarget and navigates it', { timeout: 30_000 }, async () => {
+    const { proxy, tabs, port } = await startProxy()
+    const browser = await chromium.connectOverCDP(`http://localhost:${port}`)
+    const context = browser.contexts()[0]
+    const page = await context.newPage()
+    expect(tabs).toHaveLength(2)
+    await page.goto('https://created.example/page')
+    expect(page.url()).toBe('https://created.example/page')
+    await browser.close()
+    proxy.dispose()
+  })
+
+  it('forwards debugger events to the client session', { timeout: 30_000 }, async () => {
+    const { proxy, tabs, port } = await startProxy()
+    const browser = await chromium.connectOverCDP(`http://localhost:${port}`)
+    const page = browser.contexts()[0].pages()[0]
+    const messages: string[] = []
+    page.on('console', (message) => messages.push(message.text()))
+    tabs[0].debugger.emit('Runtime.consoleAPICalled', {
+      type: 'log',
+      args: [{ type: 'string', value: 'hello-from-page' }],
+      executionContextId: 1,
+      timestamp: 1
+    })
+    await expect
+      .poll(() => messages, { timeout: 5000 })
+      .toContain('hello-from-page')
+    await browser.close()
+    proxy.dispose()
+  })
+
+  it('notifies the client when a tab closes and detaches its debugger', { timeout: 30_000 }, async () => {
+    const { proxy, tabs, port } = await startProxy(['https://a.example/', 'https://b.example/'])
+    const browser = await chromium.connectOverCDP(`http://localhost:${port}`)
+    const context = browser.contexts()[0]
+    expect(context.pages()).toHaveLength(2)
+    const closed = new Promise<string>((resolve) => context.pages()[1].on('close', () => resolve('closed')))
+    const closedDebugger = tabs[1].debugger
+    proxy.closeTab!(tabs[1].id)
+    await expect(closed, 'second page should fire close').resolves.toBe('closed')
+    expect(closedDebugger.detached).toBe(1)
+    expect(context.pages()).toHaveLength(1)
+    await browser.close()
+    proxy.dispose()
+  })
+
+  it('stops serving after dispose', async () => {
+    const { proxy, port } = await startProxy()
+    proxy.dispose()
+    expect(proxy.running).toBe(false)
+    expect(proxy.endpoint()).toBeNull()
+    await expect(fetch(`http://localhost:${port}/json/version`)).rejects.toThrow()
+  })
+})

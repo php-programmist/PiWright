@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { buildNativeSpec } from '../src/main/pi/backends/native'
-import { buildWslSpec } from '../src/main/pi/backends/wsl'
+import { buildWslSpec, buildWslBashCommand } from '../src/main/pi/backends/wsl'
 import { buildSshSpec } from '../src/main/pi/backends/ssh'
 import { sessionFileFromArgs } from '../src/main/pi/pi-args'
 import { spawnFromSpec } from '../src/main/pi/backends/spawn'
@@ -28,6 +28,29 @@ describe('spawn specs', () => {
     expect(spec.mode).toBe('wsl')
     expect(spec.wsl).toEqual({ distro: 'Ubuntu', cwd: '/home/u/proj' })
     expect(spec.cwd).toBe('\\\\wsl.localhost\\Ubuntu\\home\\u\\proj')
+  })
+
+  it('native spec merges request env over the process environment', () => {
+    const spec = buildNativeSpec('C:\\tools\\pi.cmd', { ...REQ, env: { PIWRIGHT_BROWSER_CDP: 'localhost:9223' } })
+    expect(spec.env?.['PIWRIGHT_BROWSER_CDP']).toBe('localhost:9223')
+    expect(spec.env?.['PATH']).toContain('C:\\tools')
+    const specNoEnv = buildNativeSpec('C:\\tools\\pi.cmd', REQ)
+    expect(specNoEnv.env?.['PIWRIGHT_BROWSER_CDP']).toBeUndefined()
+  })
+
+  it('wsl spec carries request env and the command gets export prefixes', async () => {
+    const spec = await buildWslSpec('Ubuntu', '/home/u/.local/bin/pi', {
+      cwd: '\\\\wsl.localhost\\Ubuntu\\home\\u\\proj',
+      args: ['--mode', 'rpc'],
+      env: { PIWRIGHT_BROWSER_CDP: "it's:9223", PLAYWRIGHT_MCP_CDP_ENDPOINT: 'http://localhost:9223' }
+    })
+    expect(spec.env).toEqual({ PIWRIGHT_BROWSER_CDP: "it's:9223", PLAYWRIGHT_MCP_CDP_ENDPOINT: 'http://localhost:9223' })
+    const command = buildWslBashCommand(spec)
+    expect(command).toContain("export PIWRIGHT_BROWSER_CDP='it'\\''s:9223'; ")
+    expect(command).toContain("export PLAYWRIGHT_MCP_CDP_ENDPOINT='http://localhost:9223'; ")
+    expect(command.endsWith("'/home/u/.local/bin/pi' '--mode' 'rpc'")).toBe(true)
+    const plain = buildWslBashCommand({ env: null, piPath: '/pi', args: [] })
+    expect(plain).toBe("'/pi'")
   })
 
   it('ssh spec carries the server and the secret in memory only', () => {
