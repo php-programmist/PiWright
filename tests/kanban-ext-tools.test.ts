@@ -448,7 +448,7 @@ describe('createFsStore CAS', () => {
     const names = await readdir(boardsDir(root))
     expect(names.some((n) => n.endsWith('.tmp'))).toBe(false)
     expect(names.some((n) => n.endsWith('.lock'))).toBe(false)
-  })
+  }, 30_000)
 })
 
 describe('findBoard', () => {

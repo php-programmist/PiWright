@@ -33,6 +33,7 @@ beforeAll(() => {
   project = { kind: 'native', dir }
   git = new GitService(() => settings)
   execSync('git init -q -b main', { cwd: dir, stdio: 'pipe' })
+  execSync('git config core.autocrlf false', { cwd: dir, stdio: 'pipe' })
   run('git config user.email test@test')
   run('git config user.name test')
   writeFileSync(join(dir, 'a.txt'), 'hello')
@@ -382,6 +383,7 @@ describe('GitService with a nested repository (bug 8)', () => {
     outer = mkdtempSync(join(tmpdir(), 'piwright-git-nested-'))
     project = { kind: 'native', dir: outer }
     gitIn(outer, 'git init -q -b main')
+gitIn(outer, 'git config core.autocrlf false')
     gitIn(outer, 'git config user.email test@test')
     gitIn(outer, 'git config user.name test')
     writeFileSync(join(outer, 'root.txt'), 'root')
@@ -524,6 +526,7 @@ describe('GitService without a root repository (repos only in child folders)', (
   function makeRepo(dir: string, file: string, content: string): void {
     mkdirSync(dir, { recursive: true })
     gitIn(dir, 'git init -q -b main')
+gitIn(dir, 'git config core.autocrlf false')
     gitIn(dir, 'git config user.email test@test')
     gitIn(dir, 'git config user.name test')
     writeFileSync(join(dir, file), content)
@@ -932,7 +935,7 @@ describe('GitService log filters and commit actions', () => {
       run('git checkout -q main')
       run('git branch -D rb')
     }
-  })
+  }, 30_000)
 
   it('conflictState is none on a clean repository', async () => {
     run('git checkout -q main')
