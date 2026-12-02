@@ -27,7 +27,8 @@
 - Live tok/s during streaming, turn timer, per-bucket context token breakdown popover
 - **Prompt editing with fork**: edit a sent prompt and fork the session from that point, after any agent reply
 - **Rewind**: roll back to any assistant answer — the session forks to a new branch and the working directory is restored from a snapshot taken before the next prompt (current state saved to git stash as a safety net)
-- **Built-in `/loop`**: run the agent in iterations with an exit condition, `loop_stop` tool, loop flags in session names and icons; loops survive session detach/attach and app restart, a turn ending with a model error stops the loop; loops restored after a restart start paused and resume manually
+- **Built-in `/loop`**: run the agent in iterations with an exit condition, `loop_stop` tool, loop flags in session names and icons; loops survive session detach/attach and app restart, a turn ending with a model error stops the loop; loops restored after a restart start paused and resume manually; Stop pauses the loop instead of letting it continue
+- **Handoff**: transfer a task to a new linked session with model, thinking level and project choice
 - Per-call diff tab for edit and write tool blocks
 - Interactive question cards (ask_question) with options, free-text answers and multi-select; choices and drafts persist across tab switches
 - **Retry banner**: when pi auto-retries a failed request, a banner shows the countdown with Cancel and Retry now actions
@@ -80,7 +81,9 @@
 - Checkboxes for mass actions: stage, unstage, rollback or delete several files at once
 - Branch popup in IDE style: search, create, checkout, rename, delete, pin branches to the top; push/force-push and pull (rebase / merge / fast-forward) per branch with ahead/behind arrows
 - **Resolve Conflicts dialog** after a failed pull/rebase/merge: Yours/Theirs per file, resolve with AI, Continue/Abort; rebase items in the branch submenu
-- Multi-repository support: Git panel and Git Log show changes from all nested repositories, with an optional group-by-repository view
+- Repository selector for projects with nested or child-only repos — in the Git panel and the app header, persisted per project; Push shows a dropdown with unpushed commits
+- Amend mode for commits; Checkout Problem dialog when a checkout is blocked by local changes
+- Open a file from a diff: F4, header button or Git Log file context menu
 
 ![Git Log dock with branch graph](docs/screenshots/git-log-dock.png)
 
@@ -89,7 +92,8 @@
 - File browser with Monaco editor, soft wrap toggle
 - "Show in folder" context menu item opens the file or folder in the system file manager
 - Markdown files: Obsidian-style live preview — click a block to edit the source, everything else renders; Source toggle switches to plain text
-- Drag a file or folder row into the prompt to insert its @path
+- Drag a file or folder row into the prompt to insert its @path; drag&drop move of files and folders in the tree
+- HTTP client for `.http` files (JetBrains format) with env files resolved relative to the .http file
 
 ![Markdown live preview in the file tab](docs/screenshots/files-markdown.png)
 
@@ -106,6 +110,19 @@
 - Multiple tabs, renameable, restored after restart; cmd profile, copy selection to clipboard
 
 ![Terminal dock](docs/screenshots/terminal.png)
+
+### Deploy
+
+- Remote host panel for SSH projects (PHPStorm Remote Host style): automatic SFTP deployment of changed files on save and on turn end, remote file tree, edit a remote file in an editor tab with save-upload
+- Remote file operations: upload/download here, permissions, cut/copy/paste, compare with local
+- Folder compare sync tab: one-sided/differing files grouped by folder, symlink resolution, apply in both directions
+- Per-target sync exclusions (with sensible defaults), file transfer log dock panel
+
+### Browser
+
+- Built-in browser panel: tabs, address bar, per-profile visit history with Chrome-style address bar autocomplete, closed-tab reopen (Ctrl+Shift+T)
+- Named profiles with cookie import (Netscape, JSON, Chrome/Edge) and per-project default profile
+- CDP proxy exposes browser tools to the agent (navigate, click, fill, snapshot, screenshot); optionally the agent can open the panel itself
 
 ### Models, MCP and skills
 
