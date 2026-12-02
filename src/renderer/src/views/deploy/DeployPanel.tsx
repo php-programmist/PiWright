@@ -421,13 +421,14 @@ function TargetNode({ target, serverName, onMenu }: {
   const t = useT()
   const project = useCenterProject()
   const testResult = useDeployStore((s) => s.panelTests[target.id])
-  const [open, setOpen] = useState(false)
+  const open = useDeployStore((s) => s.openTargets[target.id] === true)
   const root = useDeployStore((s) => s.roots[target.id] ?? defaultRoot(target.mappings))
   const toggleOpen = (): void => {
-    if (!open && root !== null && useDeployStore.getState().tree[target.id]?.[root] === undefined) {
+    const next = !open
+    useDeployStore.getState().setTargetOpen(target.id, next)
+    if (next && root !== null && useDeployStore.getState().tree[target.id]?.[root] === undefined) {
       void useDeployStore.getState().reloadDir(target, root)
     }
-    setOpen(!open)
   }
   return (
     <>

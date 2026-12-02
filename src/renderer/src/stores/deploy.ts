@@ -48,6 +48,7 @@ function pruneTree(targets: DeployTargetEntry[]): void {
   const state = useDeployStore.getState()
   const tree = { ...state.tree }
   const expanded = { ...state.expanded }
+  const openTargets = { ...state.openTargets }
   let changed = false
   for (const id of Object.keys(tree)) {
     if (!alive.has(id)) {
@@ -61,6 +62,12 @@ function pruneTree(targets: DeployTargetEntry[]): void {
       changed = true
     }
   }
+  for (const id of Object.keys(openTargets)) {
+    if (!alive.has(id)) {
+      delete openTargets[id]
+      changed = true
+    }
+  }
   const remoteFiles = { ...state.remoteFiles }
   for (const key of Object.keys(remoteFiles)) {
     if (!alive.has(key.split('\u0000')[0] ?? '')) {
@@ -68,7 +75,7 @@ function pruneTree(targets: DeployTargetEntry[]): void {
       changed = true
     }
   }
-  if (changed) useDeployStore.setState({ tree, expanded, remoteFiles })
+  if (changed) useDeployStore.setState({ tree, expanded, openTargets, remoteFiles })
 }
 
 interface DeployState {
@@ -95,6 +102,9 @@ interface DeployState {
   /** Дерево файлов: targetId → абсолютный remote-путь каталога → список. */
   tree: Record<string, Record<string, RemoteDirState>>
   expanded: Record<string, Record<string, boolean>>
+  /** Раскрытая цель (шеврон уровня подключения) — переживает переключение панелей. */
+  openTargets: Record<string, boolean>
+  setTargetOpen: (targetId: string, open: boolean) => void
   /** Содержимое открытых удалённых файлов: targetId\0path → состояние. */
   remoteFiles: Record<string, RemoteFileState>
   /** Буфер Cut/Copy (вставка только в тот же таргет). */
@@ -154,6 +164,9 @@ export const useDeployStore = create<DeployState>((set, get) => ({
 
   tree: {},
   expanded: {},
+  openTargets: {},
+  setTargetOpen: (targetId, open) =>
+    set((state) => ({ openTargets: { ...state.openTargets, [targetId]: open } })),
   remoteFiles: {},
 
   clipboard: null,
