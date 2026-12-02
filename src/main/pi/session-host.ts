@@ -22,6 +22,7 @@ import { ensureHandoffExtension } from './handoff-extension'
 import { ensureLoopStopExtension } from './loop-stop-extension'
 import { ensureModelsRefreshExtension, MODELS_REFRESH_COMMAND } from './models-refresh-extension'
 import { ensureKanbanExtension } from './kanban-extension'
+import { ensureBrowserExtension } from './browser-extension'
 import { ensureSubagentBridgeExtension } from './subagent-bridge-extension'
 import { readAttachmentImages } from '../attachments/attachments'
 import { runHandshake, decodeSessionTokens, decodeCommands, decodeModel, dataObject } from './handshake'
@@ -106,7 +107,8 @@ function ensurePiwrightExtensions(project: ProjectEntry, settings: Settings): Pr
     ensureModelsRefreshExtension(project, settings),
     ensureSubagentBridgeExtension(project, settings),
     ...(settings.loopsEnabled ? [ensureLoopStopExtension(project, settings)] : []),
-    ...(settings.kanbanEnabled ? [ensureKanbanExtension(project, settings)] : [])
+    ...(settings.kanbanEnabled ? [ensureKanbanExtension(project, settings)] : []),
+    ...(settings.browserEnabled ? [ensureBrowserExtension(project, settings)] : [])
   ]
   return Promise.all(extensions)
 }

@@ -20,6 +20,7 @@
     "src/preload/**/*.ts",
     "src/shared/**/*.ts",
     "resources/kanban/lib/**/*.ts",
+    "resources/browser/lib/**/*.ts",
   "resources/handoff/lib/**/*.ts",
   "src/renderer/src/lib/handoff.ts",
     "src/renderer/src/stores/chat.ts",
