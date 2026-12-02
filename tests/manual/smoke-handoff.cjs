@@ -70,6 +70,13 @@ async function main() {
   check('modal states text is an instruction', hint.toLowerCase().includes('instruction'), hint)
   const instruction = 'Hand off the pong task: the new session must reply with exactly one word, pong'
   await page.locator('.handoff-prompt').fill(instruction)
+  // Явный уровень thinking в модалке — отличный от текущего в родителе: он должен переехать в ребёнка
+  const parentLevel = await page.evaluate(() => document.querySelector('.thinking-button span')?.textContent?.trim() ?? '')
+  const levelSelect = page.locator('.handoff-box select.model-select').nth(1)
+  const levelOptions = await levelSelect.locator('option').evaluateAll((os) => os.map((o) => o.value))
+  const chosenLevel = levelOptions.find((v) => v.length > 0 && v !== parentLevel) ?? ''
+  if (chosenLevel.length > 0) await levelSelect.selectOption(chosenLevel)
+  check('explicit thinking level picked in modal', chosenLevel.length > 0, `parent=${parentLevel} chosen=${chosenLevel}`)
   const overflow = await page.evaluate(() => {
     const box = document.querySelector('.handoff-box')
     return box !== null ? box.scrollWidth - box.clientWidth : -1
@@ -128,6 +135,21 @@ async function main() {
     { timeout: 180000 }
   )
   check('new session answered pong', true)
+
+  // Уровень thinking из модалки применён к новой сессии (иначе main подставляет запомненный за моделью)
+  let childLevel = ''
+  for (let i = 0; i < 15 && childLevel.length === 0; i++) {
+    await page.waitForTimeout(2000)
+    childLevel = await page.evaluate(
+      (parent) => {
+        const el = document.querySelector('.thinking-button span')
+        const text = el !== null ? el.textContent?.trim() ?? '' : ''
+        return text.length > 0 && text !== parent ? text : ''
+      },
+      parentLevel
+    )
+  }
+  check('child session thinking level matches the modal choice', childLevel.length > 0, `parent=${parentLevel} child=${childLevel}`)
 
   // Линидж: самый свежий файл сессии проекта в заголовке несёт parentSession
   const fs = require('node:fs')

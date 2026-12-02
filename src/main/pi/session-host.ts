@@ -492,7 +492,7 @@ export class SessionHost {
       if (this.desiredModel !== null && this.desiredModel !== modelKey(handshake.model)) {
         // Модели нет в каталоге этого бэкенда (выбор из другого) — оставляем дефолт pi.
         if (handshake.models.some((m) => `${m.provider}/${m.id}` === this.desiredModel)) {
-          await this.applyModelKey(this.desiredModel)
+          await this.applyModelKey(this.desiredModel, this.desiredThinkingLevel)
         }
       }
       // Handshake gated the level against the default model's levels; after a model
@@ -978,8 +978,9 @@ export class SessionHost {
     return result
   }
 
-  /** set_model + обновить handshake/контекстное окно + перечитать уровни thinking. */
-  private async applyModelKey(key: string): Promise<PromptResult> {
+  /** set_model + обновить handshake/контекстное окно + перечитать уровни thinking.
+   *  explicitLevel (handoff) — уровень, выбранный для этой модели явно: он важнее запомненного. */
+  private async applyModelKey(key: string, explicitLevel?: string | null): Promise<PromptResult> {
     const conn = this.conn
     if (conn === null || !conn.running || this.handshake === null) return { ok: false, error: 'pi connection is not running' }
     const model = this.handshake.models.find((m) => `${m.provider}/${m.id}` === key)
@@ -996,8 +997,12 @@ export class SessionHost {
         if (this.translator !== null) this.translator.contextWindow = model.contextWindow
       }
       await this.refreshThinkingState()
-      // pi при смене модели клампит уровень — возвращаем уровень, ранее выбранный для этой модели.
-      const remembered = this.getSettings().thinkingLevelByModel?.[key]
+      // pi при смене модели клампит уровень — возвращаем явный (handoff), иначе ранее выбранный для этой модели.
+      const explicit = explicitLevel !== undefined && explicitLevel !== null ? explicitLevel : null
+      const remembered =
+        explicit !== null && this.handshake !== null && this.handshake.thinkingLevels.includes(explicit)
+          ? explicit
+          : this.getSettings().thinkingLevelByModel?.[key]
       if (
         this.handshake !== null &&
         typeof remembered === 'string' &&
