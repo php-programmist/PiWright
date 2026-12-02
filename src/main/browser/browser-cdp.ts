@@ -49,9 +49,11 @@ export function debuggerAdapter(raw: unknown): CdpDebugger | null {
 
 export interface BrowserCdp {
   onTabEvent(id: string, event: BrowserTabEvent): void
-  /** Фича-флаг: прокси поднимается/гасится вместе с ним (и с числом табов); await — порт готов. */
+  /** Фича-флаг: прокси поднимается/гасится вместе с ним; await — порт готов. */
   applyEnabled(enabled: boolean): Promise<void>
-  /** `localhost:PORT`; null — прокси не поднят (флаг выключен или табов нет). */
+  /** `localhost:PORT`; null — прокси не поднят (флаг выключен). Табов может не быть —
+   *  агент создаёт их сам через /json/new (Target.createTarget), env сессии не должен
+   *  зависеть от того, открыл ли пользователь вкладку до спавна. */
   endpoint(): string | null
   dispose(): void
 }
@@ -82,11 +84,14 @@ export function createBrowserCdp(browser: BrowserService, options: CdpProxyOptio
     }
   })
 
+  // Прокси жив при включённом флаге независимо от табов: env PIWRIGHT_BROWSER_CDP
+  // инъектируется в сессию только на спавне, и сессия, заспавненная до открытия первой
+  // вкладки, иначе никогда не получила бы доступ к браузеру.
   const sync = async (): Promise<void> => {
     const tabs = browser.list()
-    if (enabled && tabs.length > 0 && !proxy.running) await proxy.start(preferredPort)
+    if (enabled && !proxy.running) await proxy.start(preferredPort)
     proxy.setTargets(tabs.map((tab) => targetOf(tab.id)))
-    if (!enabled || tabs.length === 0) proxy.stop()
+    if (!enabled) proxy.stop()
   }
 
   return {

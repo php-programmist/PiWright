@@ -59,9 +59,12 @@ interface FakeCdp {
 
 const servers: http.Server[] = []
 
-function startFakeCdp(): Promise<FakeCdp> {
+function startFakeCdp(options?: { empty?: boolean }): Promise<FakeCdp> {
   const commands: Command[] = []
   let ws: WsConnection | null = null
+  const pages: Array<Record<string, unknown>> = options?.empty
+    ? []
+    : [{ id: 'target-1', type: 'page', title: 'Example', url: 'https://example.com/' }]
   const emit = (method: string, params: Record<string, unknown>, sessionId?: string): void => {
     ws?.send(JSON.stringify(sessionId === undefined ? { method, params } : { method, params, sessionId }))
   }
@@ -80,7 +83,14 @@ function startFakeCdp(): Promise<FakeCdp> {
     }
     if (path === '/json/list') {
       res.writeHead(200, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify([{ id: 'target-1', type: 'page', title: 'Example', url: 'https://example.com/' }]))
+      res.end(JSON.stringify(pages))
+      return
+    }
+    if (path === '/json/new') {
+      const url = new URL(req.url ?? '/', 'http://localhost').searchParams.get('url') ?? 'about:blank'
+      pages.push({ id: `target-${pages.length + 1}`, type: 'page', title: '', url })
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(pages[pages.length - 1]))
       return
     }
     res.writeHead(404).end()
@@ -151,8 +161,8 @@ function startFakeCdp(): Promise<FakeCdp> {
   })
 }
 
-async function withFakeCdp(): Promise<FakeCdp> {
-  const fake = await startFakeCdp()
+async function withFakeCdp(options?: { empty?: boolean }): Promise<FakeCdp> {
+  const fake = await startFakeCdp(options)
   servers.push(fake.server)
   process.env['PIWRIGHT_BROWSER_CDP'] = `localhost:${fake.port}`
   resetBrowserConnection()
@@ -234,5 +244,12 @@ describe('browser tools against fake CDP', () => {
     resetBrowserConnection()
     const result = await browserSnapshot()
     expect(result.text).toContain('PIWRIGHT_BROWSER_CDP is not set')
+  })
+
+  it('tools auto-create a tab when the proxy has no pages', async () => {
+    const fake = await withFakeCdp({ empty: true })
+    const result = await browserNavigate({ url: 'https://example.com/late' })
+    expect(result.text).toContain('Title: Example')
+    expect(fake.commands.find((c) => c.method === 'Page.navigate')?.params['url']).toBe('https://example.com/late')
   })
 })

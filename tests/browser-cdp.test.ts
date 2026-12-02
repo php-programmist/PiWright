@@ -152,7 +152,7 @@ describe('debuggerAdapter', () => {
 })
 
 describe('createBrowserCdp', () => {
-  it('endpoint is null while disabled or without tabs', async () => {
+  it('endpoint is null while disabled, non-null while enabled even without tabs', async () => {
     const { service, cdp } = harness()
     await cdp.applyEnabled(false)
     service.create('https://example.com')
@@ -183,13 +183,16 @@ describe('createBrowserCdp', () => {
     cdp.dispose()
   })
 
-  it('stops the proxy when the last tab closes', async () => {
+  it('proxy survives closing the last tab (agent may create tabs via /json/new)', async () => {
     const { service, cdp } = harness()
     await cdp.applyEnabled(true)
     const tab = service.create('https://example.com')!
     await vi.waitFor(() => expect(cdp.endpoint()).not.toBeNull())
     service.close(tab.id)
-    expect(cdp.endpoint()).toBeNull()
+    expect(cdp.endpoint()).not.toBeNull()
+    const port = Number(cdp.endpoint()!.split(':')[1])
+    const list = (await (await fetch(`http://localhost:${port}/json/list`)).json()) as unknown[]
+    expect(list).toHaveLength(0)
     cdp.dispose()
   })
 

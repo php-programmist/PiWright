@@ -34,8 +34,15 @@ describe('spawn specs', () => {
     const spec = buildNativeSpec('C:\\tools\\pi.cmd', { ...REQ, env: { PIWRIGHT_BROWSER_CDP: 'localhost:9223' } })
     expect(spec.env?.['PIWRIGHT_BROWSER_CDP']).toBe('localhost:9223')
     expect(spec.env?.['PATH']).toContain('C:\\tools')
-    const specNoEnv = buildNativeSpec('C:\\tools\\pi.cmd', REQ)
-    expect(specNoEnv.env?.['PIWRIGHT_BROWSER_CDP']).toBeUndefined()
+    // Герметично к харнессу: сам тест-раннер может быть запущен из pi-сессии с браузерным env.
+    const saved = process.env['PIWRIGHT_BROWSER_CDP']
+    delete process.env['PIWRIGHT_BROWSER_CDP']
+    try {
+      const specNoEnv = buildNativeSpec('C:\\tools\\pi.cmd', REQ)
+      expect(specNoEnv.env?.['PIWRIGHT_BROWSER_CDP']).toBeUndefined()
+    } finally {
+      if (saved !== undefined) process.env['PIWRIGHT_BROWSER_CDP'] = saved
+    }
   })
 
   it('wsl spec carries request env and the command gets export prefixes', async () => {

@@ -4,6 +4,13 @@
  *  navigate/click/fill/snapshot/screenshot, refs элементов — из последнего snapshot. */
 import { CdpConnection, listPages, waitForEvent } from './cdp'
 
+/** Endpoint HTTP-вызова (listPages/createTab); WS-часть — CdpConnection. */
+async function createTab(endpoint: string, url: string): Promise<void> {
+  const res = await fetch(`http://${endpoint}/json/new?url=${encodeURIComponent(url)}`, { method: 'PUT' })
+  if (!res.ok) throw new Error(`Could not create a browser tab (HTTP ${res.status})`)
+  await res.json()
+}
+
 export interface BrowserToolResult {
   text: string
   details?: Record<string, unknown>
@@ -47,7 +54,9 @@ let state: BrowserState | null = null
 function readEndpoint(): string {
   const endpoint = process.env['PIWRIGHT_BROWSER_CDP']
   if (endpoint === undefined || endpoint.length === 0) {
-    throw new Error('PIWRIGHT_BROWSER_CDP is not set — the browser feature is disabled or the browser panel is closed.')
+    throw new Error(
+      'PIWRIGHT_BROWSER_CDP is not set — the browser feature is disabled, or this session was started before it was enabled (create a new session).'
+    )
   }
   return endpoint
 }
@@ -78,9 +87,15 @@ function isConnectionError(err: unknown): boolean {
 async function acquire(): Promise<BrowserState> {
   if (state !== null) return state
   const endpoint = readEndpoint()
-  const pages = await listPages(endpoint)
+  let pages = await listPages(endpoint)
   if (pages.length === 0) {
-    throw new Error('No browser tabs are open — open the browser panel and add a tab first.')
+    // Табов нет — создаём сами (прокси умеет /json/new): сессия может быть заспавнена
+    // до того, как пользователь открыл панель и добавил вкладку.
+    await createTab(endpoint, 'about:blank')
+    pages = await listPages(endpoint)
+    if (pages.length === 0) {
+      throw new Error('No browser tabs are open and creating one failed — open the browser panel and add a tab first.')
+    }
   }
   const conn = await CdpConnection.connect(endpoint)
   const attached = await conn.send('Target.attachToTarget', { targetId: pages[0].id, flatten: true })
