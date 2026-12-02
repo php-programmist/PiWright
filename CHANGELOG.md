@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.9.0 (2026-12-02)
+
+### Added
+- In-app browser panel: tabs, address bar with Chrome-style autocomplete over visit history, per-profile visit history, closed-tab reopen (Ctrl+Shift+T), named profiles with cookie import (Netscape/JSON/Chrome), CDP proxy exposing browser tools to the agent (navigate/click/fill/snapshot/screenshot), and an optional setting letting the agent open the panel itself (37ecffd, fa56db5, a5d1286, 5ba0c5d, 5b17cff, 48a66a9, 5a3e46e)
+- Deploy panel: remote host file tree with automatic SFTP deployment, remote file editing with save-upload, remote file operations (upload/download/permissions/cut/copy/paste/compare), folder compare sync tab with folder grouping and symlink resolution, per-target sync exclusions, file transfer log dock panel, fast WSL change detection via find inside the distro (2b18ced, a6f9f36, b99d0c8, b56a61e, 972cd41, 5f84247, b0cf9ed)
+- HTTP client for .http files (JetBrains format) with env files resolved relative to the .http file (61a5213)
+- Handoff: transfer a task to a new linked session with model, thinking level and project choice (d22e22e)
+- Git: repository selector for projects with nested or child-only repos — in the git panel and the app header, persisted per project (451d884)
+- Files panel: drag&drop move of files and folders (fbb1c04)
+- Git panel: amend mode for commits (a598320)
+- Git: Checkout Problem dialog on blocked checkout (35ccd56)
+- Lazy project loading on startup (c7f9345)
+
+### Changed
+- Loop: user Stop pauses the loop instead of letting it continue (58a60aa)
+- Active branch shown first in the header branch selector (e71229e)
+- Open file from diff: F4, header button, GitLog file context menu (e6076d9)
+
+### Fix
+- Error banner and inline error entries no longer squeezed to a sliver by flex shrink (ecaa895, bd873bb)
+- Error recovery: sanitizable banner with dismiss, working Stop on hang (e836382)
+- SSH badge shown for ssh projects in the header project selector (daeb4b3)
+
 ## v0.8.1 (2026-11-30)
 
 ### Added
