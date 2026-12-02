@@ -2612,6 +2612,7 @@ pre.code-block {
 }
 
 .entry-error {
+  flex-shrink: 0;
   align-self: flex-start;
   border-radius: 6px;
   max-height: 140px;

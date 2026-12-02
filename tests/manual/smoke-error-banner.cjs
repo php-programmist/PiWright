@@ -74,11 +74,36 @@ async function main() {
   const entryBox = await page.locator('.transcript .entry-error').first().boundingBox()
   log('entry height:', entryBox?.height)
   if (entryBox === null || entryBox === undefined || entryBox.height > 200) throw new Error('entry too tall: ' + (entryBox?.height ?? 'none'))
+  const entryClip = await page.locator('.transcript .entry-error').first().evaluate((el) => ({ client: el.clientHeight, scroll: el.scrollHeight }))
+  log('entry client/scroll:', entryClip.client, entryClip.scroll)
+  const expected = Math.min(entryClip.scroll, 140)
+  if (entryClip.client < expected - 2) throw new Error(`entry squeezed/clipped: client ${entryClip.client} < expected ${expected} (scroll ${entryClip.scroll})`)
 
   // 5. Новая ошибка в той же сессии — плашка появляется снова (крестик не глушит её навсегда).
   await sendPrompt()
   await page.waitForSelector('.error-banner', { timeout: 30000 })
   log('banner reappears on new error — ok')
+
+  // 6. Синтетика: переполненная лента давит flex-шринком на .entry-error —
+  // flex-shrink:0 обязан держать min(scroll, 140), иначе плашка сжимается в полоску.
+  const synth = await page.evaluate(() => {
+    const t = document.querySelector('.transcript')
+    if (t === null) throw new Error('no .transcript')
+    const filler = document.createElement('div')
+    filler.style.height = '3000px'
+    t.appendChild(filler)
+    const err = document.createElement('div')
+    err.className = 'error entry-error'
+    err.textContent = 'synthetic squeeze probe. ' + 'word '.repeat(300)
+    t.appendChild(err)
+    const r = { client: err.clientHeight, scroll: err.scrollHeight }
+    err.remove()
+    filler.remove()
+    return r
+  })
+  log('synthetic entry client/scroll:', synth.client, synth.scroll)
+  const synthExpected = Math.min(synth.scroll, 140)
+  if (synth.client < synthExpected - 2) throw new Error(`entry squeezed under flex pressure: client ${synth.client} < expected ${synthExpected}`)
 
   log('SMOKE OK')
   process.exit(0)
