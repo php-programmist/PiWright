@@ -1,9 +1,11 @@
 /** DeployService: автозагрузка файлов проекта на внешний хост по SFTP (PHPStorm Deployment).
  *  Цели — settings.projectDeployTargets[projectKey]; сервер — запись settings.sshServers
  *  (секреты — ssh-secrets.json). Режимы: off / save (запись из редактора) / auto.
- *  auto + watcher — chokidar на папки маппинга (debounce-батч); auto + events — явные
- *  события: onLocalWrite (редактор), onTurnEnd (git status), onCheckout (reflog-дифф).
+ *  auto + watcher — chokidar (native) или свой поллер (WSL: find внутри дистрибутива) на папки
+ *  маппинга (debounce-батч); auto + events — явные события: onLocalWrite (редактор),
+ *  onTurnEnd (git status), onCheckout (reflog-дифф).
  *  ssh-проекты не деплоятся (файлы уже на сервере). */
+import { spawn } from 'node:child_process'
 import { promises as fs, type Dirent } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join as joinPath, dirname as dirnamePath, posix, win32 } from 'node:path'
@@ -12,6 +14,7 @@ import type { SFTPWrapper } from 'ssh2'
 import type { DeployCompareResult, DeployCompareRow, DeployOpResult, DeployStatResult, DeploySyncApplyItem, DeploySyncApplyResult, DeployTargetEntry, FileReadResult, ProjectEntry, Settings, SshListDirResult, SshOpResult, SshServerEntry } from '../../shared/ipc-contracts'
 import { errorMessage } from '../../shared/errors'
 import { mapDeployPath, reverseMapDeployPath } from '../../shared/deploy-paths'
+import { parseWslUnc } from '../pi/backends/shell'
 import { SshProjectFs } from '../fs/project-fs'
 import { resolveWithinRootHost } from '../files/file-service'
 import { projectKeyOf } from '../settings/project-settings'
@@ -21,6 +24,9 @@ import type { SshService } from '../ssh/ssh-service'
 const DEBOUNCE_MS = 1500
 const MAX_EDIT_BYTES = 2 * 1024 * 1024
 const WSL_POLL_INTERVAL_MS = 1500
+const WSL_SCAN_TIMEOUT_MS = 60_000
+/** Формат find: mtime<US>путь<RS> — управляющие сепараторы не встречаются в именах файлов. */
+const WSL_FIND_FORMAT = '%T@\\037%p\\036'
 const WATCHER_IGNORES = ['**/.git/**', '**/node_modules/**', '**/.piwright/**']
 
 /** Сравнение папок: служебные каталоги не сравниваем (как вотчер деплоя). */
@@ -46,6 +52,9 @@ interface Poller {
   roots: Set<string>
   /** rel → mtimeMs (файлы и каталоги); null до первого скана. */
   snapshot: Map<string, number> | null
+  /** Источник последнего снимка: mtime внутри WSL ≠ mtime через 9P (UNC), снимки
+   *  разных источников несравнимы. */
+  snapshotSource: 'wsl' | 'unc' | null
   scanning: boolean
 }
 
@@ -698,25 +707,42 @@ export class DeployService {
   }
 
   private startPoller(project: ProjectEntry, state: ProjectState, roots: Set<string>): void {
-    const poller: Poller = { timer: null as unknown as NodeJS.Timeout, roots, snapshot: null, scanning: false }
+    const poller: Poller = { timer: null as unknown as NodeJS.Timeout, roots, snapshot: null, snapshotSource: null, scanning: false }
     poller.timer = setInterval(() => void this.pollOnce(project, state), WSL_POLL_INTERVAL_MS)
     poller.timer.unref()
     state.poller = poller
     void this.pollOnce(project, state)
   }
 
-  /** Поллер WSL-проектов: readdir(withFileTypes) без lstat (симлинки через UNC WSL роняют lstat
-   *  с EISDIR), diff по mtime против прошлого снимка; первый скан — базлайн без событий. */
+  /** Поллер WSL-проектов: скан дерева через find внутри дистрибутива (обход 41k файлов по UNC
+   *  занимает ~45с и делал детекцию минутной; find в WSL — ~0.5с), при недоступности wsl.exe —
+   *  readdir(withFileTypes) без lstat (симлинки через UNC WSL роняют lstat с EISDIR). Diff по
+   *  mtime против прошлого снимка; первый скан или смена источника — базлайн без событий. */
   private async pollOnce(project: ProjectEntry, state: ProjectState): Promise<void> {
     const poller = state.poller
     if (poller === null || poller.scanning) return
     poller.scanning = true
     try {
       const next = new Map<string, number>()
-      for (const root of poller.roots) await this.scanDir(root, '', next)
+      let source: 'wsl' | 'unc' = 'unc'
+      let allWsl = poller.roots.size > 0
+      for (const root of poller.roots) {
+        if (!(await this.scanRootViaWsl(root, next))) {
+          allWsl = false
+          break
+        }
+      }
+      if (allWsl) {
+        source = 'wsl'
+      } else {
+        next.clear()
+        for (const root of poller.roots) await this.scanDir(root, '', next)
+      }
       const prev = poller.snapshot
+      const prevSource = poller.snapshotSource
       poller.snapshot = next
-      if (prev === null) return
+      poller.snapshotSource = source
+      if (prev === null || prevSource !== source) return
       for (const [rel, mtime] of next) {
         if (prev.get(rel) !== mtime) state.pending.set(rel, 'up')
       }
@@ -727,6 +753,51 @@ export class DeployService {
     } finally {
       poller.scanning = false
     }
+  }
+
+  /** Скан корня через find внутри WSL-дистрибутива. false — wsl.exe недоступен (нет дистрибутива,
+   *  ошибка spawn, таймаут): вызывающий пересканирует всё через UNC. */
+  private scanRootViaWsl(root: string, out: Map<string, number>): Promise<boolean> {
+    const parsed = parseWslUnc(root)
+    if (parsed === null) return Promise.resolve(false)
+    const wslPath = parsed.wslPath.replace(/\/+$/, '') || '/'
+    return new Promise((resolve) => {
+      const child = spawn('wsl.exe', ['-d', parsed.distro, '--exec', 'find', wslPath, '-type', 'f', '-printf', WSL_FIND_FORMAT], {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe']
+      })
+      const chunks: Buffer[] = []
+      let finished = false
+      let timer: NodeJS.Timeout | null = null
+      const finish = (ok: boolean): void => {
+        if (finished) return
+        finished = true
+        if (timer !== null) clearTimeout(timer)
+        resolve(ok)
+      }
+      timer = setTimeout(() => {
+        child.kill()
+        finish(false)
+      }, WSL_SCAN_TIMEOUT_MS)
+      child.on('error', () => finish(false))
+      child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk))
+      child.on('close', (code) => {
+        // 1 — часть поддеревьев не прочитана (нет доступа), частичный вывод годится
+        if (code !== 0 && code !== 1) return finish(false)
+        for (const record of Buffer.concat(chunks).toString('utf8').split('\u001e')) {
+          const sep = record.indexOf('\u001f')
+          if (sep <= 0) continue
+          const mtime = Number.parseFloat(record.slice(0, sep))
+          const path = record.slice(sep + 1)
+          if (!Number.isFinite(mtime)) continue
+          // rel от корня; сам корень-файл (rel '') не деплоится — как в UNC-обходе
+          const rel = path === wslPath ? '' : path.startsWith(`${wslPath}/`) ? path.slice(wslPath.length + 1) : null
+          if (rel === null || rel.length === 0) continue
+          out.set(rel, Math.round(mtime * 1000))
+        }
+        finish(true)
+      })
+    })
   }
 
   private async scanDir(absDir: string, relPrefix: string, out: Map<string, number>): Promise<void> {

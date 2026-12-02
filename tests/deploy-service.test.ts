@@ -617,6 +617,65 @@ describe('DeployService upload/delete', () => {
     expect(server.files.get('/var/www/after.txt')?.data.toString('utf8')).toBe('after')
     deploy.dispose()
   }, 30000)
+
+  // Поллер WSL сканирует через find внутри дистрибутива: UNC-обход большого дерева занимает
+  // ~45с (детекция изменения — минуты), find — ~0.5с.
+  it('WSL poller: scanRootViaWsl scans via find inside the distro (cyrillic, spaces), bad distro → false', async () => {
+    const wslTmp = '\\\\wsl.localhost\\Ubuntu\\tmp'
+    if (!existsSync(wslTmp)) return
+    const projectDir = mkdtempSync(join(wslTmp, 'piwright-deploy-'))
+    dirs.push(projectDir)
+    mkdirSync(join(projectDir, 'sub dir'), { recursive: true })
+    writeFileSync(join(projectDir, 'sub dir', 'файл тест.txt'), 'x')
+    const { deploy } = makeDeployService({
+      projects: [],
+      servers: [makeServerEntry('srv-1')],
+      targets: {},
+      secretsDir: tempDir('piwright-deploy-sec-')
+    })
+    const out = new Map<string, number>()
+    const ok = await (deploy as unknown as { scanRootViaWsl(root: string, out: Map<string, number>): Promise<boolean> }).scanRootViaWsl(projectDir, out)
+    expect(ok).toBe(true)
+    const mtime = out.get('sub dir/файл тест.txt')
+    expect(typeof mtime).toBe('number')
+    expect(mtime).toBeGreaterThan(0)
+    const bad = await (deploy as unknown as { scanRootViaWsl(root: string, out: Map<string, number>): Promise<boolean> }).scanRootViaWsl('\\\\wsl.localhost\\No-Such-Distro-XYZ\\tmp', new Map())
+    expect(bad).toBe(false)
+    deploy.dispose()
+  }, 30000)
+
+  it('WSL poller: editor-made change is deployed within seconds, deletion follows', async () => {
+    const wslTmp = '\\\\wsl.localhost\\Ubuntu\\tmp'
+    if (!existsSync(wslTmp)) return
+    const projectDir = mkdtempSync(join(wslTmp, 'piwright-deploy-'))
+    dirs.push(projectDir)
+    const linuxDir = `/tmp/${basename(projectDir)}`
+    const project: ProjectEntry = { kind: 'wsl', dir: projectDir }
+    const target: DeployTargetEntry = {
+      id: 'dep-wsl-fast', name: 'prod', serverId: 'srv-1',
+      mappings: [{ local: '', remote: '/var/www' }],
+      deployMode: 'auto', watchMode: 'watcher', deleteRemote: true
+    }
+    const { deploy } = makeDeployService({
+      projects: [project],
+      servers: [makeServerEntry('srv-1')],
+      targets: { [`wsl\u0000${linuxDir}`]: [target] },
+      secretsDir: tempDir('piwright-deploy-sec-')
+    })
+    deploy.syncWatchers()
+    await new Promise((r) => setTimeout(r, 3000))
+    const states = (deploy as unknown as { states: Map<string, { poller: { snapshotSource: string | null } | null }> }).states
+    let source: string | null = null
+    for (const s of states.values()) source = s.poller?.snapshotSource ?? null
+    expect(source).toBe('wsl')
+    writeFileSync(join(projectDir, 'fast.txt'), 'fast')
+    await new Promise((r) => setTimeout(r, 6000))
+    expect(server.files.get('/var/www/fast.txt')?.data.toString('utf8')).toBe('fast')
+    rmSync(join(projectDir, 'fast.txt'))
+    await new Promise((r) => setTimeout(r, 6000))
+    expect(server.files.has('/var/www/fast.txt')).toBe(false)
+    deploy.dispose()
+  }, 30000)
 })
 
 describe('DeployService remote tree (listDir/rename/remove)', () => {
