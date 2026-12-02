@@ -15,8 +15,8 @@ describe('BrowserHistoryStore', () => {
     store.record('default', 'https://a.example', 100)
     store.record('default', 'https://b.example', 200)
     expect(store.search('default', '')).toEqual([
-      { url: 'https://b.example', title: '', ts: 200 },
-      { url: 'https://a.example', title: '', ts: 100 }
+      { url: 'https://b.example', title: '', ts: 200, visits: 1 },
+      { url: 'https://a.example', title: '', ts: 100, visits: 1 }
     ])
   })
 
@@ -27,7 +27,7 @@ describe('BrowserHistoryStore', () => {
     store.record('default', 'https://a.example', 300)
     const visits = store.search('default', '')
     expect(visits).toHaveLength(2)
-    expect(visits[0]).toEqual({ url: 'https://a.example', title: '', ts: 300 })
+    expect(visits[0]).toEqual({ url: 'https://a.example', title: '', ts: 300, visits: 2 })
   })
 
   it('caps the journal per profile', () => {
@@ -53,8 +53,8 @@ describe('BrowserHistoryStore', () => {
     store.record('default', 'https://b.example', 200)
     store.setTitle('default', 'https://a.example', 'A page')
     expect(store.search('default', '')).toEqual([
-      { url: 'https://b.example', title: '', ts: 200 },
-      { url: 'https://a.example', title: 'A page', ts: 100 }
+      { url: 'https://b.example', title: '', ts: 200, visits: 1 },
+      { url: 'https://a.example', title: 'A page', ts: 100, visits: 1 }
     ])
   })
 
@@ -81,7 +81,7 @@ describe('BrowserHistoryStore', () => {
     const { store, dir } = makeStore()
     store.record('my profile/1', 'https://a.example', 100)
     const again = new BrowserHistoryStore(dir)
-    expect(again.search('my profile/1', '')).toEqual([{ url: 'https://a.example', title: '', ts: 100 }])
+    expect(again.search('my profile/1', '')).toEqual([{ url: 'https://a.example', title: '', ts: 100, visits: 1 }])
     expect(again.search('default', '')).toEqual([])
   })
 
@@ -99,5 +99,24 @@ describe('BrowserHistoryStore', () => {
     expect(store.search('default', '')).toEqual([{ url: 'https://ok.example', title: '', ts: 1 }])
     store.record('default', '')
     expect(store.search('default', '')).toHaveLength(1)
+  })
+
+  it('counts repeat visits for suggestion ranking', () => {
+    const { store } = makeStore()
+    store.record('default', 'https://a.example', 100)
+    store.record('default', 'https://a.example', 200)
+    store.record('default', 'https://a.example', 300)
+    store.record('default', 'https://b.example', 400)
+    expect(store.entries('default').map((e) => [e.url, e.visits])).toEqual([
+      ['https://b.example', 1],
+      ['https://a.example', 3]
+    ])
+  })
+
+  it('counts a legacy entry without visits as one visit', () => {
+    const { store, dir } = makeStore()
+    writeFileSync(join(dir, 'default.json'), JSON.stringify([{ url: 'https://old.example', title: '', ts: 1 }]))
+    store.record('default', 'https://old.example', 200)
+    expect(store.entries('default')[0]).toEqual({ url: 'https://old.example', title: '', ts: 200, visits: 2 })
   })
 })

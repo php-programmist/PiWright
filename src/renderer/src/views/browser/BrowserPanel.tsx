@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useBrowserStore } from '../../stores/browser'
 import { persistPanel } from '../../stores/panels-prefs'
 import { useT } from '../../lib/i18n'
-import type { BrowserHistoryEntry } from '../../../../shared/ipc-contracts'
+import type { BrowserHistoryEntry, BrowserSuggestion } from '../../../../shared/ipc-contracts'
 
 /** URL из адресной строки: без схемы — https://; about:blank, file:// и т.п. проходят как есть. */
 function normalizeUrl(raw: string): string {
@@ -15,6 +15,20 @@ function normalizeUrl(raw: string): string {
   if (value === '') return ''
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) return value
   return `https://${value}`
+}
+
+/** Подсветка совпавшего с запросом диапазона (жирным), если совпадение в этом поле. */
+function highlightText(text: string, s: BrowserSuggestion, field: 'url' | 'title'): React.ReactNode {
+  if (s.matchField !== field || s.matchStart < 0 || s.matchLength <= 0) return text
+  const start = Math.min(s.matchStart, text.length)
+  const end = Math.min(start + s.matchLength, text.length)
+  return (
+    <>
+      {text.slice(0, start)}
+      <b>{text.slice(start, end)}</b>
+      {text.slice(end)}
+    </>
+  )
 }
 
 export function BrowserPanel(): React.JSX.Element {
@@ -29,6 +43,9 @@ export function BrowserPanel(): React.JSX.Element {
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyQuery, setHistoryQuery] = useState('')
   const [historyVisits, setHistoryVisits] = useState<BrowserHistoryEntry[]>([])
+  const [suggestOpen, setSuggestOpen] = useState(false)
+  const [suggestions, setSuggestions] = useState<BrowserSuggestion[]>([])
+  const [suggestIndex, setSuggestIndex] = useState(-1)
   const areaRef = useRef<HTMLDivElement>(null)
   const rafRef = useRef<number | null>(null)
 
@@ -63,6 +80,7 @@ export function BrowserPanel(): React.JSX.Element {
       store.setActive(id)
       store.setError(null)
       setUrlDraft(null)
+      setSuggestOpen(false)
       await window.piwright.browserActivate(id)
       sendBounds(id)
     },
@@ -142,6 +160,24 @@ export function BrowserPanel(): React.JSX.Element {
     []
   )
 
+  // Подсказки адресной строки: ранжированная история профиля активного таба
+  // (пустой запрос — топ-сайты по частоте/свежести).
+  useEffect(() => {
+    if (!suggestOpen) return
+    let cancelled = false
+    void window.piwright
+      .browserSuggest(active?.profileId ?? 'default', urlDraft ?? '', 8)
+      .then((res) => {
+        if (cancelled || !res.ok) return
+        setSuggestions(res.suggestions)
+        setSuggestIndex(-1)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [suggestOpen, urlDraft, active?.profileId])
+
   // История: перезапрос при открытии попапа, смене запроса и смене активного таба
   // (профиль истории берётся у активного таба).
   useEffect(() => {
@@ -172,6 +208,7 @@ export function BrowserPanel(): React.JSX.Element {
 
   const openVisit = (url: string): void => {
     setHistoryOpen(false)
+    setSuggestOpen(false)
     if (activeId !== null) {
       setUrlDraft(null)
       void window.piwright.browserNavigate(activeId, url)
@@ -354,6 +391,7 @@ export function BrowserPanel(): React.JSX.Element {
           onClick={() => {
             setHistoryOpen((open) => !open)
             setHistoryQuery('')
+            setSuggestOpen(false)
           }}
         >
           <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
@@ -368,13 +406,74 @@ export function BrowserPanel(): React.JSX.Element {
           value={urlDraft ?? active?.url ?? ''}
           disabled={active === null}
           spellCheck={false}
-          onChange={(e) => setUrlDraft(e.target.value)}
-          onBlur={() => setUrlDraft(null)}
+          onChange={(e) => {
+            setUrlDraft(e.target.value)
+            setSuggestOpen(true)
+            setSuggestIndex(-1)
+          }}
+          onFocus={() => {
+            setSuggestOpen(true)
+            setHistoryOpen(false)
+          }}
+          onBlur={() => {
+            setUrlDraft(null)
+            setSuggestOpen(false)
+          }}
           onKeyDown={(e) => {
+            if (suggestOpen && suggestions.length > 0) {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                setSuggestIndex((i) => (i + 1) % suggestions.length)
+                return
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault()
+                setSuggestIndex((i) => (i - 1 + suggestions.length) % suggestions.length)
+                return
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                setSuggestOpen(false)
+                setUrlDraft(null)
+                return
+              }
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                const picked = suggestions[suggestIndex]
+                if (picked !== undefined) openVisit(picked.url)
+                else navigate(e.currentTarget.value)
+                return
+              }
+            }
             if (e.key === 'Enter') navigate(e.currentTarget.value)
           }}
         />
       </div>
+      {suggestOpen && suggestions.length > 0 && (
+        <div className="browser-suggest" data-testid="browser-suggest">
+          {suggestions.map((s, i) => (
+            <button
+              key={s.url}
+              className={`browser-suggest-item${i === suggestIndex ? ' current' : ''}`}
+              data-testid="browser-suggest-item"
+              title={s.url}
+              onMouseEnter={() => setSuggestIndex(i)}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => openVisit(s.url)}
+            >
+              <svg className="browser-suggest-icon" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" strokeWidth="1.3" />
+                <ellipse cx="8" cy="8" rx="2.6" ry="5.75" fill="none" stroke="currentColor" strokeWidth="1.1" />
+                <path d="M2.25 8h11.5" fill="none" stroke="currentColor" strokeWidth="1.1" />
+              </svg>
+              <span className="browser-suggest-texts">
+                {s.title !== '' && <span className="browser-suggest-title">{highlightText(s.title, s, 'title')}</span>}
+                <span className="browser-suggest-url">{highlightText(s.url, s, 'url')}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
       {historyOpen && (
         <div className="browser-history" data-testid="browser-history">
           <input

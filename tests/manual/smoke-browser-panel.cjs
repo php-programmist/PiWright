@@ -177,12 +177,15 @@ const { chromium } = require('playwright-core')
   log('no overflow with history popup open', popupOverflow <= 1, String(popupOverflow))
 
   // 18. Клик по элементу истории — переход активного таба на URL
+  // (фокус в адресной строке закрывает попап истории — переоткрываем после навигации)
   await p.fill('[data-testid="browser-url"]', 'example.com')
   await p.press('[data-testid="browser-url"]', 'Enter')
   await p.waitForFunction(() => {
     const el = document.querySelector('[data-testid="browser-url"]')
     return el instanceof HTMLInputElement && el.value.includes('example.com')
   }, null, { timeout: 10000 })
+  await p.locator('[data-testid="browser-history-btn"]').click()
+  await p.waitForSelector('[data-testid="browser-history"]', { timeout: 5000 })
   await p.fill('[data-testid="browser-history-search"]', `piwright-smoke=${stamp}`)
   await p.waitForSelector('[data-testid="browser-history-item"]', { timeout: 5000 })
   await p.locator('[data-testid="browser-history-item"]').first().click()
@@ -206,6 +209,60 @@ const { chromium } = require('playwright-core')
   await p.keyboard.press('Control+Shift+T')
   await p.waitForFunction(() => document.querySelectorAll('[data-testid="browser-tab"]').length === 1, null, { timeout: 5000 })
   log('ctrl+shift+t reopens tab', true)
+
+  // 21. Автодополнение: топ-сайты на фокусе пустого поля
+  await p.fill('[data-testid="browser-url"]', 'example.com')
+  await p.press('[data-testid="browser-url"]', 'Enter')
+  await p.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="browser-url"]')
+    return el instanceof HTMLInputElement && el.value.includes('example.com')
+  }, null, { timeout: 10000 })
+  await p.locator('[data-testid="browser-tab-add"]').click()
+  await p.waitForFunction(() => document.querySelectorAll('[data-testid="browser-tab"]').length === 2, null, { timeout: 5000 })
+  await p.focus('[data-testid="browser-url"]')
+  await p.waitForSelector('[data-testid="browser-suggest"]', { timeout: 5000 })
+  const topSites = await p.locator('[data-testid="browser-suggest-item"]').count()
+  log('focus shows top-sites suggestions', topSites >= 1, String(topSites))
+
+  // 22. Esc закрывает дропдаун
+  await p.press('[data-testid="browser-url"]', 'Escape')
+  await p.waitForSelector('[data-testid="browser-suggest"]', { state: 'detached', timeout: 5000 })
+  log('escape closes suggestions', true)
+
+  // 23. Ввод префикса — подсказки из истории с подсветкой совпадения
+  await p.fill('[data-testid="browser-url"]', 'exam')
+  await p.waitForSelector('[data-testid="browser-suggest-item"][title="https://example.com/"]', { timeout: 5000 })
+  const highlighted = await p.evaluate(() => {
+    const el = document.querySelector('[data-testid="browser-suggest-item"] .browser-suggest-url')
+    return el === null ? '' : el.innerHTML
+  })
+  log('prefix input shows history suggestions', highlighted.includes('<b>'), highlighted.slice(0, 60))
+
+  // 24. Стрелка вниз выделяет первую подсказку; нет переполнения с открытым дропдауном
+  await p.press('[data-testid="browser-url"]', 'ArrowDown')
+  await p.waitForSelector('[data-testid="browser-suggest-item"].current', { timeout: 5000 })
+  log('arrow down highlights first suggestion', true)
+  const suggestOverflow = await p.evaluate(() => {
+    const panel = document.querySelector('[data-testid="browser-panel"]')
+    return panel === null ? 0 : panel.scrollWidth - panel.clientWidth
+  })
+  log('no overflow with suggestions open', suggestOverflow <= 1, String(suggestOverflow))
+
+  // 25. Enter на выделенной подсказке — переход на её URL
+  const picked = await p.evaluate(() => document.querySelector('[data-testid="browser-suggest-item"].current')?.getAttribute('title') ?? '')
+  await p.press('[data-testid="browser-url"]', 'Enter')
+  await p.waitForFunction((u) => {
+    const el = document.querySelector('[data-testid="browser-url"]')
+    return el instanceof HTMLInputElement && el.value === u
+  }, picked, { timeout: 10000 })
+  log('enter on suggestion navigates', picked !== '', picked)
+
+  // 26. Esc после ввода закрывает дропдаун повторно
+  await p.fill('[data-testid="browser-url"]', 'exam')
+  await p.waitForSelector('[data-testid="browser-suggest"]', { timeout: 5000 })
+  await p.press('[data-testid="browser-url"]', 'Escape')
+  await p.waitForSelector('[data-testid="browser-suggest"]', { state: 'detached', timeout: 5000 })
+  log('escape closes suggestions after typing', true)
 
   // Уборка: выключить флаг
   await p.evaluate(() => window.piwright.setSettings({ browserEnabled: false, panels: { browser: { open: false } } }))

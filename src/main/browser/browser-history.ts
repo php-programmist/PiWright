@@ -16,15 +16,22 @@ export class BrowserHistoryStore {
   constructor(private readonly baseDir: string) {}
 
   /** Записать визит. Повторный визит на тот же URL (reload, возврат) поднимает существующую
-   *  запись наверх с новым временем (title сохраняется до дозаписи со страницы). */
+   *  запись наверх с новым временем и наращивает счётчик визитов (title сохраняется
+   *  до дозаписи со страницы). */
   record(profileId: string, url: string, ts = Date.now()): void {
     if (url === '') return
     const entries = this.read(profileId)
     const existing = entries.findIndex((e) => e.url === url)
     const title = existing !== -1 ? entries[existing].title : ''
+    const visits = existing !== -1 ? (entries[existing].visits ?? 1) + 1 : 1
     if (existing !== -1) entries.splice(existing, 1)
-    entries.unshift({ url, title, ts })
+    entries.unshift({ url, title, ts, visits })
     this.write(profileId, entries.slice(0, BROWSER_HISTORY_LIMIT))
+  }
+
+  /** Все записи профиля (новейшие первыми) — пул для ранжирования подсказок адресной строки. */
+  entries(profileId: string): BrowserHistoryEntry[] {
+    return this.read(profileId)
   }
 
   /** Дозаписать title в последнюю запись с этим URL (title приходит позже did-navigate). */

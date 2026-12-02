@@ -4597,6 +4597,72 @@ pre.code-block {
   padding: 12px;
 }
 
+.browser-suggest {
+  flex: none;
+  max-height: 220px;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.browser-suggest-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  width: 100%;
+  padding: 4px 8px;
+  border: none;
+  background: none;
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.browser-suggest-item:hover {
+  background: var(--hover);
+}
+
+.browser-suggest-item.current {
+  background: var(--hover-strong);
+}
+
+.browser-suggest-icon {
+  flex: none;
+  color: var(--faint);
+}
+
+.browser-suggest-texts {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.browser-suggest-title {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-suggest-url {
+  font-size: 11px;
+  color: var(--faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.browser-suggest-item b {
+  font-weight: 600;
+}
+
 .browser-progress {
   height: 2px;
   flex: none;

@@ -948,10 +948,28 @@ export interface BrowserHistoryEntry {
   title: string
   /** Время визита (epoch ms). */
   ts: number
+  /** Число визитов (для ранжирования подсказок); отсутствует в записях старых версий. */
+  visits?: number
 }
 
 export interface BrowserHistoryResult extends BrowserOpResult {
   visits: BrowserHistoryEntry[]
+}
+
+/** Подсказка адресной строки: запись истории + диапазон совпадения с запросом для подсветки. */
+export interface BrowserSuggestion {
+  url: string
+  title: string
+  visits: number
+  ts: number
+  /** Где совпал запрос (подсветка префикса); null — пустой запрос (топ-сайты). */
+  matchField: 'url' | 'title' | null
+  matchStart: number
+  matchLength: number
+}
+
+export interface BrowserSuggestResult extends BrowserOpResult {
+  suggestions: BrowserSuggestion[]
 }
 
 export type TerminalProfileId = 'powershell' | 'cmd' | 'gitbash' | 'wsl' | 'ssh' | 'bash' | 'zsh' | 'fish'
@@ -1684,6 +1702,8 @@ export interface PiWrightApi {
   browserList(): Promise<BrowserListResult>
   /** Поиск по журналу визитов профиля: подстрока в url/title, пустой запрос — недавние. */
   browserHistorySearch(profileId: string, query: string, limit?: number): Promise<BrowserHistoryResult>
+  /** Подсказки адресной строки: ранжирование истории (префикс > подстрока, частота, свежесть). */
+  browserSuggest(profileId: string, query: string, limit?: number): Promise<BrowserSuggestResult>
   /** Переоткрыть последний закрытый таб (стек в main, в рамках запуска приложения). */
   browserReopen(): Promise<BrowserTabResult>
   onBrowserEvent(cb: (message: BrowserEventMessage) => void): () => void
@@ -1906,6 +1926,7 @@ export const BROWSER_RELOAD_CHANNEL = 'browser:reload'
 export const BROWSER_SET_BOUNDS_CHANNEL = 'browser:set-bounds'
 export const BROWSER_LIST_CHANNEL = 'browser:list'
 export const BROWSER_HISTORY_SEARCH_CHANNEL = 'browser:history-search'
+export const BROWSER_SUGGEST_CHANNEL = 'browser:suggest'
 export const BROWSER_REOPEN_CHANNEL = 'browser:reopen'
 export const BROWSER_EVENT_CHANNEL = 'browser:event'
 export const TERM_DATA_CHANNEL = 'term:data'

@@ -217,6 +217,7 @@ import {
   BROWSER_SET_BOUNDS_CHANNEL,
   BROWSER_LIST_CHANNEL,
   BROWSER_HISTORY_SEARCH_CHANNEL,
+  BROWSER_SUGGEST_CHANNEL,
   BROWSER_REOPEN_CHANNEL,
   BROWSER_EVENT_CHANNEL,
   WORKTREE_CREATE_CHANNEL,
@@ -490,6 +491,8 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     browserList: () => invoke(BROWSER_LIST_CHANNEL),
     browserHistorySearch: (profileId: string, query: string, limit?: number) =>
       invoke(BROWSER_HISTORY_SEARCH_CHANNEL, profileId, query, limit),
+    browserSuggest: (profileId: string, query: string, limit?: number) =>
+      invoke(BROWSER_SUGGEST_CHANNEL, profileId, query, limit),
     browserReopen: () => invoke(BROWSER_REOPEN_CHANNEL),
     onBrowserEvent: (cb) => on<BrowserEventMessage>(transport, BROWSER_EVENT_CHANNEL)(cb),
     onPiEvent: (cb) => on<PiEventMessage>(transport, PI_EVENT_CHANNEL)(cb),

@@ -349,6 +349,13 @@ describe('BrowserService', () => {
     expect(history.search('work', 'Example page')[0]?.url).toBe('https://example.com/page#anchor')
   })
 
+  it('about:blank navigations are not recorded in the history', () => {
+    const { service, views, history } = harness()
+    service.create('about:blank')
+    views[0].webContents.emit('did-navigate', {}, 'about:blank')
+    expect(history.search('default', '')).toEqual([])
+  })
+
   it('closing a tab pushes it onto the reopen stack and emits closed-changed', () => {
     const { service, events } = harness()
     const tab = service.create('https://example.com', 'work')!

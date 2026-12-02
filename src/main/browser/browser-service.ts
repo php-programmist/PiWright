@@ -257,7 +257,7 @@ export class BrowserService {
     const navigated = (url: unknown): void => {
       if (typeof url !== 'string') return
       const info = patch({ url, canGoBack: wc.navigationHistory.canGoBack(), canGoForward: wc.navigationHistory.canGoForward() })
-      this.history?.record(entry.profileId, url)
+      if (url !== 'about:blank') this.history?.record(entry.profileId, url)
       this.events.onTabEvent(id, { type: 'navigated', url: info.url, canGoBack: info.canGoBack, canGoForward: info.canGoForward })
     }
     wc.on('did-navigate', (...args: unknown[]) => navigated(args[1]))

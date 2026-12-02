@@ -208,6 +208,7 @@ import {
   BROWSER_SET_BOUNDS_CHANNEL,
   BROWSER_LIST_CHANNEL,
   BROWSER_HISTORY_SEARCH_CHANNEL,
+  BROWSER_SUGGEST_CHANNEL,
   BROWSER_REOPEN_CHANNEL,
   WORKTREE_CREATE_CHANNEL,
   WORKTREE_REMOVE_CHANNEL
@@ -226,6 +227,7 @@ import { KANBAN_DEFAULT_THEME_ID } from '../../shared/kanban-theme'
 import type { TerminalService } from '../terminal/terminal-service'
 import type { BrowserService } from '../browser/browser-service'
 import type { BrowserHistoryStore } from '../browser/browser-history'
+import { rankSuggestions } from '../browser/suggest'
 import { profileAvailability } from '../terminal/profiles'
 import type { PiHost } from '../pi/pi-host'
 import type { LoopController } from '../pi/loop-controller'
@@ -2155,6 +2157,14 @@ export function registerIpc(
     }
     const max = typeof limit === 'number' && Number.isFinite(limit) && limit > 0 ? Math.min(Math.floor(limit), 200) : undefined
     return { ok: true, error: null, visits: browserHistory.search(profileId, query, max) }
+  })
+
+  router.handle(BROWSER_SUGGEST_CHANNEL, (profileId: unknown, query: unknown, limit: unknown) => {
+    if (typeof profileId !== 'string' || profileId.length === 0 || typeof query !== 'string') {
+      return { ok: false, error: 'Invalid request', suggestions: [] }
+    }
+    const max = typeof limit === 'number' && Number.isFinite(limit) && limit > 0 ? Math.min(Math.floor(limit), 200) : undefined
+    return { ok: true, error: null, suggestions: rankSuggestions(browserHistory.entries(profileId), query, max) }
   })
 
   router.handle(BROWSER_REOPEN_CHANNEL, () => {
