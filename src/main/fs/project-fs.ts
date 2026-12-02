@@ -16,6 +16,8 @@ export interface FsEntry {
   isDir: boolean
   size: number
   mtimeMs: number
+  /** Запись сама является символьной ссылкой (тип записи каталога, не цели). */
+  isSymlink?: boolean
 }
 
 /** Ретраи rename на Windows (EPERM/EBUSY: антивирус, индексатор, 9P). */
@@ -24,7 +26,7 @@ const RENAME_RETRY_MAX = 20
 /** SFTPWrapper в promise-режиме: методы ssh2 — только callback-стиль, оборачиваем вручную. */
 interface SftpEntry {
   filename: string
-  attrs: { isDirectory(): boolean; size?: number; mtime?: number }
+  attrs: { isDirectory(): boolean; isSymbolicLink(): boolean; size?: number; mtime?: number }
 }
 interface SftpStat {
   isDirectory(): boolean
@@ -41,6 +43,7 @@ type SftpPromises = {
   rmdir(path: string): Promise<void>
   rename(from: string, to: string): Promise<void>
   stat(path: string): Promise<SftpStat>
+  realpath(path: string): Promise<string>
   open(path: string, flags: string): Promise<SftpHandle>
   close(handle: SftpHandle): Promise<void>
   read(handle: SftpHandle, buffer: Buffer, offset: number, length: number, position: number): Promise<{ bytesRead: number }>
@@ -62,6 +65,7 @@ async function sftpPromises(sftpPromise: Promise<SFTPWrapper>): Promise<SftpProm
     rmdir: (path) => call((cb) => sftp.rmdir(path, (err) => cb(err))),
     rename: (from, to) => call((cb) => sftp.rename(from, to, (err) => cb(err))),
     stat: (path) => call((cb) => sftp.stat(path, (err, st) => cb(err, st as SftpStat))),
+    realpath: (path) => call((cb) => sftp.realpath(path, (err, res) => cb(err, res as string))),
     open: (path, flags) => call((cb) => sftp.open(path, flags as never, (err, handle) => cb(err, handle as unknown as SftpHandle))),
     close: (handle) => call((cb) => sftp.close(handle as unknown as Buffer, (err) => cb(err))),
     read: (handle, buffer, offset, length, position) =>
@@ -124,9 +128,9 @@ export class HostProjectFs implements ProjectFs {
     for (const item of items) {
       try {
         const st = await fs.stat(this.join(path, item.name))
-        out.push({ name: item.name, isDir: item.isDirectory(), size: st.size, mtimeMs: st.mtimeMs })
+        out.push({ name: item.name, isDir: item.isDirectory(), size: st.size, mtimeMs: st.mtimeMs, isSymlink: item.isSymbolicLink() })
       } catch {
-        out.push({ name: item.name, isDir: item.isDirectory(), size: 0, mtimeMs: 0 })
+        out.push({ name: item.name, isDir: item.isDirectory(), size: 0, mtimeMs: 0, isSymlink: item.isSymbolicLink() })
       }
     }
     return out
@@ -253,8 +257,19 @@ export class SshProjectFs implements ProjectFs {
       name: item.filename,
       isDir: item.attrs.isDirectory(),
       size: Number(item.attrs.size ?? 0),
-      mtimeMs: Number(item.attrs.mtime ?? 0) * 1000
+      mtimeMs: Number(item.attrs.mtime ?? 0) * 1000,
+      isSymlink: item.attrs.isSymbolicLink()
     }))
+  }
+
+  /** Канонический путь (симлинки разрешены); null при ошибке. Для guard'а от петель симлинков. */
+  async realpath(path: string): Promise<string | null> {
+    try {
+      const sftp = await sftpPromises(this.sftp())
+      return await sftp.realpath(path)
+    } catch {
+      return null
+    }
   }
 
   async readFile(path: string): Promise<Buffer> {

@@ -78,13 +78,32 @@ async function main() {
   await until(async () => (await page.locator('.deploy-sync-view').count()) > 0, 10000, 'deploy-sync tab')
   check('sync tab opens without target picker', true)
 
-  // 3. Compare rows: only differences, project-relative paths.
-  await until(async () => (await page.locator('.deploy-sync-view .deploy-sync-row:not(.deploy-sync-header)').count()) > 0, 20000, 'compare rows')
+  // 3. Compare rows: only differences, project-relative paths, grouped by folder.
+  await until(async () => (await page.locator('.deploy-sync-view .deploy-sync-row:not(.deploy-sync-header, .deploy-sync-dir)').count()) > 0, 20000, 'compare rows')
   await page.waitForTimeout(500)
   const rowNames = await page.evaluate(() =>
-    [...document.querySelectorAll('.deploy-sync-view .deploy-sync-row:not(.deploy-sync-header)')].map((r) => r.querySelector('.deploy-sync-name')?.textContent?.trim())
+    [...document.querySelectorAll('.deploy-sync-view .deploy-sync-row:not(.deploy-sync-header, .deploy-sync-dir)')].map((r) => {
+      const names = [...r.querySelectorAll('.deploy-sync-name')].map((el) => el.textContent?.trim() ?? '')
+      return names[0] || names[1]
+    })
   )
-  check('rows are differences only', rowNames.length === 3 && rowNames.includes('diff.txt') && rowNames.includes('local-only.txt') && rowNames.includes('remote-only.txt'), rowNames.join('|'))
+  check(
+    'rows are differences only',
+    rowNames.length === 4 && rowNames.includes('diff.txt') && rowNames.includes('local-only.txt') && rowNames.includes('remote-only.txt') && rowNames.includes('nested-diff.txt'),
+    rowNames.join('|')
+  )
+  const dirHeads = await page.evaluate(() =>
+    [...document.querySelectorAll('.deploy-sync-view .deploy-sync-dir .deploy-sync-name')].map((el) => el.textContent?.trim())
+  )
+  check('folder group header shown', dirHeads.length === 1 && dirHeads[0] === 'sub/', dirHeads.join('|'))
+  const rowOrder = await page.evaluate(() =>
+    [...document.querySelectorAll('.deploy-sync-view .deploy-sync-row:not(.deploy-sync-header)')].map((r) => {
+      if (r.className.includes('deploy-sync-dir')) return `dir:${r.querySelector('.deploy-sync-name')?.textContent?.trim()}`
+      const names = [...r.querySelectorAll('.deploy-sync-name')].map((el) => el.textContent?.trim() ?? '')
+      return names[0] || names[1]
+    })
+  )
+  check('root files before folder group', rowOrder.slice(0, 4).join('|') === 'diff.txt|local-only.txt|remote-only.txt|dir:sub/' && rowOrder[4] === 'nested-diff.txt', rowOrder.join('|'))
 
   // 4. Tab badge: yellow (ready) after the list is prepared.
   const dotClass = await page.locator('.tab.active .tab-dot, .tab .tab-dot').first().getAttribute('class')
@@ -93,8 +112,9 @@ async function main() {
   // 5. Default ops: upload for differ/local-only, none for remote-only.
   const ops = await page.evaluate(() => {
     const out = {}
-    for (const row of document.querySelectorAll('.deploy-sync-view .deploy-sync-row:not(.deploy-sync-header)')) {
-      const name = row.querySelector('.deploy-sync-name')?.textContent?.trim()
+    for (const row of document.querySelectorAll('.deploy-sync-view .deploy-sync-row:not(.deploy-sync-header, .deploy-sync-dir)')) {
+      const names = [...row.querySelectorAll('.deploy-sync-name')].map((el) => el.textContent?.trim() ?? '')
+      const name = names[0] || names[1]
       const op = row.querySelector('.deploy-sync-op')
       out[name] = { icon: op?.textContent?.trim(), cls: op?.className ?? '' }
     }
@@ -103,6 +123,19 @@ async function main() {
   check('default upload for differ', ops['diff.txt']?.cls.includes('op-upload'), JSON.stringify(ops['diff.txt']))
   check('default upload for local-only', ops['local-only.txt']?.cls.includes('op-upload'), JSON.stringify(ops['local-only.txt']))
   check('default none for remote-only', ops['remote-only.txt']?.cls.includes('op-none'), JSON.stringify(ops['remote-only.txt']))
+
+  // 5b. One-sided names: the name is shown only on the side where the file exists.
+  const oneSided = await page.evaluate(() => {
+    const out = {}
+    for (const row of document.querySelectorAll('.deploy-sync-view .deploy-sync-row:not(.deploy-sync-header, .deploy-sync-dir)')) {
+      const names = [...row.querySelectorAll('.deploy-sync-name')].map((el) => el.textContent?.trim() ?? '')
+      out[names[0] || names[1]] = { left: names[0], right: names[1] }
+    }
+    return out
+  })
+  check('remote-only name only on right', oneSided['remote-only.txt']?.left === '' && oneSided['remote-only.txt']?.right === 'remote-only.txt', JSON.stringify(oneSided['remote-only.txt']))
+  check('local-only name only on left', oneSided['local-only.txt']?.right === '' && oneSided['local-only.txt']?.left === 'local-only.txt', JSON.stringify(oneSided['local-only.txt']))
+  check('differ name on both sides', oneSided['diff.txt']?.left === 'diff.txt' && oneSided['diff.txt']?.right === 'diff.txt', JSON.stringify(oneSided['diff.txt']))
 
   // 6. Click a differing row → diff viewer shows local vs remote content.
   await page.evaluate(() => {
@@ -126,7 +159,7 @@ async function main() {
   await cycleOp('local-only.txt', 2)
   await until(async () => {
     const icons = await page.evaluate(() =>
-      [...document.querySelectorAll('.deploy-sync-view .deploy-sync-row:not(.deploy-sync-header) .deploy-sync-op')].map((el) => el.className)
+      [...document.querySelectorAll('.deploy-sync-view .deploy-sync-row:not(.deploy-sync-header, .deploy-sync-dir) .deploy-sync-op')].map((el) => el.className)
     )
     return icons.filter((c) => c.includes('op-none')).length === 2 && icons.filter((c) => c.includes('op-download')).length === 1
   }, 5000, 'ops cycled')

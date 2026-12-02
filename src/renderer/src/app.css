@@ -7922,7 +7922,7 @@ pre.code-block {
   cursor: default;
 }
 
-.deploy-sync-row:not(.deploy-sync-header):hover {
+.deploy-sync-row:not(.deploy-sync-header, .deploy-sync-dir):hover {
   background: var(--hover-bg, rgba(128, 128, 128, 0.08));
 }
 
@@ -7937,6 +7937,22 @@ pre.code-block {
 .deploy-sync-row.local-only .deploy-sync-name:first-child,
 .deploy-sync-row.differ .deploy-sync-name:first-child {
   color: var(--yellow);
+}
+
+/* Строка-шапка папки: только группировка, без операций (синхронизация по файлам). */
+.deploy-sync-row.deploy-sync-dir {
+  color: var(--blue);
+  cursor: default;
+}
+
+.deploy-sync-row.deploy-sync-dir .deploy-sync-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.deploy-sync-row.deploy-sync-dir .deploy-sync-name svg {
+  flex: none;
 }
 
 .deploy-sync-row.remote-only .deploy-sync-name:last-child,

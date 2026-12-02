@@ -12,6 +12,8 @@ const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'piwright-smoke-sync-')
 const remoteRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'piwright-smoke-sync-remote-'))
 fs.mkdirSync(path.join(remoteRoot, 'www'), { recursive: true })
 fs.mkdirSync(path.join(projectDir, 'src'), { recursive: true })
+fs.mkdirSync(path.join(projectDir, 'src', 'sub'), { recursive: true })
+fs.mkdirSync(path.join(remoteRoot, 'www', 'sub'), { recursive: true })
 
 fs.writeFileSync(path.join(projectDir, 'src', 'same.txt'), 'equal content')
 fs.writeFileSync(path.join(remoteRoot, 'www', 'same.txt'), 'equal content')
@@ -19,6 +21,8 @@ fs.writeFileSync(path.join(projectDir, 'src', 'diff.txt'), 'local version of dif
 fs.writeFileSync(path.join(remoteRoot, 'www', 'diff.txt'), 'remote')
 fs.writeFileSync(path.join(projectDir, 'src', 'local-only.txt'), 'only here')
 fs.writeFileSync(path.join(remoteRoot, 'www', 'remote-only.txt'), 'only there')
+fs.writeFileSync(path.join(projectDir, 'src', 'sub', 'nested-diff.txt'), 'local nested')
+fs.writeFileSync(path.join(remoteRoot, 'www', 'sub', 'nested-diff.txt'), 'remote nested')
 
 const key = `native\u0000${projectDir.replace(/\\/g, '/')}`
 const settings = {

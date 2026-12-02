@@ -2,13 +2,13 @@
  *  Name/Size/Date с обеих сторон, клик по ячейке операции циклит её (→/←/✕/—), дифф выбранного
  *  файла снизу. Фазы вкладки (бейдж + звук): сканирование — синяя пульсация, список готов —
  *  жёлтый, всё синхронизировано — зелёный. */
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { DiffEditor } from '../../components/DiffEditor'
 import { parentTabKey, tabId, type ProjectTab } from '../../stores/tabs'
 import { useSessionsStore } from '../../stores/sessions'
 import { useDeploySyncStore, type DeploySyncTabState } from '../../stores/deploy-sync'
 import { useT } from '../../lib/i18n'
-import type { DeploySyncOp, DeployTargetEntry } from '../../../../shared/ipc-contracts'
+import type { DeployCompareRow, DeploySyncOp, DeployTargetEntry } from '../../../../shared/ipc-contracts'
 
 function formatSize(size: number | null): string {
   if (size === null) return ''
@@ -62,6 +62,25 @@ const OP_TITLE: Record<DeploySyncOp, string> = {
 function rowPaths(state: DeploySyncTabState, rowPath: string): { rel: string; remote: string } {
   const rel = state.rootRel === '' ? rowPath : rowPath.slice(state.rootRel.length + 1)
   return { rel, remote: rel === '' ? state.remoteRoot : `${state.remoteRoot}/${rel}` }
+}
+
+const FOLDER_ICON = (
+  <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+    <path d="M1.5 3.5h4.2l1.6 2h7.2v7.2H1.5v-9.2Z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+  </svg>
+)
+
+/** Файлы сгруппированы по папкам: корень без шапки, затем шапка каждой папки с её файлами. */
+function groupByDir(state: DeploySyncTabState): [string, DeployCompareRow[]][] {
+  const map = new Map<string, DeployCompareRow[]>()
+  for (const row of state.rows) {
+    const { rel } = rowPaths(state, row.path)
+    const dir = rel.includes('/') ? `${rel.slice(0, rel.lastIndexOf('/'))}/` : ''
+    const list = map.get(dir)
+    if (list !== undefined) list.push(row)
+    else map.set(dir, [row])
+  }
+  return [...map.entries()].sort((a, b) => (a[0] === '' ? -1 : b[0] === '' ? 1 : a[0].localeCompare(b[0])))
 }
 
 export function DeploySyncTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
@@ -144,7 +163,7 @@ export function DeploySyncTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
         <span className="spacer" />
         {state.error !== null && <span className="deploy-sync-error" title={state.error}>{state.error.split('\n')[0]}</span>}
         <span className="deploy-sync-phase">{phaseLabel}</span>
-        <span className="deploy-sync-legend" title={t('Rows are files only — folders are not listed')}>
+        <span className="deploy-sync-legend" title={t('Folder rows only group files — sync runs on files')}>
           <span className="deploy-sync-legend-item"><span className="legend-dot local-only" />{t('Missing on server')}</span>
           <span className="deploy-sync-legend-item"><span className="legend-dot remote-only" />{t('Missing locally')}</span>
           <span className="deploy-sync-legend-item"><span className="legend-dot differ" />{t('Different')}</span>
@@ -182,37 +201,58 @@ export function DeploySyncTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
           <span>{t('Name')}</span>
         </div>
         {state.rows.length === 0 && <div className="panel-hint">{t('Nothing to sync')}</div>}
-        {state.rows.map((row) => {
-          const { rel } = rowPaths(state, row.path)
-          const name = rel.includes('/') ? rel.slice(rel.lastIndexOf('/') + 1) : rel
-          const op = state.ops[row.path] ?? 'none'
-          const selected = state.selected === row.path
-          return (
-            <div
-              key={row.path}
-              className={`deploy-sync-row ${row.status}${selected ? ' selected' : ''}`}
-              onClick={() => select(id, row.path)}
-            >
-              <span className="deploy-sync-name" title={rel}>{name}</span>
-              <span>{formatSize(row.localSize)}</span>
-              <span>{formatDate(row.localMtime)}</span>
-              <span
-                className={`deploy-sync-op op-${op}`}
-                title={`${t(OP_TITLE[op])} — ${t('Click to change operation')}`}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  select(id, row.path)
-                  cycleOp(id, row)
-                }}
-              >
-                {OP_ICON[op]}
-              </span>
-              <span>{formatDate(row.remoteMtime)}</span>
-              <span>{formatSize(row.remoteSize)}</span>
-              <span className="deploy-sync-name" title={rel}>{name}</span>
-            </div>
-          )
-        })}
+        {groupByDir(state).map(([dir, rows]) => (
+          <Fragment key={dir === '' ? '__root__' : dir}>
+            {dir !== '' && (
+              <div className="deploy-sync-row deploy-sync-dir">
+                <span className="deploy-sync-name" title={dir}>
+                  {FOLDER_ICON}
+                  {dir}
+                </span>
+                <span />
+                <span />
+                <span />
+                <span />
+                <span />
+                <span />
+              </div>
+            )}
+            {rows.map((row) => {
+              const { rel } = rowPaths(state, row.path)
+              const name = rel.includes('/') ? rel.slice(rel.lastIndexOf('/') + 1) : rel
+              // Имя показывается только на стороне, где файл есть (как в PHPStorm).
+              const localName = row.status === 'remote-only' ? '' : name
+              const remoteName = row.status === 'local-only' ? '' : name
+              const op = state.ops[row.path] ?? 'none'
+              const selected = state.selected === row.path
+              return (
+                <div
+                  key={row.path}
+                  className={`deploy-sync-row ${row.status}${selected ? ' selected' : ''}`}
+                  onClick={() => select(id, row.path)}
+                >
+                  <span className="deploy-sync-name" title={localName}>{localName}</span>
+                  <span>{formatSize(row.localSize)}</span>
+                  <span>{formatDate(row.localMtime)}</span>
+                  <span
+                    className={`deploy-sync-op op-${op}`}
+                    title={`${t(OP_TITLE[op])} — ${t('Click to change operation')}`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      select(id, row.path)
+                      cycleOp(id, row)
+                    }}
+                  >
+                    {OP_ICON[op]}
+                  </span>
+                  <span>{formatDate(row.remoteMtime)}</span>
+                  <span>{formatSize(row.remoteSize)}</span>
+                  <span className="deploy-sync-name" title={remoteName}>{remoteName}</span>
+                </div>
+              )
+            })}
+          </Fragment>
+        ))}
       </div>
       <div className="deploy-sync-diff">
         {selectedRow === null ? (

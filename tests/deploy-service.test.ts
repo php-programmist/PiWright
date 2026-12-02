@@ -1,7 +1,7 @@
 /** DeployService: маппинг путей, санитайзеры целей, upload/delete против in-process ssh2-сервера,
  *  onTurnEnd/onCheckout по реальному git-репо, хук onCheckoutSuccess. */
 import { generateKeyPairSync } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, basename } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
@@ -37,6 +37,8 @@ class FakeSftpServer {
   readonly files = new Map<string, FakeFile>()
   readonly dirs = new Set<string>(['/', FAKE_HOME])
   readonly modes = new Map<string, number>()
+  /** Ссылка → цель (как на реальном сервере: READDIR отдаёт lstat-атрибуты, STAT разрешает цель). */
+  readonly symlinks = new Map<string, string>()
 
   constructor(hostKeyPem: string) {
     this.server = new SshServer({ hostKeys: [hostKeyPem] }, (client) => {
@@ -71,9 +73,22 @@ class FakeSftpServer {
 
   private attrs(path: string): { mode: number; size: number; mtime: number } | null {
     const override = this.modes.get(path)
+    const link = this.symlinks.get(path)
+    if (link !== undefined) return { mode: 0o120777, size: link.length, mtime: 1 }
     if (this.dirs.has(path)) return { mode: 0o040000 | (override ?? 0o755), size: 0, mtime: 1 }
     const file = this.files.get(path)
     if (file !== undefined) return { mode: 0o100000 | (override ?? 0o644), size: file.data.length, mtime: file.mtime }
+    return null
+  }
+
+  /** Разрешение цепочки симлинков (до 10 прыжков); null — цель не существует или петля. */
+  private resolve(path: string): string | null {
+    let current = path
+    for (let hop = 0; hop < 10; hop += 1) {
+      const link = this.symlinks.get(current)
+      if (link === undefined) return this.dirs.has(current) || this.files.has(current) ? current : null
+      current = link
+    }
     return null
   }
 
@@ -100,9 +115,12 @@ class FakeSftpServer {
 
     sftp.on('OPEN', (reqid: number, filename: string, flags: number) => {
       const isWrite = (flags & OPEN_MODE.WRITE) !== 0
-      if (!isWrite && !this.files.has(filename) && !this.dirs.has(filename)) {
-        noSuch(reqid)
-        return
+      if (!isWrite) {
+        const resolved = this.resolve(filename)
+        if (resolved === null || !this.files.has(resolved)) {
+          noSuch(reqid)
+          return
+        }
       }
       const handle = Buffer.alloc(4)
       handle.writeUInt32BE(nextHandle, 0)
@@ -123,7 +141,7 @@ class FakeSftpServer {
     })
     sftp.on('READ', (reqid: number, handle: Buffer, offset: number, size: number) => {
       const state = handles.get(handleNum(handle))
-      const file = state !== undefined ? this.files.get(state.path) : undefined
+      const file = state !== undefined ? this.files.get(this.resolve(state.path) ?? state.path) : undefined
       if (file === undefined) {
         fail(reqid)
         return
@@ -142,7 +160,8 @@ class FakeSftpServer {
       sftp.attrs(reqid, attrs ?? { mode: 0o100644, size: 0, mtime: 1 })
     })
     sftp.on('STAT', (reqid: number, path: string) => {
-      const attrs = this.attrs(path)
+      const resolved = this.resolve(path)
+      const attrs = resolved !== null ? this.attrs(resolved) : null
       if (attrs === null) noSuch(reqid)
       else sftp.attrs(reqid, attrs)
     })
@@ -164,13 +183,14 @@ class FakeSftpServer {
       else noSuch(reqid)
     })
     sftp.on('OPENDIR', (reqid: number, path: string) => {
-      if (!this.dirs.has(path)) {
+      const resolved = this.resolve(path)
+      if (resolved === null || !this.dirs.has(resolved)) {
         noSuch(reqid)
         return
       }
       const handle = Buffer.alloc(4)
       handle.writeUInt32BE(nextHandle, 0)
-      handles.set(nextHandle, { path, write: false })
+      handles.set(nextHandle, { path: resolved, write: false })
       nextHandle += 1
       sftp.handle(reqid, handle)
     })
@@ -200,6 +220,11 @@ class FakeSftpServer {
           items.push({ filename: name.slice(prefix.length), longname: name, attrs: { mode: 0o100644, size: file?.data.length ?? 0, mtime: 1 } })
         }
       }
+      for (const [link, target] of this.symlinks) {
+        if (link.startsWith(prefix) && !link.slice(prefix.length).includes('/')) {
+          items.push({ filename: link.slice(prefix.length), longname: link, attrs: { mode: 0o120777, size: target.length, mtime: 1 } })
+        }
+      }
       sftp.name(reqid, items)
     })
     sftp.on('RENAME', (reqid: number, from: string, to: string) => {
@@ -219,7 +244,9 @@ class FakeSftpServer {
       noSuch(reqid)
     })
     sftp.on('REALPATH', (reqid: number, path: string) => {
-      sftp.name(reqid, [{ filename: path, longname: path, attrs: { mode: 0o040755, size: 0, mtime: 1 } }])
+      const resolved = this.resolve(path)
+      const name = resolved ?? path
+      sftp.name(reqid, [{ filename: name, longname: name, attrs: { mode: 0o040755, size: 0, mtime: 1 } }])
     })
     sftp.on('RMDIR', (reqid: number, path: string) => {
       if (!this.dirs.has(path)) {
@@ -259,6 +286,7 @@ beforeEach(() => {
   server.files.clear()
   server.dirs.clear()
   server.modes.clear()
+  server.symlinks.clear()
   server.dirs.add('/')
   server.dirs.add(FAKE_HOME)
 })
@@ -889,6 +917,26 @@ describe('DeployService compare/syncApply', () => {
     return { deploy, target, project, projectDir }
   }
 
+  /** true — ссылка создана (junction на Windows без привилегий, symlink на остальных). */
+  function makeDirLink(target: string, link: string): boolean {
+    try {
+      if (process.platform === 'win32') execFileSync('cmd.exe', ['/d', '/s', '/c', 'mklink', '/J', link, target])
+      else symlinkSync(target, link, 'dir')
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  function makeFileLink(target: string, link: string): boolean {
+    try {
+      symlinkSync(target, link, 'file')
+      return true
+    } catch {
+      return false
+    }
+  }
+
   it('compare returns only differing rows with project-relative paths', async () => {
     const { deploy, target, project, projectDir } = makeSyncService()
     mkdirSync(join(projectDir, 'sub'))
@@ -932,6 +980,52 @@ describe('DeployService compare/syncApply', () => {
     expect(paths).toEqual(['local-dir/a.txt', 'local-dir/deep/b.txt', 'remote-dir/c.txt'])
     expect(result.rows.find((r) => r.path === 'local-dir/a.txt')).toMatchObject({ status: 'local-only' })
     expect(result.rows.find((r) => r.path === 'remote-dir/c.txt')).toMatchObject({ status: 'remote-only' })
+  })
+
+  it('compare resolves local symlinks: dir link traversed, file link compared by content, broken skipped', async () => {
+    const { deploy, target, project, projectDir } = makeSyncService()
+    mkdirSync(join(projectDir, 'real'))
+    writeFileSync(join(projectDir, 'real', 'inner.txt'), 'inner')
+    writeFileSync(join(projectDir, 'target-file.txt'), 'link content')
+    const dirLinked = makeDirLink(join(projectDir, 'real'), join(projectDir, 'link-dir'))
+    const fileLinked = makeFileLink(join(projectDir, 'target-file.txt'), join(projectDir, 'link-file'))
+    makeFileLink(join(projectDir, 'missing-target'), join(projectDir, 'broken'))
+    server.dirs.add('/var/www')
+
+    const result = await deploy.compare(project, target, '')
+    expect(result.ok).toBe(true)
+    const paths = result.rows.map((r) => r.path).sort()
+    const expected = ['real/inner.txt', 'target-file.txt']
+    if (dirLinked) expected.push('link-dir/inner.txt')
+    if (fileLinked) expected.push('link-file')
+    expect(paths).toEqual(expected.sort())
+    expect(paths.includes('broken')).toBe(false)
+    expect(paths.includes('link-dir')).toBe(false)
+    if (fileLinked) {
+      expect(result.rows.find((r) => r.path === 'link-file')).toMatchObject({ status: 'local-only', localSize: 'link content'.length })
+    }
+  })
+
+  it('compare resolves remote symlinks: dir link traversed, file link compared, broken skipped, loop guarded', async () => {
+    const { deploy, target, project, projectDir } = makeSyncService()
+    mkdirSync(join(projectDir, 'real-dir'))
+    writeFileSync(join(projectDir, 'real-dir', 'remote-inner.txt'), 'remote inner')
+    writeFileSync(join(projectDir, 'same-name.txt'), 'local')
+    server.dirs.add('/var/www')
+    server.dirs.add('/var/www/real-dir')
+    server.files.set('/var/www/real-dir/remote-inner.txt', { data: Buffer.from('remote inner'), mtime: 1 })
+    server.files.set('/var/www/real-file.txt', { data: Buffer.from('remote file content'), mtime: 1 })
+    server.symlinks.set('/var/www/link-dir', '/var/www/real-dir')
+    server.symlinks.set('/var/www/link-file', '/var/www/real-file.txt')
+    server.symlinks.set('/var/www/broken', '/var/www/nothing-here')
+    server.symlinks.set('/var/www/loop', '/var/www')
+
+    const result = await deploy.compare(project, target, '')
+    expect(result.ok).toBe(true)
+    const paths = result.rows.map((r) => r.path).sort()
+    expect(paths).toEqual(['link-dir/remote-inner.txt', 'link-file', 'real-file.txt', 'same-name.txt'])
+    expect(result.rows.find((r) => r.path === 'link-file')).toMatchObject({ status: 'remote-only', remoteSize: 'remote file content'.length })
+    expect(result.rows.find((r) => r.path === 'link-dir/remote-inner.txt')).toMatchObject({ status: 'remote-only' })
   })
 
   it('compare treats equal size with different content as differ (md5)', async () => {

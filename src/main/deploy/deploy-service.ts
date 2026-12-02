@@ -321,13 +321,22 @@ export class DeployService {
       const counter = { count: 0 }
       const local = new Map<string, WalkEntry>()
       const remote = new Map<string, WalkEntry>()
+      // Канонические пути уже посещённых папок — guard от петель симлинков.
+      const visited = new Set<string>()
+      try {
+        visited.add(await fs.realpath(absRoot))
+      } catch {
+        // корень без realpath — guard работает только для ссылок внутри
+      }
+      const remoteReal = await resolved.pfs.realpath(remoteRoot)
+      if (remoteReal !== null) visited.add(remoteReal)
       if (localSt.isFile()) {
         local.set('', { isDir: false, size: localSt.size, mtimeMs: localSt.mtimeMs })
         remote.set('', { isDir: false, size: remoteSt.size, mtimeMs: remoteSt.mtimeMs })
       } else {
-        await this.walkLocal(absRoot, '', local, counter)
+        await this.walkLocal(absRoot, '', local, counter, visited)
         if (counter.count > MAX_COMPARE_ENTRIES) return { ...empty, error: 'Too many files to compare' }
-        await this.walkRemote(resolved.pfs, remoteRoot, '', remote, counter)
+        await this.walkRemote(resolved.pfs, remoteRoot, '', remote, counter, visited)
         if (counter.count > MAX_COMPARE_ENTRIES) return { ...empty, error: 'Too many files to compare' }
       }
       const rows = await this.mergeCompareRows(local, remote, absRoot, remoteRoot, resolved.pfs)
@@ -405,15 +414,32 @@ export class DeployService {
     }
   }
 
-  private async walkLocal(absDir: string, relPrefix: string, out: Map<string, WalkEntry>, counter: { count: number }): Promise<void> {
+  /** Ссылка трактуется по цели: на папку — рекурсивный обход (с guard'ом от петель), на файл —
+   *  сравнение как файла, битая — пропуск. */
+  private async walkLocal(absDir: string, relPrefix: string, out: Map<string, WalkEntry>, counter: { count: number }, visited: Set<string>): Promise<void> {
     for (const item of await fs.readdir(absDir, { withFileTypes: true })) {
       if (COMPARE_IGNORED.has(item.name)) continue
       if (++counter.count > MAX_COMPARE_ENTRIES) return
       const rel = relPrefix === '' ? item.name : `${relPrefix}/${item.name}`
       const abs = joinPath(absDir, item.name)
-      if (item.isDirectory()) {
+      if (item.isSymbolicLink()) {
+        try {
+          const st = await fs.stat(abs)
+          if (st.isDirectory()) {
+            const real = await fs.realpath(abs)
+            if (visited.has(real)) continue
+            visited.add(real)
+            out.set(rel, { isDir: true, size: 0, mtimeMs: 0 })
+            await this.walkLocal(abs, rel, out, counter, visited)
+          } else {
+            out.set(rel, { isDir: false, size: st.size, mtimeMs: st.mtimeMs })
+          }
+        } catch {
+          continue
+        }
+      } else if (item.isDirectory()) {
         out.set(rel, { isDir: true, size: 0, mtimeMs: 0 })
-        await this.walkLocal(abs, rel, out, counter)
+        await this.walkLocal(abs, rel, out, counter, visited)
       } else {
         try {
           const st = await fs.stat(abs)
@@ -425,14 +451,27 @@ export class DeployService {
     }
   }
 
-  private async walkRemote(pfs: SshProjectFs, remoteDir: string, relPrefix: string, out: Map<string, WalkEntry>, counter: { count: number }): Promise<void> {
+  private async walkRemote(pfs: SshProjectFs, remoteDir: string, relPrefix: string, out: Map<string, WalkEntry>, counter: { count: number }, visited: Set<string>): Promise<void> {
     for (const item of await pfs.readdir(remoteDir)) {
       if (COMPARE_IGNORED.has(item.name)) continue
       if (++counter.count > MAX_COMPARE_ENTRIES) return
       const rel = relPrefix === '' ? item.name : `${relPrefix}/${item.name}`
       if (item.isDir) {
         out.set(rel, { isDir: true, size: 0, mtimeMs: 0 })
-        await this.walkRemote(pfs, `${remoteDir}/${item.name}`, rel, out, counter)
+        await this.walkRemote(pfs, `${remoteDir}/${item.name}`, rel, out, counter, visited)
+      } else if (item.isSymlink === true) {
+        // Атрибуты READDIR — lstat ссылки; stat разрешает цель: папка — обход, файл — сравнение, битая — пропуск.
+        const target = await pfs.stat(`${remoteDir}/${item.name}`)
+        if (target === null) continue
+        if (target.isDir) {
+          const real = await pfs.realpath(`${remoteDir}/${item.name}`)
+          if (real === null || visited.has(real)) continue
+          visited.add(real)
+          out.set(rel, { isDir: true, size: 0, mtimeMs: 0 })
+          await this.walkRemote(pfs, `${remoteDir}/${item.name}`, rel, out, counter, visited)
+        } else {
+          out.set(rel, { isDir: false, size: target.size, mtimeMs: target.mtimeMs })
+        }
       } else {
         out.set(rel, { isDir: false, size: item.size, mtimeMs: item.mtimeMs })
       }

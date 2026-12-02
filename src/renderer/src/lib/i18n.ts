@@ -598,7 +598,7 @@ const RU: Record<string, string> = {
  'Missing on server': 'Нет на сервере',
  'Missing locally': 'Нет локально',
  'Different': 'Различаются',
- 'Rows are files only — folders are not listed': 'В списке только файлы — папки не показываются',
+ 'Folder rows only group files — sync runs on files': 'Строки папок — только группировка, синхронизация по файлам',
  'Select a file to see the diff': 'Выберите файл для просмотра диффа',
  'Apply selected operations': 'Применить выбранные операции',
  'Copy Absolute Path': 'Копировать абсолютный путь',
