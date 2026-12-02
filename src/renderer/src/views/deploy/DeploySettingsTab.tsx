@@ -6,9 +6,10 @@ import { useT } from '../../lib/i18n'
 import { useSessionsStore } from '../../stores/sessions'
 import { parentTabKey, type ProjectTab } from '../../stores/tabs'
 import { useDeployStore } from '../../stores/deploy'
+import { DEFAULT_DEPLOY_EXCLUSIONS, withDefaultDeployExclusions } from '../../../../shared/deploy-paths'
 import type { DeployMapping, DeployMode, DeployTargetEntry, DeployWatchMode, SshDirEntry, SshServerEntry } from '../../../../shared/ipc-contracts'
 
-type DraftTarget = DeployTargetEntry
+type DraftTarget = DeployTargetEntry & { exclusions: string[] }
 
 function emptyDraft(): DraftTarget {
   return {
@@ -16,6 +17,7 @@ function emptyDraft(): DraftTarget {
     name: '',
     serverId: '',
     mappings: [{ local: '', remote: '' }],
+    exclusions: [...DEFAULT_DEPLOY_EXCLUSIONS],
     deployMode: 'off',
     watchMode: 'watcher',
     deleteRemote: true
@@ -29,12 +31,18 @@ function mappingValid(m: DeployMapping): boolean {
   return local.length > 0 && local.split('/').every((s) => s.length > 0 && s !== '.' && s !== '..')
 }
 
+function exclusionValid(e: string): boolean {
+  const cleaned = e.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  return cleaned.length === 0 || cleaned.split('/').every((s) => s.length > 0 && s !== '.' && s !== '..')
+}
+
 function draftValid(draft: DraftTarget): boolean {
   if (draft.serverId.length === 0) return false
+  if (!draft.exclusions.every(exclusionValid)) return false
   return draft.mappings.length > 0 && draft.mappings.every(mappingValid)
 }
 
-function draftEntry(draft: DraftTarget): DeployTargetEntry {
+function draftEntry(draft: DraftTarget): DraftTarget {
   return {
     id: draft.id,
     name: draft.name.trim(),
@@ -43,6 +51,9 @@ function draftEntry(draft: DraftTarget): DeployTargetEntry {
       local: m.local.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''),
       remote: m.remote.trim().replace(/\/+$/g, '') || '/'
     })),
+    exclusions: draft.exclusions
+      .map((e) => e.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, ''))
+      .filter((e) => e.length > 0),
     deployMode: draft.deployMode,
     watchMode: draft.watchMode,
     deleteRemote: draft.deleteRemote
@@ -147,7 +158,9 @@ export function DeploySettingsTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
   const original = tab.connectionId !== undefined ? targets.find((x) => x.id === tab.connectionId) : undefined
 
   const [editing, setEditing] = useState<DraftTarget | null>(() =>
-    original !== undefined ? { ...original, mappings: original.mappings.map((m) => ({ ...m })) } : (useDeployStore.getState().addEditorPending === key ? emptyDraft() : null)
+    original !== undefined
+      ? { ...original, mappings: original.mappings.map((m) => ({ ...m })), exclusions: [...(original.exclusions ?? [])] }
+      : (useDeployStore.getState().addEditorPending === key ? emptyDraft() : null)
   )
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null)
   const [savedFlash, setSavedFlash] = useState(false)
@@ -185,7 +198,7 @@ export function DeploySettingsTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
                 {servers.find((s) => s.id === target.serverId)?.name ?? target.serverId} · {target.mappings.length} mapping(s)
               </span>
               <span className="spacer" />
-              <button className="ghost" onClick={() => { setEditing({ ...target, mappings: target.mappings.map((m) => ({ ...m })) }); setTestResult(null); setSavedFlash(false) }}>{t('Edit')}</button>
+              <button className="ghost" onClick={() => { setEditing({ ...target, mappings: target.mappings.map((m) => ({ ...m })), exclusions: [...(target.exclusions ?? [])] }); setTestResult(null); setSavedFlash(false) }}>{t('Edit')}</button>
               <button
                 className="ghost danger"
                 onClick={() => {
@@ -215,6 +228,7 @@ export function DeploySettingsTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
     const id = editing.id.length > 0 ? editing.id : `dep-${crypto.randomUUID().slice(0, 8)}`
     const entry = draftEntry({ ...editing, id })
     entry.name = editing.name.trim() || (servers.find((s) => s.id === editing.serverId)?.name ?? editing.serverId)
+    entry.exclusions = withDefaultDeployExclusions(entry.exclusions)
     setBusy(true)
     try {
       const current = useSessionsStore.getState().settings
@@ -249,6 +263,11 @@ export function DeploySettingsTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
   const patchMapping = (index: number, patch: Partial<DeployMapping>): void => {
     if (editing === null) return
     setEditing({ ...editing, mappings: editing.mappings.map((m, i) => (i === index ? { ...m, ...patch } : m)) })
+  }
+
+  const patchExclusion = (index: number, value: string): void => {
+    if (editing === null) return
+    setEditing({ ...editing, exclusions: editing.exclusions.map((e, i) => (i === index ? value : e)) })
   }
 
   return (
@@ -312,6 +331,30 @@ export function DeploySettingsTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
         <button className="ghost" onClick={() => setEditing({ ...editing, mappings: [...editing.mappings, { local: '', remote: '' }] })}>
           + {t('Add mapping')}
         </button>
+        <div className="settings-check" style={{ marginTop: 8 }}>{t('Exclusions')}</div>
+        <div className="panel-hint">{t('Skipped during sync and upload. .git, .idea, .piwright, var are added back on save')}</div>
+        {editing.exclusions.map((exclusion, index) => (
+          <div key={index} className="ssh-form-grid exclusion-row" style={{ gridTemplateColumns: '1fr auto', alignItems: 'end', gap: 8 }}>
+            <label>
+              {t('Local path')}
+              <input
+                value={exclusion}
+                placeholder={t('e.g. var/cache or config/local.yml')}
+                onChange={(e) => patchExclusion(index, e.target.value)}
+              />
+            </label>
+            <button
+              className="ghost mapping-remove"
+              title={t('Remove exclusion')}
+              onClick={() => setEditing({ ...editing, exclusions: editing.exclusions.filter((_, i) => i !== index) })}
+            >
+              ×
+            </button>
+          </div>
+        ))}
+        <button className="ghost" onClick={() => setEditing({ ...editing, exclusions: [...editing.exclusions, ''] })}>
+          + {t('Add exclusion')}
+        </button>
         <div className="settings-check" style={{ marginTop: 8 }}>{t('Deployment')}</div>
         <div className="ssh-form-grid">
           <label>
@@ -369,7 +412,7 @@ export function DeploySettingsTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
             onClick={() => {
               setTestResult(null)
               setSavedFlash(false)
-              if (tab.connectionId !== undefined && original !== undefined) setEditing({ ...original, mappings: original.mappings.map((m) => ({ ...m })) })
+              if (tab.connectionId !== undefined && original !== undefined) setEditing({ ...original, mappings: original.mappings.map((m) => ({ ...m })), exclusions: [...(original.exclusions ?? [])] })
               else setEditing(null)
             }}
           >

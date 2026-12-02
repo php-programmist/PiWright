@@ -112,6 +112,24 @@ function mergeDeployMappings(value: unknown): DeployMapping[] {
   return out
 }
 
+/** Лимит исключений синхронизации на цель деплоя. */
+const DEPLOY_EXCLUSIONS_MAX = 50
+
+/** exclusions цели: rel-пути (папки или файлы) тем же правилам, что и local маппинга; дубли удаляются. */
+function mergeDeployExclusions(value: unknown): string[] {
+  const out: string[] = []
+  if (!Array.isArray(value)) return out
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (out.length >= DEPLOY_EXCLUSIONS_MAX) break
+    const cleaned = sanitizeDeployLocalDir(item)
+    if (cleaned.length === 0 || seen.has(cleaned)) continue
+    seen.add(cleaned)
+    out.push(cleaned)
+  }
+  return out
+}
+
 /** deployTargets из файла/settings:set: id по маске, serverId по маске, mode/watchMode из белых списков. */
 export function mergeDeployTargets(value: unknown): DeployTargetEntry[] {
   const out: DeployTargetEntry[] = []
@@ -136,6 +154,7 @@ export function mergeDeployTargets(value: unknown): DeployTargetEntry[] {
       name: sanitizeSshString(raw['name'], 60) || serverId,
       serverId,
       mappings,
+      exclusions: mergeDeployExclusions(raw['exclusions']),
       deployMode,
       watchMode,
       deleteRemote: raw['deleteRemote'] !== false

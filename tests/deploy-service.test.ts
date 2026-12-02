@@ -13,7 +13,7 @@ import { SshSecretsService } from '../src/main/ssh/secrets'
 import { SshKnownHosts } from '../src/main/ssh/known-hosts'
 import { GitService } from '../src/main/git/git-service'
 import { DeployService, mapDeployPath } from '../src/main/deploy/deploy-service'
-import { reverseMapDeployPath } from '../src/shared/deploy-paths'
+import { reverseMapDeployPath, isDeployExcluded, withDefaultDeployExclusions } from '../src/shared/deploy-paths'
 import { mergeDeployTargets, mergeProjectDeployTargets, mergeDbConnections } from '../src/main/settings/settings-sanitize'
 import type { DeployTargetEntry, ProjectEntry, Settings, SshServerEntry } from '../src/shared/ipc-contracts'
 
@@ -375,6 +375,15 @@ describe('deploy target sanitizers', () => {
     expect(list[0]).toMatchObject({ deployMode: 'off', watchMode: 'watcher', deleteRemote: true })
   })
 
+  it('exclusions: keeps valid rel paths, drops invalid and duplicates, absent → []', () => {
+    const list = mergeDeployTargets([
+      { id: 'dep-1', serverId: 'srv-1', mappings: [{ local: '', remote: '/srv' }], exclusions: ['var/cache', 'var/cache', '.git', '/abs', 'a/../b', 'config/local.yml', 42] }
+    ])
+    expect(list[0].exclusions).toEqual(['var/cache', '.git', 'abs', 'config/local.yml'])
+    const none = mergeDeployTargets([{ id: 'dep-2', serverId: 'srv-1', mappings: [{ local: '', remote: '/srv' }] }])
+    expect(none[0].exclusions).toEqual([])
+  })
+
   it('project map drops empty lists', () => {
     const map = mergeProjectDeployTargets({ 'native\u0000C:\\p': [{ id: 'dep-1', serverId: 's', mappings: [{ local: '', remote: '/r' }] }], 'native\u0000C:\\q': [] })
     expect(Object.keys(map)).toEqual(['native\u0000C:\\p'])
@@ -430,6 +439,67 @@ describe('DeployService upload/delete', () => {
     })
     await deploy.onLocalWrite(project, 'a.txt')
     expect(server.files.size).toBe(0)
+  })
+
+  it('isDeployExcluded matches the entry and anything inside it', () => {
+    expect(isDeployExcluded(['var', 'config/local.yml'], 'var')).toBe(true)
+    expect(isDeployExcluded(['var', 'config/local.yml'], 'var/cache/x.txt')).toBe(true)
+    expect(isDeployExcluded(['var', 'config/local.yml'], 'config/local.yml')).toBe(true)
+    expect(isDeployExcluded(['var'], 'varx')).toBe(false)
+    expect(isDeployExcluded(['var'], 'config/local.yml')).toBe(false)
+    expect(isDeployExcluded(undefined, 'var')).toBe(false)
+  })
+
+  it('withDefaultDeployExclusions appends missing defaults idempotently', () => {
+    expect(withDefaultDeployExclusions(['var', 'custom'])).toEqual(['var', 'custom', '.git', '.idea', '.piwright'])
+    expect(withDefaultDeployExclusions(['.git', '.idea', '.piwright', 'var'])).toEqual(['.git', '.idea', '.piwright', 'var'])
+  })
+
+  it('onLocalWrite skips excluded paths', async () => {
+    const projectDir = tempDir('piwright-deploy-')
+    mkdirSync(join(projectDir, 'var'), { recursive: true })
+    writeFileSync(join(projectDir, 'var', 'c.txt'), 'x')
+    writeFileSync(join(projectDir, 'a.txt'), 'y')
+    const project: ProjectEntry = { kind: 'native', dir: projectDir }
+    const target: DeployTargetEntry = {
+      id: 'dep-1', name: 'prod', serverId: 'srv-1',
+      mappings: [{ local: '', remote: '/var/www' }],
+      exclusions: ['var'],
+      deployMode: 'save', watchMode: 'watcher', deleteRemote: true
+    }
+    const { deploy } = makeDeployService({
+      projects: [project],
+      servers: [makeServerEntry('srv-1')],
+      targets: { [`native\u0000${projectDir.replace(/\\/g, '/')}`]: [target] },
+      secretsDir: tempDir('piwright-deploy-sec-')
+    })
+    await deploy.onLocalWrite(project, 'var/c.txt')
+    await deploy.onLocalWrite(project, 'a.txt')
+    expect(server.files.has('/var/www/var/c.txt')).toBe(false)
+    expect(server.files.get('/var/www/a.txt')?.data.toString('utf8')).toBe('y')
+  })
+
+  it('onLocalDelete skips excluded paths', async () => {
+    const projectDir = tempDir('piwright-deploy-')
+    const project: ProjectEntry = { kind: 'native', dir: projectDir }
+    const target: DeployTargetEntry = {
+      id: 'dep-1', name: 'prod', serverId: 'srv-1',
+      mappings: [{ local: '', remote: '/var/www' }],
+      exclusions: ['var'],
+      deployMode: 'save', watchMode: 'watcher', deleteRemote: true
+    }
+    const { deploy } = makeDeployService({
+      projects: [project],
+      servers: [makeServerEntry('srv-1')],
+      targets: { [`native\u0000${projectDir.replace(/\\/g, '/')}`]: [target] },
+      secretsDir: tempDir('piwright-deploy-sec-')
+    })
+    server.files.set('/var/www/var/c.txt', { data: Buffer.from('x'), mtime: 1 })
+    server.files.set('/var/www/a.txt', { data: Buffer.from('y'), mtime: 1 })
+    await deploy.onLocalDelete(project, 'var/c.txt')
+    await deploy.onLocalDelete(project, 'a.txt')
+    expect(server.files.has('/var/www/var/c.txt')).toBe(true)
+    expect(server.files.has('/var/www/a.txt')).toBe(false)
   })
 
   it('onTurnEnd uploads modified and deletes removed files', async () => {
@@ -857,6 +927,30 @@ describe('DeployService upload/download/permissions/copy', () => {
     expect(server.files.get('/var/www/sub/inner/y.txt')?.data.toString('utf8')).toBe('y')
   })
 
+  it('uploadHere skips excluded children in directory upload', async () => {
+    const { deploy, target, project, projectDir } = makeOpsService()
+    target.exclusions = ['sub/skip']
+    mkdirSync(join(projectDir, 'sub', 'skip'), { recursive: true })
+    writeFileSync(join(projectDir, 'sub', 'a.txt'), 'a')
+    writeFileSync(join(projectDir, 'sub', 'skip', 'b.txt'), 'b')
+    server.dirs.add('/var/www')
+    const result = await deploy.uploadHere(project, target, '/var/www/sub')
+    expect(result.ok).toBe(true)
+    expect(result.uploaded).toBe(1)
+    expect(server.files.has('/var/www/sub/skip/b.txt')).toBe(false)
+  })
+
+  it('uploadHere of excluded path is rejected', async () => {
+    const { deploy, target, project, projectDir } = makeOpsService()
+    target.exclusions = ['sub']
+    mkdirSync(join(projectDir, 'sub'), { recursive: true })
+    writeFileSync(join(projectDir, 'sub', 'a.txt'), 'a')
+    server.dirs.add('/var/www')
+    const result = await deploy.uploadHere(project, target, '/var/www/sub')
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('excluded')
+  })
+
   it('uploadHere fails when the local counterpart is missing', async () => {
     const { deploy, target, project } = makeOpsService()
     server.dirs.add('/var/www')
@@ -1020,6 +1114,20 @@ describe('DeployService compare/syncApply', () => {
     expect(localOnly).toMatchObject({ status: 'local-only', remoteSize: null })
     const remoteOnly = result.rows.find((r) => r.path === 'remote-only.txt')
     expect(remoteOnly).toMatchObject({ status: 'remote-only', localSize: null })
+  })
+
+  it('compare skips excluded paths on both sides', async () => {
+    const { deploy, target, project, projectDir } = makeSyncService()
+    target.exclusions = ['skip-dir', 'gone.txt']
+    mkdirSync(join(projectDir, 'skip-dir'))
+    writeFileSync(join(projectDir, 'skip-dir', 'x.txt'), 'x')
+    writeFileSync(join(projectDir, 'gone.txt'), 'g')
+    writeFileSync(join(projectDir, 'keep.txt'), 'k')
+    server.dirs.add('/var/www')
+    server.files.set('/var/www/gone.txt', { data: Buffer.from('remote'), mtime: 1 })
+    const result = await deploy.compare(project, target, '')
+    expect(result.ok).toBe(true)
+    expect(result.rows.map((r) => r.path)).toEqual(['keep.txt'])
   })
 
   it('compare lists files only: no folder rows, one-sided folders expand to their files, empty folders vanish', async () => {

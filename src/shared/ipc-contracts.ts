@@ -89,6 +89,9 @@ export interface DeployTargetEntry {
   /** id записи из settings.sshServers. */
   serverId: string
   mappings: DeployMapping[]
+  /** Локальные пути (rel от корня проекта), исключённые из синхронизации и автозагрузки.
+   *  Заполняется при сохранении цели в UI; отсутствие поля — старые цели без исключений. */
+  exclusions?: string[]
   deployMode: DeployMode
   watchMode: DeployWatchMode
   /** Удалять на сервере файлы, удалённые локально. */

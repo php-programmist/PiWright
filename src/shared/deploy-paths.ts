@@ -37,3 +37,21 @@ export function reverseMapDeployPath(mappings: DeployMapping[], remotePath: stri
   if (relTail.length === 0) return best.local
   return `${best.local}/${relTail}`
 }
+
+/** Папки, автоматически исключаемые из синхронизации; дописываются при сохранении цели в UI. */
+export const DEFAULT_DEPLOY_EXCLUSIONS = ['.git', '.idea', '.piwright', 'var']
+
+/** Дописывает отсутствующие авто-исключения в список (идемпотентно). */
+export function withDefaultDeployExclusions(exclusions: string[]): string[] {
+  const out = [...exclusions]
+  for (const item of DEFAULT_DEPLOY_EXCLUSIONS) {
+    if (!out.includes(item)) out.push(item)
+  }
+  return out
+}
+
+/** rel-путь исключён из синхронизации: равен исключению или лежит внутри него. */
+export function isDeployExcluded(exclusions: string[] | undefined, relPath: string): boolean {
+  if (exclusions === undefined) return false
+  return exclusions.some((item) => relPath === item || relPath.startsWith(`${item}/`))
+}

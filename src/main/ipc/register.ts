@@ -395,6 +395,7 @@ function isDeployTargetEntry(value: unknown): value is DeployTargetEntry {
   if (raw['watchMode'] !== 'watcher' && raw['watchMode'] !== 'events') return false
   if (typeof raw['deleteRemote'] !== 'boolean') return false
   if (!Array.isArray(raw['mappings']) || raw['mappings'].length === 0) return false
+  if (raw['exclusions'] !== undefined && (!Array.isArray(raw['exclusions']) || raw['exclusions'].some((e) => typeof e !== 'string'))) return false
   for (const item of raw['mappings']) {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) return false
     const m = item as Record<string, unknown>

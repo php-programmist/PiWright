@@ -13,7 +13,7 @@ import * as chokidar from 'chokidar'
 import type { SFTPWrapper } from 'ssh2'
 import type { DeployCompareResult, DeployCompareRow, DeployOpResult, DeployStatResult, DeploySyncApplyItem, DeploySyncApplyResult, DeployTargetEntry, FileReadResult, ProjectEntry, Settings, SshListDirResult, SshOpResult, SshServerEntry } from '../../shared/ipc-contracts'
 import { errorMessage } from '../../shared/errors'
-import { mapDeployPath, reverseMapDeployPath } from '../../shared/deploy-paths'
+import { isDeployExcluded, mapDeployPath, reverseMapDeployPath } from '../../shared/deploy-paths'
 import { parseWslUnc } from '../pi/backends/shell'
 import { SshProjectFs } from '../fs/project-fs'
 import { resolveWithinRootHost } from '../files/file-service'
@@ -226,12 +226,13 @@ export class DeployService {
     const rel = reverseMapDeployPath(target.mappings, remotePath)
     const abs = rel !== null ? resolveWithinRootHost(project.dir, rel) : null
     if (rel === null || abs === null) return { ok: false, error: 'No local mapping for this path', uploaded: 0, deleted: 0 }
+    if (isDeployExcluded(target.exclusions, rel)) return { ok: false, error: 'Path is excluded from sync', uploaded: 0, deleted: 0 }
     const resolved = this.pfsFor(target)
     if (resolved === null) return { ok: false, error: 'SSH server not found in settings', uploaded: 0, deleted: 0 }
     try {
       const st = await fs.stat(abs)
       const sftp = await this.ssh.sftp(resolved.server)
-      const uploaded = st.isFile() ? await this.putFile(sftp, abs, remotePath) : await this.putDir(sftp, abs, remotePath)
+      const uploaded = st.isFile() ? await this.putFile(sftp, abs, remotePath) : await this.putDir(sftp, abs, remotePath, rel, target.exclusions)
       return { ok: true, error: null, uploaded, deleted: 0 }
     } catch (err) {
       return { ok: false, error: errorMessage(err), uploaded: 0, deleted: 0 }
@@ -244,6 +245,7 @@ export class DeployService {
     const rel = reverseMapDeployPath(target.mappings, remotePath)
     const abs = rel !== null ? resolveWithinRootHost(project.dir, rel) : null
     if (rel === null || abs === null) return { ok: false, error: 'No local mapping for this path', uploaded: 0, deleted: 0 }
+    if (isDeployExcluded(target.exclusions, rel)) return { ok: false, error: 'Path is excluded from sync', uploaded: 0, deleted: 0 }
     const resolved = this.pfsFor(target)
     if (resolved === null) return { ok: false, error: 'SSH server not found in settings', uploaded: 0, deleted: 0 }
     try {
@@ -251,7 +253,7 @@ export class DeployService {
       const st = await new Promise<{ isDirectory(): boolean }>((resolve, reject) =>
         sftp.stat(remotePath, (err, s) => (err ? reject(err) : resolve(s)))
       )
-      const downloaded = st.isDirectory() ? await this.getDir(sftp, remotePath, abs) : await this.getFile(sftp, remotePath, abs)
+      const downloaded = st.isDirectory() ? await this.getDir(sftp, remotePath, abs, rel, target.exclusions) : await this.getFile(sftp, remotePath, abs)
       return { ok: true, error: null, uploaded: downloaded, deleted: 0 }
     } catch (err) {
       return { ok: false, error: errorMessage(err), uploaded: 0, deleted: 0 }
@@ -279,13 +281,15 @@ export class DeployService {
     return 1
   }
 
-  private async putDir(sftp: SFTPWrapper, localDir: string, remoteDir: string): Promise<number> {
+  private async putDir(sftp: SFTPWrapper, localDir: string, remoteDir: string, relBase: string, exclusions: string[] | undefined): Promise<number> {
     let count = 0
     await this.mkdirp(sftp, remoteDir)
     for (const item of await fs.readdir(localDir, { withFileTypes: true })) {
+      const rel = relBase === '' ? item.name : `${relBase}/${item.name}`
+      if (isDeployExcluded(exclusions, rel)) continue
       const local = joinPath(localDir, item.name)
       const remote = `${remoteDir}/${item.name}`
-      count += item.isDirectory() ? await this.putDir(sftp, local, remote) : await this.putFile(sftp, local, remote)
+      count += item.isDirectory() ? await this.putDir(sftp, local, remote, rel, exclusions) : await this.putFile(sftp, local, remote)
     }
     return count
   }
@@ -296,16 +300,18 @@ export class DeployService {
     return 1
   }
 
-  private async getDir(sftp: SFTPWrapper, remoteDir: string, localDir: string): Promise<number> {
+  private async getDir(sftp: SFTPWrapper, remoteDir: string, localDir: string, relBase: string, exclusions: string[] | undefined): Promise<number> {
     let count = 0
     await fs.mkdir(localDir, { recursive: true })
     const items = await new Promise<{ filename: string; attrs: { isDirectory(): boolean } }[]>((resolve, reject) =>
       sftp.readdir(remoteDir, (err, list) => (err ? reject(err) : resolve(list as never)))
     )
     for (const item of items) {
+      const rel = relBase === '' ? item.filename : `${relBase}/${item.filename}`
+      if (isDeployExcluded(exclusions, rel)) continue
       const remote = `${remoteDir}/${item.filename}`
       const local = joinPath(localDir, item.filename)
-      count += item.attrs.isDirectory() ? await this.getDir(sftp, remote, local) : await this.getFile(sftp, remote, local)
+      count += item.attrs.isDirectory() ? await this.getDir(sftp, remote, local, rel, exclusions) : await this.getFile(sftp, remote, local)
     }
     return count
   }
@@ -316,6 +322,7 @@ export class DeployService {
     const empty: DeployCompareResult = { ok: false, error: null, rootRel: relPath, remoteRoot: '', rows: [] }
     const remoteRoot = mapDeployPath(target.mappings, relPath)
     if (remoteRoot === null) return { ...empty, error: 'Path is outside deploy mappings' }
+    if (isDeployExcluded(target.exclusions, relPath)) return { ...empty, error: 'Path is excluded from sync' }
     const absRoot = resolveWithinRootHost(project.dir, relPath)
     if (absRoot === null) return { ...empty, error: 'Path is outside project directory' }
     const resolved = this.pfsFor(target)
@@ -343,9 +350,9 @@ export class DeployService {
         local.set('', { isDir: false, size: localSt.size, mtimeMs: localSt.mtimeMs })
         remote.set('', { isDir: false, size: remoteSt.size, mtimeMs: remoteSt.mtimeMs })
       } else {
-        await this.walkLocal(absRoot, '', local, counter, visited)
+        await this.walkLocal(absRoot, '', local, counter, visited, target.exclusions, relPath)
         if (counter.count > MAX_COMPARE_ENTRIES) return { ...empty, error: 'Too many files to compare' }
-        await this.walkRemote(resolved.pfs, remoteRoot, '', remote, counter, visited)
+        await this.walkRemote(resolved.pfs, remoteRoot, '', remote, counter, visited, target.exclusions, relPath)
         if (counter.count > MAX_COMPARE_ENTRIES) return { ...empty, error: 'Too many files to compare' }
       }
       const rows = await this.mergeCompareRows(local, remote, absRoot, remoteRoot, resolved.pfs)
@@ -377,6 +384,10 @@ export class DeployService {
         result.failures.push(`${item.path}: path is outside the compared root or deploy mappings`)
         continue
       }
+      if (isDeployExcluded(target.exclusions, item.path)) {
+        result.failures.push(`${item.path}: path is excluded from sync`)
+        continue
+      }
       try {
         await this.applyOne(project, target, resolved.pfs, item, result)
       } catch (err) {
@@ -399,7 +410,7 @@ export class DeployService {
       case 'upload': {
         const st = await fs.stat(abs)
         if (st.isFile()) await this.putFile(sftp, abs, remote)
-        else await this.putDir(sftp, abs, remote)
+        else await this.putDir(sftp, abs, remote, item.path, target.exclusions)
         result.uploaded++
         break
       }
@@ -407,7 +418,7 @@ export class DeployService {
         const st = await new Promise<{ isDirectory(): boolean }>((resolve, reject) =>
           sftp.stat(remote, (err, s) => (err ? reject(err) : resolve(s)))
         )
-        if (st.isDirectory()) await this.getDir(sftp, remote, abs)
+        if (st.isDirectory()) await this.getDir(sftp, remote, abs, item.path, target.exclusions)
         else await this.getFile(sftp, remote, abs)
         result.downloaded++
         break
@@ -425,11 +436,12 @@ export class DeployService {
 
   /** Ссылка трактуется по цели: на папку — рекурсивный обход (с guard'ом от петель), на файл —
    *  сравнение как файла, битая — пропуск. */
-  private async walkLocal(absDir: string, relPrefix: string, out: Map<string, WalkEntry>, counter: { count: number }, visited: Set<string>): Promise<void> {
+  private async walkLocal(absDir: string, relPrefix: string, out: Map<string, WalkEntry>, counter: { count: number }, visited: Set<string>, exclusions: string[] | undefined, rootRel: string): Promise<void> {
     for (const item of await fs.readdir(absDir, { withFileTypes: true })) {
       if (COMPARE_IGNORED.has(item.name)) continue
-      if (++counter.count > MAX_COMPARE_ENTRIES) return
       const rel = relPrefix === '' ? item.name : `${relPrefix}/${item.name}`
+      if (isDeployExcluded(exclusions, rootRel === '' ? rel : `${rootRel}/${rel}`)) continue
+      if (++counter.count > MAX_COMPARE_ENTRIES) return
       const abs = joinPath(absDir, item.name)
       if (item.isSymbolicLink()) {
         try {
@@ -439,7 +451,7 @@ export class DeployService {
             if (visited.has(real)) continue
             visited.add(real)
             out.set(rel, { isDir: true, size: 0, mtimeMs: 0 })
-            await this.walkLocal(abs, rel, out, counter, visited)
+            await this.walkLocal(abs, rel, out, counter, visited, exclusions, rootRel)
           } else {
             out.set(rel, { isDir: false, size: st.size, mtimeMs: st.mtimeMs })
           }
@@ -448,7 +460,7 @@ export class DeployService {
         }
       } else if (item.isDirectory()) {
         out.set(rel, { isDir: true, size: 0, mtimeMs: 0 })
-        await this.walkLocal(abs, rel, out, counter, visited)
+        await this.walkLocal(abs, rel, out, counter, visited, exclusions, rootRel)
       } else {
         try {
           const st = await fs.stat(abs)
@@ -460,14 +472,15 @@ export class DeployService {
     }
   }
 
-  private async walkRemote(pfs: SshProjectFs, remoteDir: string, relPrefix: string, out: Map<string, WalkEntry>, counter: { count: number }, visited: Set<string>): Promise<void> {
+  private async walkRemote(pfs: SshProjectFs, remoteDir: string, relPrefix: string, out: Map<string, WalkEntry>, counter: { count: number }, visited: Set<string>, exclusions: string[] | undefined, rootRel: string): Promise<void> {
     for (const item of await pfs.readdir(remoteDir)) {
       if (COMPARE_IGNORED.has(item.name)) continue
-      if (++counter.count > MAX_COMPARE_ENTRIES) return
       const rel = relPrefix === '' ? item.name : `${relPrefix}/${item.name}`
+      if (isDeployExcluded(exclusions, rootRel === '' ? rel : `${rootRel}/${rel}`)) continue
+      if (++counter.count > MAX_COMPARE_ENTRIES) return
       if (item.isDir) {
         out.set(rel, { isDir: true, size: 0, mtimeMs: 0 })
-        await this.walkRemote(pfs, `${remoteDir}/${item.name}`, rel, out, counter, visited)
+        await this.walkRemote(pfs, `${remoteDir}/${item.name}`, rel, out, counter, visited, exclusions, rootRel)
       } else if (item.isSymlink === true) {
         // Атрибуты READDIR — lstat ссылки; stat разрешает цель: папка — обход, файл — сравнение, битая — пропуск.
         const target = await pfs.stat(`${remoteDir}/${item.name}`)
@@ -477,7 +490,7 @@ export class DeployService {
           if (real === null || visited.has(real)) continue
           visited.add(real)
           out.set(rel, { isDir: true, size: 0, mtimeMs: 0 })
-          await this.walkRemote(pfs, `${remoteDir}/${item.name}`, rel, out, counter, visited)
+          await this.walkRemote(pfs, `${remoteDir}/${item.name}`, rel, out, counter, visited, exclusions, rootRel)
         } else {
           out.set(rel, { isDir: false, size: target.size, mtimeMs: target.mtimeMs })
         }
@@ -565,7 +578,7 @@ export class DeployService {
       (t) => (t.deployMode === 'save' || (t.deployMode === 'auto' && t.watchMode === 'events')) && t.deleteRemote
     )
     for (const target of targets) {
-      if (mapDeployPath(target.mappings, relPath) === null) continue
+      if (mapDeployPath(target.mappings, relPath) === null || isDeployExcluded(target.exclusions, relPath)) continue
       await this.deleteRemote(target, relPath)
     }
   }
@@ -585,11 +598,11 @@ export class DeployService {
         if (deletedLocally) {
           if (!target.deleteRemote) continue
           for (const rel of [entry.path, entry.origPath ?? '']) {
-            if (rel.length === 0 || mapDeployPath(target.mappings, rel) === null) continue
+            if (rel.length === 0 || mapDeployPath(target.mappings, rel) === null || isDeployExcluded(target.exclusions, rel)) continue
             if (await this.deleteRemote(target, rel)) deleted++
           }
         } else {
-          if (mapDeployPath(target.mappings, entry.path) === null) continue
+          if (mapDeployPath(target.mappings, entry.path) === null || isDeployExcluded(target.exclusions, entry.path)) continue
           if (await this.uploadOne(project, target, entry.path)) uploaded++
           else firstError ??= `Upload failed: ${entry.path}`
         }
@@ -607,7 +620,7 @@ export class DeployService {
     let firstError: string | null = null
     const apply = async (rel: string, deletedLocally: boolean): Promise<void> => {
       for (const target of targets) {
-        if (mapDeployPath(target.mappings, rel) === null) continue
+        if (mapDeployPath(target.mappings, rel) === null || isDeployExcluded(target.exclusions, rel)) continue
         if (deletedLocally) {
           if (!target.deleteRemote) continue
           if (await this.deleteRemote(target, rel)) deleted++
@@ -883,7 +896,7 @@ export class DeployService {
         state.pending.clear()
         for (const [rel, action] of batch) {
           for (const target of targets) {
-            if (mapDeployPath(target.mappings, rel) === null) continue
+            if (mapDeployPath(target.mappings, rel) === null || isDeployExcluded(target.exclusions, rel)) continue
             if (action === 'up') await this.uploadOne(project, target, rel)
             else if (target.deleteRemote) await this.deleteRemote(target, rel)
           }
@@ -896,7 +909,7 @@ export class DeployService {
 
   private async uploadToTargets(project: ProjectEntry, targets: DeployTargetEntry[], relPath: string): Promise<void> {
     for (const target of targets) {
-      if (mapDeployPath(target.mappings, relPath) === null) continue
+      if (mapDeployPath(target.mappings, relPath) === null || isDeployExcluded(target.exclusions, relPath)) continue
       await this.uploadOne(project, target, relPath)
     }
   }
