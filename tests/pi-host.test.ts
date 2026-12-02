@@ -65,7 +65,7 @@ function makePiHost(
     {
       onStatus: (s) => statuses.push(s),
       onEvent: (m) => events.push(m),
-      onHandoffRequest: () => {}
+      onHandoffRequest: () => {}, onBrowserOpenPanel: () => {}
     },
     async () => created,
     async () => [],
@@ -185,7 +185,7 @@ describe('PiHost', () => {
     }
     const piHost = new PiHost(
       () => SETTINGS,
-      { onStatus: (s) => statuses.push(s), onEvent: (m) => events.push(m), onHandoffRequest: () => {} },
+      { onStatus: (s) => statuses.push(s), onEvent: (m) => events.push(m), onHandoffRequest: () => {}, onBrowserOpenPanel: () => {} },
       async () => ({ backend, error: null }),
       async () => []
     )
@@ -475,7 +475,7 @@ describe('PiHost', () => {
     const created: CreateBackendResult = { backend, error: null }
     const piHost = new PiHost(
       () => SETTINGS,
-      { onStatus: () => {}, onEvent: () => {}, onHandoffRequest: () => {} },
+      { onStatus: () => {}, onEvent: () => {}, onHandoffRequest: () => {}, onBrowserOpenPanel: () => {} },
       async () => created,
       async () => [],
       null,
@@ -537,7 +537,7 @@ describe('PiHost', () => {
     const created: CreateBackendResult = { backend, error: null }
     const piHost = new PiHost(
       () => SETTINGS,
-      { onStatus: () => {}, onEvent: () => {}, onHandoffRequest: () => {} },
+      { onStatus: () => {}, onEvent: () => {}, onHandoffRequest: () => {}, onBrowserOpenPanel: () => {} },
       async () => created,
       async () => [],
       null,
@@ -583,7 +583,7 @@ describe('PiHost', () => {
     const created: CreateBackendResult = { backend, error: null }
     const piHost = new PiHost(
       () => SETTINGS,
-      { onStatus: () => {}, onEvent: () => {}, onHandoffRequest: () => {} },
+      { onStatus: () => {}, onEvent: () => {}, onHandoffRequest: () => {}, onBrowserOpenPanel: () => {} },
       async () => created,
       async () => [],
       null,

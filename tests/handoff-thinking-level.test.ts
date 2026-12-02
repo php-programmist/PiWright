@@ -58,7 +58,7 @@ function makePiLikeChild(state: { model: string; level: string; levels: Map<stri
 }
 
 function makeHost(child: ScriptedChild, settings: Settings, hostOpts: Partial<SessionHostOptions>): SessionHost {
-  const listener: SessionHostListener = { onEvent: () => {}, onStatus: () => {}, onHandoffRequest: () => {} }
+  const listener: SessionHostListener = { onEvent: () => {}, onStatus: () => {}, onHandoffRequest: () => {}, onBrowserOpenPanel: () => {} }
   const backend: PiBackend = { displayName: 'fake', spawner: async () => child as unknown as ChildProcess }
   const created: CreateBackendResult = { backend, error: null }
   return new SessionHost(() => settings, listener, PROJECT, {

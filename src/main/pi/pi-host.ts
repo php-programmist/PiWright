@@ -14,6 +14,7 @@ export interface PiHostSink {
   onStatus(status: PiStatus): void
   onEvent(message: PiEventMessage): void
   onHandoffRequest(hostId: string, project: ProjectEntry, signal: HandoffSignal): void
+  onBrowserOpenPanel(hostId: string): void
 }
 
 export class PiHost {
@@ -67,7 +68,8 @@ export class PiHost {
         this.sink.onStatus(status)
       },
       onEvent: (event) => this.sink.onEvent({ hostId: host.id, event }),
-      onHandoffRequest: (signal) => this.sink.onHandoffRequest(host.id, project, signal)
+      onHandoffRequest: (signal) => this.sink.onHandoffRequest(host.id, project, signal),
+      onBrowserOpenPanel: () => this.sink.onBrowserOpenPanel(host.id)
     }
     const host = new SessionHost(this.getSettings, listener, project, {
       sessionFile,
@@ -141,7 +143,8 @@ export class PiHost {
         this.sink.onStatus(status)
       },
       onEvent: (event) => this.sink.onEvent({ hostId: host.id, event }),
-      onHandoffRequest: (signal) => this.sink.onHandoffRequest(host.id, parent.project, signal)
+      onHandoffRequest: (signal) => this.sink.onHandoffRequest(host.id, parent.project, signal),
+      onBrowserOpenPanel: () => this.sink.onBrowserOpenPanel(host.id)
     }
     const host = new SessionHost(this.getSettings, listener, parent.project, {
       sessionFile,

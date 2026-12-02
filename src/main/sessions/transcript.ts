@@ -28,7 +28,8 @@ export function replaySessionEvents(messages: unknown[]): UiEvent[] {
     onResult: (usage) => events.push({ type: 'turn_result', usage }),
     onError: (message) => events.push({ type: 'turn_error', message }),
     onSubagentsActivity: () => {},
-    onHandoffRequest: () => {}
+    onHandoffRequest: () => {},
+    onBrowserOpenPanel: () => {}
   })
   translator.replay(messages)
   return events

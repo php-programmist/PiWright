@@ -92,6 +92,10 @@ class Recorder implements StreamListener {
   onHandoffRequest(signal: HandoffSignal): void {
     this.calls.push(`handoff:${signal.model ?? 'null'}:${signal.prompt}`)
   }
+
+  onBrowserOpenPanel(): void {
+    this.calls.push('browser-open-panel')
+  }
 }
 
 function feed(translator: PiEventTranslator, lines: string[]): void {
@@ -282,6 +286,16 @@ describe('PiEventTranslator', () => {
       '{"type":"entry_appended","entry":{"type":"custom","customType":"piwright:other","data":{"prompt":"y"}}}'
     ])
     expect(recorder.calls).toEqual(['handoff:p/m:do X'])
+  })
+
+  it('browser-open entries (entry_appended) become onBrowserOpenPanel', () => {
+    const recorder = new Recorder()
+    feed(new PiEventTranslator(recorder), [
+      '{"type":"entry_appended","entry":{"type":"custom","customType":"piwright:browser-open","data":{}}}',
+      // чужой customType — игнор
+      '{"type":"entry_appended","entry":{"type":"custom","customType":"piwright:other","data":{}}}'
+    ])
+    expect(recorder.calls).toEqual(['browser-open-panel'])
   })
 
   it('unknown context window skips usage updates but keeps context tokens for the result', () => {

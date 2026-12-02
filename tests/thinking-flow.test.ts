@@ -77,7 +77,7 @@ function makeHost(
   const listener: SessionHostListener = {
     onEvent: () => {},
     onStatus: (s) => statuses.push(s),
-    onHandoffRequest: () => {}
+    onHandoffRequest: () => {}, onBrowserOpenPanel: () => {}
   }
   const backend: PiBackend = {
     displayName: 'fake',

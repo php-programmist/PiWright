@@ -26,6 +26,7 @@ const baseSettings: Settings = {
   loopCloseSession: false,
   kanbanEnabled: false,
   browserEnabled: false,
+  browserAgentPanel: false,
   backgroundSessions: false,
   kanbanTheme: 'slate',
   language: 'en',

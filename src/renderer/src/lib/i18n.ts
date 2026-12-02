@@ -519,6 +519,10 @@ const RU: Record<string, string> = {
   'skipped': 'пропущено',
   'Enable the browser panel (embedded Chromium in an isolated session)':
     'Включить панель браузера (встроенный Chromium в изолированной сессии)',
+  'Let the agent open the browser panel itself (browser_open_panel tool)':
+    'Разрешить агенту самому открывать панель браузера (тулза browser_open_panel)',
+  'Adds a browser_open_panel tool to the agent: it can open the browser panel in the window by itself (for example, right before opening a page for you). The tool appears in new sessions after the setting is enabled.':
+    'Добавляет агенту тулзу browser_open_panel: он сможет сам открыть панель браузера в окне (например, прямо перед тем, как открыть страницу для вас). Тулза появляется в новых сессиях после включения настройки.',
   'The panel embeds a real Chromium (WebContentsView) with its own session partition — cookies, cache and storage are isolated from the system browser. While the panel is open, the agent connects to the same tabs over CDP (Playwright).':
     'Панель встраивает настоящий Chromium (WebContentsView) с собственной партицией сессии — куки, кэш и хранилища изолированы от системного браузера. Пока панель открыта, агент подключается к тем же вкладкам по CDP (Playwright).',
   'The extension adds kanban board tools to the agent: pick up a task, create and move cards, leave a comment with links to the session and commits. Boards are stored in .piwright/kanban at the root of the main repository (worktree sessions see a single board) and are committed together with the code; attachments go to .piwright/kanban/attachments (not committed to git).':

@@ -36,7 +36,7 @@ describe('SessionHost handoff lineage', () => {
       spawner: async () => child as unknown as ChildProcess
     }
     const created: CreateBackendResult = { backend, error: null }
-    const host = new SessionHost(() => SETTINGS, { onEvent: () => {}, onStatus: () => {}, onHandoffRequest: () => {} }, PROJECT, {
+    const host = new SessionHost(() => SETTINGS, { onEvent: () => {}, onStatus: () => {}, onHandoffRequest: () => {}, onBrowserOpenPanel: () => {} }, PROJECT, {
       createBackend: async () => created,
       installExtensions: async () => [],
       parentSessionFile: PARENT_FILE
@@ -64,7 +64,7 @@ describe('SessionHost handoff lineage', () => {
       spawner: async () => child as unknown as ChildProcess
     }
     const created: CreateBackendResult = { backend, error: null }
-    const host = new SessionHost(() => SETTINGS, { onEvent: () => {}, onStatus: () => {}, onHandoffRequest: () => {} }, PROJECT, {
+    const host = new SessionHost(() => SETTINGS, { onEvent: () => {}, onStatus: () => {}, onHandoffRequest: () => {}, onBrowserOpenPanel: () => {} }, PROJECT, {
       createBackend: async () => created,
       installExtensions: async () => []
     })

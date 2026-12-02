@@ -308,6 +308,17 @@ function SettingsForm({ settings, onClose }: { settings: Settings; onClose: () =
                 {t('Enable the browser panel (embedded Chromium in an isolated session)')}
                 <Hint text={t(BROWSER_EXPLANATION)} />
               </label>
+              {draft.browserEnabled && (
+                <label className="settings-check">
+                  <input
+                    type="checkbox"
+                    checked={draft.browserAgentPanel}
+                    onChange={(e) => update({ browserAgentPanel: e.target.checked })}
+                  />
+                  {t('Let the agent open the browser panel itself (browser_open_panel tool)')}
+                  <Hint text={t(BROWSER_AGENT_PANEL_EXPLANATION)} />
+                </label>
+              )}
             </section>
           )}
           {tab === 'advanced' && (
@@ -372,6 +383,9 @@ const KANBAN_EXPLANATION =
 
 const BROWSER_EXPLANATION =
   'The panel embeds a real Chromium (WebContentsView) with its own session partition — cookies, cache and storage are isolated from the system browser. While the panel is open, the agent connects to the same tabs over CDP (Playwright).'
+
+const BROWSER_AGENT_PANEL_EXPLANATION =
+  'Adds a browser_open_panel tool to the agent: it can open the browser panel in the window by itself (for example, right before opening a page for you). The tool appears in new sessions after the setting is enabled.'
 
 const BACKGROUND_SESSIONS_EXPLANATION =
   'Sessions run in a separate background daemon: they keep working after the app is closed and survive its restart, and the “Stop session” buttons become available. When off, sessions live in the app process (as in 0.5.0) and stop together with it, and the stop buttons are hidden. New sessions pick up the toggle immediately; a restart is recommended after switching.'

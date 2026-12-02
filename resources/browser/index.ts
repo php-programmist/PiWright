@@ -23,6 +23,26 @@ function run(result: Promise<BrowserToolResult>) {
 }
 
 export default function (pi: ExtensionAPI): void {
+  // Панель открывает агент: тулза регистрируется только когда main инъектировал
+  // PIWRIGHT_BROWSER_PANEL (настройка «агент может открывать панель браузера»).
+  if (process.env['PIWRIGHT_BROWSER_PANEL'] === '1') {
+    pi.registerTool({
+      name: 'browser_open_panel',
+      label: 'Browser: open panel',
+      description:
+        'Open the built-in browser panel in the PiWright window so the user (and you) can see the browser tabs. Call it before browser tools when the panel is closed — tabs you create are invisible until the panel is open.',
+      promptSnippet: 'browser_open_panel: open the built-in browser panel in the app window',
+      parameters: Type.Object({}),
+      async execute() {
+        pi.appendEntry('piwright:browser-open', {})
+        return {
+          content: [{ type: 'text' as const, text: 'Browser panel opened in the PiWright window.' }],
+          details: { status: 'opened' }
+        }
+      }
+    })
+  }
+
   pi.registerTool({
     name: 'browser_navigate',
     label: 'Browser: navigate',

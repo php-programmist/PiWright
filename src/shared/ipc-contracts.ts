@@ -198,6 +198,8 @@ export interface Settings {
   kanbanEnabled: boolean
   /** Встроенный браузер: панель WebContentsView (своя партиция сессии) + CDP для агента. */
   browserEnabled: boolean
+  /** Агент может сам открывать панель браузера (тулза browser_open_panel); видна при browserEnabled. */
+  browserAgentPanel: boolean
   /** Фоновые сессии: демон-хост (сессии переживают закрытие приложения) + кнопки остановки в UI. */
   backgroundSessions: boolean
   /** Id темы оформления досок (дефолт 'slate'); id пользовательской темы — из kanban-themes.json. */

@@ -21,7 +21,7 @@ async function runSmoke(kind: 'native' | 'wsl'): Promise<string> {
   const listener: SessionHostListener = {
     onEvent: (e) => events.push(e),
     onStatus: (s) => statuses.push(s),
-    onHandoffRequest: () => {}
+    onHandoffRequest: () => {}, onBrowserOpenPanel: () => {}
   }
   const host = new SessionHost(() => settings, listener, project)
   try {

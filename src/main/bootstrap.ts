@@ -172,7 +172,11 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
         events.emit(PI_EVENT_CHANNEL, message)
         hub?.onEvent(message)
       },
-      onHandoffRequest: (hostId, project, signal) => handoffService?.handle(hostId, project, signal)
+      onHandoffRequest: (hostId, project, signal) => handoffService?.handle(hostId, project, signal),
+      // Агент открыл панель браузера (browser_open_panel) — renderer открывает правый рельс.
+      onBrowserOpenPanel: (hostId) => {
+        events.emit(PI_EVENT_CHANNEL, { hostId, event: { type: 'browser_open_panel' } })
+      }
     },
     undefined,
     undefined,
@@ -212,7 +216,12 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
       const endpoint = current.browserEnabled ? browserCdp.endpoint() : null
       await syncBrowserMcp(project, current, endpoint).catch(() => null)
       if (endpoint === null) return null
-      return { PIWRIGHT_BROWSER_CDP: endpoint, PLAYWRIGHT_MCP_CDP_ENDPOINT: `http://${endpoint}` }
+      const env: Record<string, string> = {
+        PIWRIGHT_BROWSER_CDP: endpoint,
+        PLAYWRIGHT_MCP_CDP_ENDPOINT: `http://${endpoint}`
+      }
+      if (current.browserAgentPanel) env['PIWRIGHT_BROWSER_PANEL'] = '1'
+      return env
     }
   )
   loopController = new LoopController(piHost, (hostId, event) => {

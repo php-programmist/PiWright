@@ -7,7 +7,7 @@ import browserIndexTs from '../../../resources/browser/index.ts?raw'
 import browserCdpTs from '../../../resources/browser/lib/cdp.ts?raw'
 import browserToolsTs from '../../../resources/browser/lib/tools.ts?raw'
 
-export const BROWSER_EXTENSION_VERSION = 'browser-2'
+export const BROWSER_EXTENSION_VERSION = 'browser-3'
 
 const BROWSER_EXTENSION_FILES: Record<string, string> = {
   'index.ts': browserIndexTs,

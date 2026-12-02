@@ -74,7 +74,7 @@ function makeHost(children: ScriptedChild[]): {
   const listener: SessionHostListener = {
     onEvent: (e) => events.push(e),
     onStatus: (s) => statuses.push(s),
-    onHandoffRequest: () => {}
+    onHandoffRequest: () => {}, onBrowserOpenPanel: () => {}
   }
   const backend: PiBackend = {
     displayName: 'fake',

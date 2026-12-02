@@ -491,6 +491,8 @@ function reduceEvent(hostId: string, host: HostChat, event: UiEvent): HostChat {
     }
     case 'handoff_created':
       return host
+    case 'browser_open_panel':
+      return host
   }
 }
 

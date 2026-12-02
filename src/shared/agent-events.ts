@@ -199,3 +199,5 @@ export type UiEvent =
   | { type: 'dialog_answered'; id: string; by: 'pc' | 'phone' }
   /** Handoff: main создал сессию-наследника — renderer открывает вкладку. */
   | { type: 'handoff_created'; project: ProjectEntry }
+  /** Агент открыл панель браузера (browser_open_panel, гейт browserAgentPanel в session-host). */
+  | { type: 'browser_open_panel' }

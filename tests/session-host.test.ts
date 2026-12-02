@@ -40,7 +40,7 @@ function makeHost(
   const listener: SessionHostListener = {
     onEvent: (e) => events.push(e),
     onStatus: (s) => statuses.push(s),
-    onHandoffRequest: () => {}
+    onHandoffRequest: () => {}, onBrowserOpenPanel: () => {}
   }
   const backend: PiBackend = {
     displayName: 'fake',
@@ -293,7 +293,7 @@ it('resume from history keeps the persisted session name, not the first prompt',
     const statuses: PiStatus[] = []
     const host = new SessionHost(
       () => SETTINGS,
-      { onEvent: (e) => events.push(e), onStatus: (s) => statuses.push(s), onHandoffRequest: () => {} },
+      { onEvent: (e) => events.push(e), onStatus: (s) => statuses.push(s), onHandoffRequest: () => {}, onBrowserOpenPanel: () => {} },
       PROJECT,
       { createBackend: async () => ({ backend: null, error: 'no pi found' }) }
     )
@@ -308,7 +308,7 @@ it('resume from history keeps the persisted session name, not the first prompt',
     const statuses: PiStatus[] = []
     const host = new SessionHost(
       () => ({ ...SETTINGS }),
-      { onEvent: () => {}, onStatus: (s) => statuses.push(s), onHandoffRequest: () => {} },
+      { onEvent: () => {}, onStatus: (s) => statuses.push(s), onHandoffRequest: () => {}, onBrowserOpenPanel: () => {} },
       { kind: 'native', dir: ' ' },
       { createBackend: async () => {
         throw new Error('backend factory must not be called')
@@ -440,7 +440,7 @@ it('resume from history keeps the persisted session name, not the first prompt',
         return child as unknown as ChildProcess
       }
     }
-    const host = new SessionHost(() => SETTINGS, { onEvent: (e) => events.push(e), onStatus: (s) => statuses.push(s), onHandoffRequest: () => {} }, PROJECT, {
+    const host = new SessionHost(() => SETTINGS, { onEvent: (e) => events.push(e), onStatus: (s) => statuses.push(s), onHandoffRequest: () => {}, onBrowserOpenPanel: () => {} }, PROJECT, {
       createBackend: async () => ({ backend, error: null }),
       installExtensions: async () => ['C:\\ext\\ask-question', 'C:\\ext\\session-tools']
     })
@@ -471,7 +471,7 @@ it('resume from history keeps the persisted session name, not the first prompt',
     }
     const host = new SessionHost(
       () => SETTINGS,
-      { onEvent: () => {}, onStatus: () => {}, onHandoffRequest: () => {} },
+      { onEvent: () => {}, onStatus: () => {}, onHandoffRequest: () => {}, onBrowserOpenPanel: () => {} },
       { kind: 'wsl', dir: '\\\\wsl.localhost\\Ubuntu\\home\\u\\proj' },
       {
         createBackend: async () => ({ backend, error: null }),
@@ -557,7 +557,7 @@ it('resume from history keeps the persisted session name, not the first prompt',
         return null
       })
       currentChild = c
-      const h = new SessionHost(() => SETTINGS, { onEvent: () => {}, onStatus: () => {}, onHandoffRequest: () => {} }, { kind: 'native', dir }, {
+      const h = new SessionHost(() => SETTINGS, { onEvent: () => {}, onStatus: () => {}, onHandoffRequest: () => {}, onBrowserOpenPanel: () => {} }, { kind: 'native', dir }, {
         createBackend: async () => ({
           backend: {
             displayName: 'fake',
@@ -625,6 +625,44 @@ it('resume from history keeps the persisted session name, not the first prompt',
     expect(statuses[statuses.length - 1]?.state).toBe('ready')
     expect(statuses[statuses.length - 1]?.dot).toBe('idle')
     host.dispose()
+  })
+
+  it('browser_open_panel entry emits a UiEvent only when browserAgentPanel is on', async () => {
+    const makeChild = (): ScriptedChild => {
+      const child = new ScriptedChild((type) => {
+        if (type === 'get_state') return handshakeData('C:\\proj\\.pi\\sessions\\a.jsonl')
+        if (type === 'get_available_models') return { models: [] }
+        if (type === 'get_commands') return { commands: [] }
+        if (type === 'get_available_thinking_levels') return { levels: ['off'] }
+        if (type === 'get_session_stats') return { tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }
+        if (type === 'prompt') {
+          queueMicrotask(() => {
+            child?.emitData(
+              '{"type":"agent_start"}\n' +
+                '{"type":"entry_appended","entry":{"customType":"piwright:browser-open","data":{}}}\n' +
+                '{"type":"agent_end"}\n'
+            )
+          })
+          return { disposition: 'started' }
+        }
+        return null
+      })
+      return child
+    }
+    const on = makeHost([makeChild()], { ...SETTINGS, browserAgentPanel: true })
+    await on.host.prompt('go')
+    await vi.waitFor(() => {
+      expect(on.events.some((e) => e.type === 'browser_open_panel')).toBe(true)
+    })
+    on.host.dispose()
+
+    const off = makeHost([makeChild()], SETTINGS)
+    await off.host.prompt('go')
+    await vi.waitFor(() => {
+      expect(off.events.some((e) => e.type === 'turn_end')).toBe(true)
+    })
+    expect(off.events.some((e) => e.type === 'browser_open_panel')).toBe(false)
+    off.host.dispose()
   })
 
   it('late agent_settled after deferred turn_end resolution emits no duplicate turn_end', async () => {

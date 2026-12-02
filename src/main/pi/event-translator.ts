@@ -36,6 +36,7 @@ export interface StreamListener {
   onError(message: string): void
   onSubagentsActivity(kind: 'started' | 'completed' | 'workflow_started' | 'workflow_settled' | 'disposed', id: string | null): void
   onHandoffRequest(signal: HandoffSignal): void
+  onBrowserOpenPanel(): void
 }
 
 export function str(obj: PiJsonObject | null, key: string): string | null {
@@ -255,6 +256,10 @@ export class PiEventTranslator {
               project: str(data, 'project')
             })
           }
+          return
+        }
+        if (customType === 'piwright:browser-open') {
+          this.listener.onBrowserOpenPanel()
           return
         }
         if (customType !== 'piwright:subagents') return

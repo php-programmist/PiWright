@@ -37,6 +37,8 @@ export interface SessionHostListener {
   onStatus(status: PiStatus): void
   onEvent(event: UiEvent): void
   onHandoffRequest(signal: HandoffSignal): void
+  /** Агент попросил открыть панель браузера (browser_open_panel); гейт настройки — здесь. */
+  onBrowserOpenPanel(): void
 }
 
 interface PendingDialogEntry {
@@ -415,7 +417,11 @@ export class SessionHost {
         this.trackSubagents(kind, id)
         this.emit({ type: 'subagents_activity', kind, id })
       },
-      onHandoffRequest: (signal) => this.listener.onHandoffRequest(signal)
+      onHandoffRequest: (signal) => this.listener.onHandoffRequest(signal),
+      onBrowserOpenPanel: () => {
+        // Фича «агент открывает панель браузера»: без настройки запрос молча игнорируется.
+        if (this.getSettings().browserAgentPanel) this.emit({ type: 'browser_open_panel' })
+      }
     })
     const conn = new PiConnection(created.backend.spawner, {
       onEvent: (type, payload) => this.handleEvent(translator, type, payload),

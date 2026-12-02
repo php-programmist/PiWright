@@ -393,6 +393,10 @@ export function App(): React.JSX.Element {
         useTabsStore.getState().activateSession(message.event.project)
         useSessionsStore.getState().setActive(message.hostId)
       }
+      // Агент открыл панель браузера (browser_open_panel): правый рельс показывается.
+      if (message.event.type === 'browser_open_panel') {
+        if (!useBrowserStore.getState().open) useBrowserStore.getState().toggleOpen()
+      }
       if (message.event.type !== 'turn_end') return
       const watching = useSessionsStore.getState().activeHostId === message.hostId && atBottomMap.get(message.hostId) === true
       if (!watching) useChatStore.getState().markUnread(message.hostId)
