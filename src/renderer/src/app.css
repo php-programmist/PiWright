@@ -4385,6 +4385,13 @@ pre.code-block {
   flex-direction: column;
 }
 
+/* Область таба браузера: поверх неё main позиционирует WebContentsView (bounds по IPC). */
+.browser-body {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+}
+
 .git-section-title {
   display: flex;
   align-items: center;

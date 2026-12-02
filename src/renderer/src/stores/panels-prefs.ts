@@ -13,6 +13,7 @@ import { useGitLogStore } from './gitlog'
 import { useKanbanStore } from './kanban'
 import { useDbStore } from './db'
 import { useDeployStore } from './deploy'
+import { useBrowserStore } from './browser'
 import { useLeftRailStore } from './left-rail'
 
 let persistChain: Promise<void> = Promise.resolve()
@@ -30,7 +31,7 @@ export function persistPanel(panel: PanelName, patch: PanelPrefs): void {
 
 export function hydratePanels(settings: Settings): void {
   if (settings.leftRailPanel !== undefined) useLeftRailStore.setState({ active: settings.leftRailPanel })
-  const { git, files, terminal, gitlog, kanban, sessions, db, deploy } = settings.panels
+  const { git, files, terminal, gitlog, kanban, sessions, db, deploy, browser } = settings.panels
   if (git !== undefined) useGitStore.setState({ ...(git.open !== undefined ? { open: git.open } : {}), ...(git.width !== undefined ? { width: git.width } : {}), ...(git.groupByRepo !== undefined ? { groupByRepo: git.groupByRepo } : {}) })
   if (files !== undefined) useFilesStore.setState({ ...(files.open !== undefined ? { open: files.open } : {}), ...(files.width !== undefined ? { width: files.width } : {}) })
   if (terminal !== undefined)
@@ -57,6 +58,11 @@ export function hydratePanels(settings: Settings): void {
     useDeployStore.setState({
       ...(deploy.open !== undefined ? { open: deploy.open } : {}),
       ...(deploy.width !== undefined ? { width: deploy.width } : {})
+    })
+  if (browser !== undefined)
+    useBrowserStore.setState({
+      ...(browser.open !== undefined ? { open: browser.open } : {}),
+      ...(browser.width !== undefined ? { width: browser.width } : {})
     })
   if (sessions !== undefined)
     useSessionsStore.setState({
@@ -113,6 +119,29 @@ export function hydratePanels(settings: Settings): void {
     if (db?.open ?? false) {
       useDbStore.setState({ open: false })
       persistPanel('db', { open: false })
+    }
+  }
+  // Браузер — последний в цепочке правого рельса: сохранён открытой — вытесняет все остальные.
+  if (browser?.open ?? false) {
+    if (git?.open ?? false) {
+      useGitStore.setState({ open: false })
+      persistPanel('git', { open: false })
+    }
+    if (files?.open ?? false) {
+      useFilesStore.setState({ open: false })
+      persistPanel('files', { open: false })
+    }
+    if (kanban?.open ?? false) {
+      useKanbanStore.setState({ open: false })
+      persistPanel('kanban', { open: false })
+    }
+    if (db?.open ?? false) {
+      useDbStore.setState({ open: false })
+      persistPanel('db', { open: false })
+    }
+    if (deploy?.open ?? false) {
+      useDeployStore.setState({ open: false })
+      persistPanel('deploy', { open: false })
     }
   }
 }

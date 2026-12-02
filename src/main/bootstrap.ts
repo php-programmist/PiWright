@@ -13,7 +13,8 @@ import {
   PI_STATUS_CHANNEL,
   SCHEDULED_CHANGED_CHANNEL,
   TERM_DATA_CHANNEL,
-  TERM_EXIT_CHANNEL
+  TERM_EXIT_CHANNEL,
+  BROWSER_EVENT_CHANNEL
 } from '../shared/ipc-contracts'
 import type { DaemonSkewInfo, DaemonStatus, DaemonStopResult, PiStatus, ProjectEntry, Settings } from '../shared/ipc-contracts'
 import type { RpcPlatform } from '../shared/rpc-transport'
@@ -28,6 +29,8 @@ import { FileService } from './files/file-service'
 import { KanbanService } from './kanban/kanban-service'
 import { KanbanThemeService } from './kanban/kanban-theme-service'
 import { TerminalService, createSshPty } from './terminal/terminal-service'
+import { BrowserService } from './browser/browser-service'
+import type { BrowserWindowLike } from './browser/browser-service'
 import { getSshService, initSshService } from './ssh/ssh-service'
 import { DbSecretsService } from './db/db-secrets'
 import { DbService } from './db/db-service'
@@ -56,6 +59,8 @@ export interface AppHost {
   updateInfo: UpdateInfo
   /** dialog/shell-возможности (см. IpcHost). */
   ipc: IpcHost
+  /** Главное окно для WebContentsView браузера; null/не задано — браузер недоступен (headless). */
+  getWindow?: () => BrowserWindowLike | null
   /** Кодек секретов; по умолчанию — safeStorage-кодек (Electron). Headless передаёт файловый (AES-256-GCM). */
   secretCodec?: SecretCodec
   /** Хост — чистый node (headless): демон форкается напрямую без ELECTRON_RUN_AS_NODE. */
@@ -238,8 +243,11 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     onData: (id, data) => events.emit(TERM_DATA_CHANNEL, { id, data }),
     onExit: (id, code) => events.emit(TERM_EXIT_CHANNEL, { id, code })
   }, undefined, (server, cwd) => createSshPty(getSshService(), server, cwd))
+  const browserService = new BrowserService({
+    onTabEvent: (id, event) => events.emit(BROWSER_EVENT_CHANNEL, { tabId: id, event })
+  }, () => host.getWindow?.() ?? null)
   const httpService = new HttpService(() => settings.get(), (url) => host.ipc.openExternal(url))
-  registerIpc(router, settings, piHost, gitService, fileService, terminalService, loopController, kanbanService, kanbanThemes, dbService, httpService, host.ipc, {
+  registerIpc(router, settings, piHost, gitService, fileService, terminalService, browserService, loopController, kanbanService, kanbanThemes, dbService, httpService, host.ipc, {
     tokenStore,
     bridge,
     deploy: deployService,
@@ -363,6 +371,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
       fileService.dispose()
       deployService.dispose()
       terminalService.disposeAll()
+      browserService.disposeAll()
       try {
         getSshService().closeAll()
       } catch {

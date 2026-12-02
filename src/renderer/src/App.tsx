@@ -14,6 +14,7 @@ import { KanbanPanel } from './views/kanban/KanbanPanel'
 import { BoardView } from './views/kanban/BoardView'
 import { TaskView } from './views/kanban/TaskView'
 import { DBPanel } from './views/db/DBPanel'
+import { BrowserPanel } from './views/browser/BrowserPanel'
 import { DbTableTab } from './views/db/DbTableTab'
 import { DbConsoleTab } from './views/db/DbConsoleTab'
 import { DbSettingsTab } from './views/db/DbSettingsTab'
@@ -45,6 +46,7 @@ import { useGitLogStore } from './stores/gitlog'
 import { useKanbanStore } from './stores/kanban'
 import { useDbStore } from './stores/db'
 import { useDeployStore } from './stores/deploy'
+import { useBrowserStore } from './stores/browser'
 import { useScheduledStore } from './stores/scheduled'
 import { useStatsStore } from './stores/stats'
 import { hydratePanels, persistPanel } from './stores/panels-prefs'
@@ -73,6 +75,7 @@ export function App(): React.JSX.Element {
   const kanbanOpen = useKanbanStore((s) => s.open)
   const dbOpen = useDbStore((s) => s.open)
   const deployOpen = useDeployStore((s) => s.open)
+  const browserOpen = useBrowserStore((s) => s.open)
   const settings = useSessionsStore((s) => s.settings)
   const leftRail = useLeftRailStore((s) => s.active)
   const activeProjectKey = useTabsStore((s) => s.activeProjectKey)
@@ -183,6 +186,10 @@ export function App(): React.JSX.Element {
       useDeployStore.getState().toggleOpen()
       persistPanel('deploy', { open: false })
     }
+    if (useGitStore.getState().open && useBrowserStore.getState().open) {
+      useBrowserStore.getState().toggleOpen()
+      persistPanel('browser', { open: false })
+    }
     persistPanel('git', { open: useGitStore.getState().open })
   }
   const toggleFiles = (): void => {
@@ -202,6 +209,10 @@ export function App(): React.JSX.Element {
     if (useFilesStore.getState().open && useDeployStore.getState().open) {
       useDeployStore.getState().toggleOpen()
       persistPanel('deploy', { open: false })
+    }
+    if (useFilesStore.getState().open && useBrowserStore.getState().open) {
+      useBrowserStore.getState().toggleOpen()
+      persistPanel('browser', { open: false })
     }
     persistPanel('files', { open: useFilesStore.getState().open })
   }
@@ -224,6 +235,10 @@ export function App(): React.JSX.Element {
       if (useDeployStore.getState().open) {
         useDeployStore.getState().toggleOpen()
         persistPanel('deploy', { open: false })
+      }
+      if (useBrowserStore.getState().open) {
+        useBrowserStore.getState().toggleOpen()
+        persistPanel('browser', { open: false })
       }
     }
     persistPanel('kanban', { open: useKanbanStore.getState().open })
@@ -248,6 +263,10 @@ export function App(): React.JSX.Element {
         useDeployStore.getState().toggleOpen()
         persistPanel('deploy', { open: false })
       }
+      if (useBrowserStore.getState().open) {
+        useBrowserStore.getState().toggleOpen()
+        persistPanel('browser', { open: false })
+      }
     }
     persistPanel('db', { open: useDbStore.getState().open })
   }
@@ -271,8 +290,39 @@ export function App(): React.JSX.Element {
         useDbStore.getState().toggleOpen()
         persistPanel('db', { open: false })
       }
+      if (useBrowserStore.getState().open) {
+        useBrowserStore.getState().toggleOpen()
+        persistPanel('browser', { open: false })
+      }
     }
     persistPanel('deploy', { open: useDeployStore.getState().open })
+  }
+  // Browser делит правый рельс с git/files/kanban/db/deploy: открытие закрывает остальные.
+  const toggleBrowser = (): void => {
+    useBrowserStore.getState().toggleOpen()
+    if (useBrowserStore.getState().open) {
+      if (useGitStore.getState().open) {
+        useGitStore.getState().toggleOpen()
+        persistPanel('git', { open: false })
+      }
+      if (useFilesStore.getState().open) {
+        useFilesStore.getState().toggleOpen()
+        persistPanel('files', { open: false })
+      }
+      if (useKanbanStore.getState().open) {
+        useKanbanStore.getState().toggleOpen()
+        persistPanel('kanban', { open: false })
+      }
+      if (useDbStore.getState().open) {
+        useDbStore.getState().toggleOpen()
+        persistPanel('db', { open: false })
+      }
+      if (useDeployStore.getState().open) {
+        useDeployStore.getState().toggleOpen()
+        persistPanel('deploy', { open: false })
+      }
+    }
+    persistPanel('browser', { open: useBrowserStore.getState().open })
   }
   const toggleTerm = (): void => {
     useTerminalStore.getState().toggleOpen()
@@ -496,6 +546,7 @@ export function App(): React.JSX.Element {
                 {settings?.kanbanEnabled && kanbanOpen && <KanbanPanel />}
                 {dbOpen && <DBPanel />}
                 {deployOpen && <DeployPanel />}
+                {settings?.browserEnabled && browserOpen && <BrowserPanel />}
               </div>
             </div>
             {termOpen && <TerminalPanel />}
@@ -541,6 +592,15 @@ export function App(): React.JSX.Element {
                 <path d="M2.5 9.5v3c0 .6.4 1 1 1h9c.6 0 1-.4 1-1v-3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
               </svg>
             </button>
+            {settings?.browserEnabled && (
+              <button className={browserOpen ? 'active' : ''} title={t('Browser')} onClick={toggleBrowser} data-testid="browser-toggle">
+                <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+                  <circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" strokeWidth="1.3" />
+                  <ellipse cx="8" cy="8" rx="2.7" ry="6.2" fill="none" stroke="currentColor" strokeWidth="1.3" />
+                  <line x1="1.8" y1="8" x2="14.2" y2="8" stroke="currentColor" strokeWidth="1.3" />
+                </svg>
+              </button>
+            )}
             <button
               className={activeTab?.kind === 'mcp' ? 'active' : ''}
               title={t('MCP servers')}

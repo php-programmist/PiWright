@@ -198,6 +198,15 @@ import {
   TERM_INPUT_CHANNEL,
   TERM_PROFILES_CHANNEL,
   TERM_RESIZE_CHANNEL,
+  BROWSER_CREATE_CHANNEL,
+  BROWSER_CLOSE_CHANNEL,
+  BROWSER_ACTIVATE_CHANNEL,
+  BROWSER_NAVIGATE_CHANNEL,
+  BROWSER_BACK_CHANNEL,
+  BROWSER_FORWARD_CHANNEL,
+  BROWSER_RELOAD_CHANNEL,
+  BROWSER_SET_BOUNDS_CHANNEL,
+  BROWSER_LIST_CHANNEL,
   WORKTREE_CREATE_CHANNEL,
   WORKTREE_REMOVE_CHANNEL
 } from '../../shared/ipc-contracts'
@@ -213,6 +222,7 @@ import type { KanbanService } from '../kanban/kanban-service'
 import type { KanbanThemeService } from '../kanban/kanban-theme-service'
 import { KANBAN_DEFAULT_THEME_ID } from '../../shared/kanban-theme'
 import type { TerminalService } from '../terminal/terminal-service'
+import type { BrowserService } from '../browser/browser-service'
 import { profileAvailability } from '../terminal/profiles'
 import type { PiHost } from '../pi/pi-host'
 import type { LoopController } from '../pi/loop-controller'
@@ -538,6 +548,7 @@ export function registerIpc(
   git: GitService,
   files: FileService,
   terminals: TerminalService,
+  browser: BrowserService,
   loops: LoopController,
   kanban: KanbanService,
   kanbanThemes: KanbanThemeService,
@@ -627,6 +638,9 @@ export function registerIpc(
       if (typeof raw['kanbanEnabled'] === 'boolean') {
         safe.kanbanEnabled = raw['kanbanEnabled']
       }
+      if (typeof raw['browserEnabled'] === 'boolean') {
+        safe.browserEnabled = raw['browserEnabled']
+      }
       if (typeof raw['backgroundSessions'] === 'boolean') {
         safe.backgroundSessions = raw['backgroundSessions']
       }
@@ -642,7 +656,7 @@ export function registerIpc(
       if (raw['panels'] !== null && typeof raw['panels'] === 'object' && !Array.isArray(raw['panels'])) {
         const src = raw['panels'] as Record<string, unknown>
         const panels: Settings['panels'] = {}
-        for (const name of ['git', 'files', 'terminal', 'kanban', 'gitlog', 'db', 'deploy', 'sessions'] as const) {
+        for (const name of ['git', 'files', 'terminal', 'kanban', 'gitlog', 'db', 'deploy', 'sessions', 'browser'] as const) {
           const p = src[name]
           if (p === null || typeof p !== 'object' || Array.isArray(p)) continue
           const entry: PanelPrefs = {}
@@ -2080,6 +2094,56 @@ export function registerIpc(
     if (typeof id !== 'string' || typeof cols !== 'number' || typeof rows !== 'number') return
     terminals.resize(id, cols, rows)
   })
+
+  router.handle(BROWSER_CREATE_CHANNEL, (url: unknown) => {
+    if (typeof url !== 'string' || url.trim().length === 0) return { ok: false, error: 'Invalid request', tab: null }
+    const tab = browser.create(url.trim())
+    return tab === null ? { ok: false, error: 'Browser is not available', tab: null } : { ok: true, error: null, tab }
+  })
+
+  router.handle(BROWSER_CLOSE_CHANNEL, (id: unknown) => {
+    if (typeof id !== 'string' || id.length === 0) return { ok: false, error: 'Invalid request' }
+    browser.close(id)
+    return { ok: true, error: null }
+  })
+
+  router.handle(BROWSER_ACTIVATE_CHANNEL, (id: unknown) => {
+    if (id !== null && (typeof id !== 'string' || id.length === 0)) return { ok: false, error: 'Invalid request' }
+    return browser.activate(typeof id === 'string' ? id : null)
+      ? { ok: true, error: null }
+      : { ok: false, error: 'Unknown tab' }
+  })
+
+  router.handle(BROWSER_NAVIGATE_CHANNEL, (id: unknown, url: unknown) => {
+    if (typeof id !== 'string' || typeof url !== 'string' || url.trim().length === 0) return { ok: false, error: 'Invalid request' }
+    return browser.navigate(id, url.trim()) ? { ok: true, error: null } : { ok: false, error: 'Unknown tab' }
+  })
+
+  router.handle(BROWSER_BACK_CHANNEL, (id: unknown) => {
+    if (typeof id !== 'string') return { ok: false, error: 'Invalid request' }
+    return browser.back(id) ? { ok: true, error: null } : { ok: false, error: 'Unknown tab' }
+  })
+
+  router.handle(BROWSER_FORWARD_CHANNEL, (id: unknown) => {
+    if (typeof id !== 'string') return { ok: false, error: 'Invalid request' }
+    return browser.forward(id) ? { ok: true, error: null } : { ok: false, error: 'Unknown tab' }
+  })
+
+  router.handle(BROWSER_RELOAD_CHANNEL, (id: unknown) => {
+    if (typeof id !== 'string') return { ok: false, error: 'Invalid request' }
+    return browser.reload(id) ? { ok: true, error: null } : { ok: false, error: 'Unknown tab' }
+  })
+
+  router.handle(BROWSER_SET_BOUNDS_CHANNEL, (id: unknown, rect: unknown) => {
+    if (typeof id !== 'string' || rect === null || typeof rect !== 'object' || Array.isArray(rect)) return
+    const r = rect as Record<string, unknown>
+    const { x, y, width, height } = r
+    if (typeof x !== 'number' || typeof y !== 'number' || typeof width !== 'number' || typeof height !== 'number') return
+    if (![x, y, width, height].every(Number.isFinite)) return
+    browser.setBounds(id, { x, y, width, height })
+  })
+
+  router.handle(BROWSER_LIST_CHANNEL, () => ({ ok: true, error: null, tabs: browser.list() }))
 }
 
 async function chooseDefaultPath(kind: BackendMode, settings: Settings): Promise<string | undefined> {

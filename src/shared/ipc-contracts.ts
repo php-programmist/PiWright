@@ -196,6 +196,8 @@ export interface Settings {
   loopCloseSession: boolean
   /** Канбан-доски проекта: бандл-расширение resources/kanban (туы агента) + UI-панель. */
   kanbanEnabled: boolean
+  /** Встроенный браузер: панель WebContentsView (своя партиция сессии) + CDP для агента. */
+  browserEnabled: boolean
   /** Фоновые сессии: демон-хост (сессии переживают закрытие приложения) + кнопки остановки в UI. */
   backgroundSessions: boolean
   /** Id темы оформления досок (дефолт 'slate'); id пользовательской темы — из kanban-themes.json. */
@@ -203,7 +205,7 @@ export interface Settings {
   /** Язык интерфейса (дефолт English). */
   language: UiLanguage
   /** Состояние правых панелей — переживает перезапуск. */
-  panels: { git?: PanelPrefs; files?: PanelPrefs; terminal?: PanelPrefs; gitlog?: PanelPrefs; kanban?: PanelPrefs; db?: PanelPrefs; deploy?: PanelPrefs; sessions?: PanelPrefs }
+  panels: { git?: PanelPrefs; files?: PanelPrefs; terminal?: PanelPrefs; gitlog?: PanelPrefs; kanban?: PanelPrefs; db?: PanelPrefs; deploy?: PanelPrefs; sessions?: PanelPrefs; browser?: PanelPrefs }
   /** Развернутые проекты в панели слева (ключ projectKey) — переживает перезапуск. */
   expandedProjects: Record<string, boolean>
   /** Развернутые доски в панели канбана (ключ projectKey\0boardId). */
@@ -286,7 +288,7 @@ export interface PanelPrefs {
   groupByRepo?: boolean
 }
 
-export type PanelName = 'git' | 'files' | 'terminal' | 'gitlog' | 'kanban' | 'db' | 'deploy' | 'sessions'
+export type PanelName = 'git' | 'files' | 'terminal' | 'gitlog' | 'kanban' | 'db' | 'deploy' | 'sessions' | 'browser'
 
 /** Сохранённая вкладка сессии для восстановления после рестарта (эффект Herdr): при старте
  *  хост пересоздаётся; живой ребёнок демона аттачится, мёртвый — обычный респавн с --session. */
@@ -882,6 +884,56 @@ export interface PendingDialog {
   hostId: string
   id: string
   dialog: ExtensionDialog
+}
+
+/** Прямоугольник области таба браузера в координатах окна (renderer считает по DOM). */
+export interface BrowserRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** Сводка таба браузера (снапшот; живые обновления — push-канал browser:event). */
+export interface BrowserTabInfo {
+  id: string
+  url: string
+  title: string
+  favicon: string | null
+  /** Таб сейчас воспроизводит звук. */
+  audio: boolean
+  loading: boolean
+  canGoBack: boolean
+  canGoForward: boolean
+}
+
+/** Событие таба браузера: renderer обновляет стор табов из этих сообщений. */
+export type BrowserTabEvent =
+  | { type: 'created'; tab: BrowserTabInfo }
+  | { type: 'navigated'; url: string; canGoBack: boolean; canGoForward: boolean }
+  | { type: 'title'; title: string }
+  | { type: 'favicon'; url: string | null }
+  | { type: 'audio'; audible: boolean }
+  | { type: 'loading'; loading: boolean }
+  | { type: 'failed'; description: string }
+  | { type: 'closed' }
+
+export interface BrowserEventMessage {
+  tabId: string
+  event: BrowserTabEvent
+}
+
+export interface BrowserOpResult {
+  ok: boolean
+  error: string | null
+}
+
+export interface BrowserTabResult extends BrowserOpResult {
+  tab: BrowserTabInfo | null
+}
+
+export interface BrowserListResult extends BrowserOpResult {
+  tabs: BrowserTabInfo[]
 }
 
 export type TerminalProfileId = 'powershell' | 'cmd' | 'gitbash' | 'wsl' | 'ssh' | 'bash' | 'zsh' | 'fish'
@@ -1599,6 +1651,20 @@ export interface PiWrightApi {
   termClose(id: string): Promise<TerminalOpResult>
   termInput(id: string, data: string): void
   termResize(id: string, cols: number, rows: number): void
+  /** Создать таб браузера (в фоне, без активации); null/ошибка — окно недоступно (веб-режим). */
+  browserCreate(url: string): Promise<BrowserTabResult>
+  browserClose(id: string): Promise<BrowserOpResult>
+  /** Активировать таб (view привязывается к окну); null — открепить активный (панель закрыта). */
+  browserActivate(id: string | null): Promise<BrowserOpResult>
+  browserNavigate(id: string, url: string): Promise<BrowserOpResult>
+  browserBack(id: string): Promise<BrowserOpResult>
+  browserForward(id: string): Promise<BrowserOpResult>
+  browserReload(id: string): Promise<BrowserOpResult>
+  /** Границы таба в координатах окна (ресайз/скролл/переключение вкладок) — fire-and-forget. */
+  browserSetBounds(id: string, rect: BrowserRect): void
+  /** Список живых табов (после перезагрузки renderer'а табы в main остаются). */
+  browserList(): Promise<BrowserListResult>
+  onBrowserEvent(cb: (message: BrowserEventMessage) => void): () => void
   onPiEvent(cb: (message: PiEventMessage) => void): () => void
   onPiStatus(cb: (status: PiStatus) => void): () => void
   onFilesChanged(cb: (message: FileChangedMessage) => void): () => void
@@ -1808,6 +1874,16 @@ export const TERM_CREATE_CHANNEL = 'term:create'
 export const TERM_CLOSE_CHANNEL = 'term:close'
 export const TERM_INPUT_CHANNEL = 'term:input'
 export const TERM_RESIZE_CHANNEL = 'term:resize'
+export const BROWSER_CREATE_CHANNEL = 'browser:create'
+export const BROWSER_CLOSE_CHANNEL = 'browser:close'
+export const BROWSER_ACTIVATE_CHANNEL = 'browser:activate'
+export const BROWSER_NAVIGATE_CHANNEL = 'browser:navigate'
+export const BROWSER_BACK_CHANNEL = 'browser:back'
+export const BROWSER_FORWARD_CHANNEL = 'browser:forward'
+export const BROWSER_RELOAD_CHANNEL = 'browser:reload'
+export const BROWSER_SET_BOUNDS_CHANNEL = 'browser:set-bounds'
+export const BROWSER_LIST_CHANNEL = 'browser:list'
+export const BROWSER_EVENT_CHANNEL = 'browser:event'
 export const TERM_DATA_CHANNEL = 'term:data'
 export const TERM_EXIT_CHANNEL = 'term:exit'
 export const PI_EVENT_CHANNEL = 'pi:event'

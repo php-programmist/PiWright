@@ -150,6 +150,8 @@ app.whenReady().then(async () => {
         return { canceled: result.canceled, paths: result.filePaths }
       }
     } satisfies IpcHost,
+    // WebContentsView браузера крепится к главному окну (появляется позже контекста — замыкание).
+    getWindow: () => mainWindow,
     onSettingsChanged: () => {
       rebuildMenu?.()
     }

@@ -44,6 +44,7 @@ export const DEFAULT_SETTINGS: Settings = {
   loopsEnabled: false,
   loopCloseSession: false,
   kanbanEnabled: false,
+  browserEnabled: false,
   backgroundSessions: false,
   dbSqlPreview: true,
   kanbanTheme: KANBAN_DEFAULT_THEME_ID,

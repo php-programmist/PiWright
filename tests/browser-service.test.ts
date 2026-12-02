@@ -1,0 +1,330 @@
+import { describe, expect, it } from 'vitest'
+import { BrowserService } from '../src/main/browser/browser-service'
+import type { BrowserEvents, BrowserWindowLike, WebContentsViewLike } from '../src/main/browser/browser-service'
+import type { BrowserRect, BrowserTabEvent } from '../src/shared/ipc-contracts'
+
+type Listener = (...args: unknown[]) => void
+
+class FakeWebContents {
+  url = ''
+  title = ''
+  loading = false
+  closed = false
+  canBack = false
+  canFwd = false
+  private listeners = new Map<string, Listener[]>()
+  openHandler: ((details: { url: string }) => { action: 'deny' | 'allow' }) | null = null
+
+  navigationHistory = {
+    canGoBack: (): boolean => this.canBack,
+    canGoForward: (): boolean => this.canFwd
+  }
+
+  loadURL(url: string): Promise<void> {
+    this.url = url
+    return Promise.resolve()
+  }
+
+  getURL(): string {
+    return this.url
+  }
+
+  getTitle(): string {
+    return this.title
+  }
+
+  goBack(): void {
+    this.canBack = true
+  }
+
+  goForward(): void {
+    this.canFwd = true
+  }
+
+  reload(): void {}
+
+  stop(): void {}
+
+  close(): void {
+    this.closed = true
+  }
+
+  isLoading(): boolean {
+    return this.loading
+  }
+
+  setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' | 'allow' }): void {
+    this.openHandler = handler
+  }
+
+  on(event: string, listener: Listener): void {
+    const list = this.listeners.get(event) ?? []
+    list.push(listener)
+    this.listeners.set(event, list)
+  }
+
+  removeAllListeners(): void {
+    this.listeners.clear()
+  }
+
+  emit(event: string, ...args: unknown[]): void {
+    for (const listener of this.listeners.get(event) ?? []) listener(...args)
+  }
+}
+
+class FakeView implements WebContentsViewLike {
+  webContents = new FakeWebContents()
+  bounds: BrowserRect | null = null
+  partition: string
+
+  constructor(partition: string) {
+    this.partition = partition
+  }
+
+  setBounds(rect: BrowserRect): void {
+    this.bounds = rect
+  }
+}
+
+class FakeWindow implements BrowserWindowLike {
+  added: WebContentsViewLike[] = []
+  removed: WebContentsViewLike[] = []
+  contentView = {
+    addChildView: (view: WebContentsViewLike): void => {
+      this.added.push(view)
+    },
+    removeChildView: (view: WebContentsViewLike): void => {
+      this.removed.push(view)
+    }
+  }
+}
+
+function harness(opts: { withWindow?: boolean } = {}) {
+  const win = new FakeWindow()
+  const events: Array<{ id: string; event: BrowserTabEvent }> = []
+  const views: FakeView[] = []
+  const sink: BrowserEvents = {
+    onTabEvent: (id, event) => events.push({ id, event })
+  }
+  const service = new BrowserService(
+    sink,
+    opts.withWindow === false ? () => null : () => win,
+    (partition) => {
+      const view = new FakeView(partition)
+      views.push(view)
+      return view
+    }
+  )
+  return { service, win, events, views }
+}
+
+describe('BrowserService', () => {
+  it('create without a window returns null (headless)', () => {
+    const { service } = harness({ withWindow: false })
+    expect(service.create('https://example.com')).toBeNull()
+    expect(service.list()).toEqual([])
+  })
+
+  it('create builds a view on the default partition and emits created', () => {
+    const { service, views, events } = harness()
+    const tab = service.create('https://example.com')
+    expect(tab).not.toBeNull()
+    expect(tab?.url).toBe('https://example.com')
+    expect(tab?.loading).toBe(true)
+    expect(views).toHaveLength(1)
+    expect(views[0].partition).toBe('persist:browser-default')
+    expect(views[0].webContents.url).toBe('https://example.com')
+    expect(events).toEqual([{ id: tab?.id, event: { type: 'created', tab } }])
+  })
+
+  it('create honors a custom profile partition', () => {
+    const { service, views } = harness()
+    service.create('https://example.com', 'work')
+    expect(views[0].partition).toBe('persist:browser-work')
+  })
+
+  it('create returns null when the factory cannot build a view', () => {
+    const win = new FakeWindow()
+    const service = new BrowserService({ onTabEvent: () => {} }, () => win, () => null)
+    expect(service.create('https://example.com')).toBeNull()
+  })
+
+  it('navigation events update the snapshot and emit navigated', () => {
+    const { service, views, events } = harness()
+    const tab = service.create('https://example.com')!
+    const wc = views[0].webContents
+    wc.canBack = true
+    wc.emit('did-navigate', {}, 'https://example.com/page')
+    expect(events[1].event).toEqual({ type: 'navigated', url: 'https://example.com/page', canGoBack: true, canGoForward: false })
+    expect(service.list()[0].url).toBe('https://example.com/page')
+    expect(tab.id).toBe(events[0].id)
+  })
+
+  it('in-page navigation on subframes is ignored, main frame is reported', () => {
+    const { service, views, events } = harness()
+    service.create('https://example.com')
+    const wc = views[0].webContents
+    wc.emit('did-navigate-in-page', {}, 'https://example.com/frame', false)
+    expect(events).toHaveLength(1)
+    wc.emit('did-navigate-in-page', {}, 'https://example.com/hash', true)
+    expect(events[1].event).toMatchObject({ type: 'navigated', url: 'https://example.com/hash' })
+  })
+
+  it('title, favicon and audio events update the snapshot', () => {
+    const { service, views, events } = harness()
+    service.create('https://example.com')
+    const wc = views[0].webContents
+    wc.emit('page-title-updated', {}, 'Example')
+    wc.emit('page-favicon-updated', {}, ['https://example.com/a.png', 'https://example.com/b.png'])
+    wc.emit('audio-state-changed', {}, true)
+    expect(events.slice(1)).toEqual([
+      { id: events[0].id, event: { type: 'title', title: 'Example' } },
+      { id: events[0].id, event: { type: 'favicon', url: 'https://example.com/b.png' } },
+      { id: events[0].id, event: { type: 'audio', audible: true } }
+    ])
+    const info = service.list()[0]
+    expect(info.title).toBe('Example')
+    expect(info.favicon).toBe('https://example.com/b.png')
+    expect(info.audio).toBe(true)
+  })
+
+  it('empty favicon list reports null', () => {
+    const { service, views, events } = harness()
+    service.create('https://example.com')
+    views[0].webContents.emit('page-favicon-updated', {}, [])
+    expect(events[1].event).toEqual({ type: 'favicon', url: null })
+  })
+
+  it('loading events toggle the flag', () => {
+    const { service, views, events } = harness()
+    service.create('https://example.com')
+    const wc = views[0].webContents
+    wc.emit('did-stop-loading', {})
+    expect(events[1].event).toEqual({ type: 'loading', loading: false })
+    wc.emit('did-start-loading', {})
+    expect(events[2].event).toEqual({ type: 'loading', loading: true })
+  })
+
+  it('window open handler denies and opens a background tab in the same profile', () => {
+    const { service, views, events } = harness()
+    service.create('https://example.com', 'work')
+    const result = views[0].webContents.openHandler!({ url: 'https://popup.example' })
+    expect(result).toEqual({ action: 'deny' })
+    expect(views).toHaveLength(2)
+    expect(views[1].partition).toBe('persist:browser-work')
+    expect(views[1].webContents.url).toBe('https://popup.example')
+    expect(events[1].event).toEqual({ type: 'created', tab: service.list()[1] })
+  })
+
+  it('caps the number of tabs', () => {
+    const { service } = harness()
+    for (let i = 0; i < 32; i += 1) expect(service.create(`https://example.com/${i}`)).not.toBeNull()
+    expect(service.create('https://example.com/overflow')).toBeNull()
+  })
+
+  it('activate attaches the view and applies stored bounds', () => {
+    const { service, win, views } = harness()
+    const tab = service.create('https://example.com')!
+    service.setBounds(tab.id, { x: 10.4, y: 20, width: 300, height: 400 })
+    expect(views[0].bounds).toBeNull()
+    expect(service.activate(tab.id)).toBe(true)
+    expect(win.added).toEqual([views[0]])
+    expect(views[0].bounds).toEqual({ x: 10, y: 20, width: 300, height: 400 })
+  })
+
+  it('setBounds applies immediately to the active tab', () => {
+    const { service, views } = harness()
+    const tab = service.create('https://example.com')!
+    service.activate(tab.id)
+    service.setBounds(tab.id, { x: 0, y: 0, width: 200, height: 100 })
+    expect(views[0].bounds).toEqual({ x: 0, y: 0, width: 200, height: 100 })
+  })
+
+  it('activate switches views and activate(null) detaches', () => {
+    const { service, win, views } = harness()
+    const a = service.create('https://a.example')!
+    const b = service.create('https://b.example')!
+    service.activate(a.id)
+    service.activate(b.id)
+    expect(win.added).toEqual([views[0], views[1]])
+    expect(win.removed).toEqual([views[0]])
+    service.activate(null)
+    expect(win.removed).toEqual([views[0], views[1]])
+  })
+
+  it('activate of an unknown tab returns false', () => {
+    const { service } = harness()
+    expect(service.activate('nope')).toBe(false)
+  })
+
+  it('navigate/back/forward/reload reach the webContents and report unknown tabs', () => {
+    const { service, views } = harness()
+    const tab = service.create('https://example.com')!
+    expect(service.navigate(tab.id, 'https://other.example')).toBe(true)
+    expect(views[0].webContents.url).toBe('https://other.example')
+    expect(service.back(tab.id)).toBe(true)
+    expect(service.forward(tab.id)).toBe(true)
+    expect(service.reload(tab.id)).toBe(true)
+    expect(service.navigate('nope', 'https://x')).toBe(false)
+    expect(service.back('nope')).toBe(false)
+  })
+
+  it('close detaches, destroys the webContents and emits closed', () => {
+    const { service, win, views, events } = harness()
+    const tab = service.create('https://example.com')!
+    service.activate(tab.id)
+    service.close(tab.id)
+    expect(win.removed).toContain(views[0])
+    expect(views[0].webContents.closed).toBe(true)
+    expect(service.list()).toEqual([])
+    expect(events.at(-1)?.event).toEqual({ type: 'closed' })
+    service.close(tab.id)
+    expect(events.filter((e) => e.event.type === 'closed')).toHaveLength(1)
+  })
+
+  it('close of the active tab clears the active id', () => {
+    const { service, win, views } = harness()
+    const a = service.create('https://a.example')!
+    const b = service.create('https://b.example')!
+    service.activate(a.id)
+    service.close(a.id)
+    service.activate(b.id)
+    expect(win.added).toEqual([views[0], views[1]])
+    expect(win.removed).toEqual([views[0]])
+  })
+
+  it('main-frame load failures are reported, aborts and subframes are not', () => {
+    const { service, views, events } = harness()
+    service.create('https://example.com')
+    const wc = views[0].webContents
+    wc.emit('did-fail-load', {}, -3, 'ERR_ABORTED', 'https://example.com', true)
+    wc.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'https://example.com', false)
+    expect(events).toHaveLength(1)
+    wc.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'https://example.com', true)
+    expect(events[1].event).toEqual({ type: 'failed', description: 'ERR_NAME_NOT_RESOLVED' })
+  })
+
+  it('renderer crash closes the tab', () => {
+    const { service, views, events } = harness()
+    const tab = service.create('https://example.com')!
+    views[0].webContents.emit('render-process-gone', {}, { reason: 'crashed' })
+    expect(views[0].webContents.closed).toBe(true)
+    expect(service.list()).toEqual([])
+    expect(events.at(-1)?.event).toEqual({ type: 'closed' })
+    expect(tab.id).not.toBe('')
+  })
+
+  it('disposeAll closes every tab', () => {
+    const { service, views } = harness()
+    service.create('https://a.example')
+    service.create('https://b.example')
+    service.disposeAll()
+    expect(views.every((v) => v.webContents.closed)).toBe(true)
+    expect(service.list()).toEqual([])
+  })
+
+  it('setBounds of an unknown tab is a no-op', () => {
+    const { service } = harness()
+    expect(() => service.setBounds('nope', { x: 0, y: 0, width: 10, height: 10 })).not.toThrow()
+  })
+})

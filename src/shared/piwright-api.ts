@@ -207,11 +207,23 @@ import {
   TERM_INPUT_CHANNEL,
   TERM_PROFILES_CHANNEL,
   TERM_RESIZE_CHANNEL,
+  BROWSER_CREATE_CHANNEL,
+  BROWSER_CLOSE_CHANNEL,
+  BROWSER_ACTIVATE_CHANNEL,
+  BROWSER_NAVIGATE_CHANNEL,
+  BROWSER_BACK_CHANNEL,
+  BROWSER_FORWARD_CHANNEL,
+  BROWSER_RELOAD_CHANNEL,
+  BROWSER_SET_BOUNDS_CHANNEL,
+  BROWSER_LIST_CHANNEL,
+  BROWSER_EVENT_CHANNEL,
   WORKTREE_CREATE_CHANNEL,
   WORKTREE_REMOVE_CHANNEL
 } from './ipc-contracts'
 import type {
   BackendMode,
+  BrowserEventMessage,
+  BrowserRect,
   DaemonSkewInfo,
   ForkSessionResult,
   McpScope,
@@ -463,6 +475,18 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     termResize: (id: string, cols: number, rows: number) => {
       void invoke(TERM_RESIZE_CHANNEL, id, cols, rows).catch(() => {})
     },
+    browserCreate: (url: string) => invoke(BROWSER_CREATE_CHANNEL, url),
+    browserClose: (id: string) => invoke(BROWSER_CLOSE_CHANNEL, id),
+    browserActivate: (id: string | null) => invoke(BROWSER_ACTIVATE_CHANNEL, id),
+    browserNavigate: (id: string, url: string) => invoke(BROWSER_NAVIGATE_CHANNEL, id, url),
+    browserBack: (id: string) => invoke(BROWSER_BACK_CHANNEL, id),
+    browserForward: (id: string) => invoke(BROWSER_FORWARD_CHANNEL, id),
+    browserReload: (id: string) => invoke(BROWSER_RELOAD_CHANNEL, id),
+    browserSetBounds: (id: string, rect: BrowserRect) => {
+      void invoke(BROWSER_SET_BOUNDS_CHANNEL, id, rect).catch(() => {})
+    },
+    browserList: () => invoke(BROWSER_LIST_CHANNEL),
+    onBrowserEvent: (cb) => on<BrowserEventMessage>(transport, BROWSER_EVENT_CHANNEL)(cb),
     onPiEvent: (cb) => on<PiEventMessage>(transport, PI_EVENT_CHANNEL)(cb),
     onMenuSettings: (cb) => on<void>(transport, APP_MENU_SETTINGS_CHANNEL)(cb),
     onMenuStats: (cb) => on<void>(transport, APP_MENU_STATS_CHANNEL)(cb),

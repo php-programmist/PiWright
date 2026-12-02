@@ -298,6 +298,20 @@ function SettingsForm({ settings, onClose }: { settings: Settings; onClose: () =
           )}
           {tab === 'advanced' && (
             <section className="settings-section">
+              <h3>{t('Browser')}</h3>
+              <label className="settings-check">
+                <input
+                  type="checkbox"
+                  checked={draft.browserEnabled}
+                  onChange={(e) => update({ browserEnabled: e.target.checked })}
+                />
+                {t('Enable the browser panel (embedded Chromium in an isolated session)')}
+                <Hint text={t(BROWSER_EXPLANATION)} />
+              </label>
+            </section>
+          )}
+          {tab === 'advanced' && (
+            <section className="settings-section">
               <h3>{t('Database')}</h3>
               <label className="settings-check">
                 <input
@@ -355,6 +369,9 @@ const LOOPS_EXPLANATION =
 
 const KANBAN_EXPLANATION =
   'The extension adds kanban board tools to the agent: pick up a task, create and move cards, leave a comment with links to the session and commits. Boards are stored in .piwright/kanban at the root of the main repository (worktree sessions see a single board) and are committed together with the code; attachments go to .piwright/kanban/attachments (not committed to git).'
+
+const BROWSER_EXPLANATION =
+  'The panel embeds a real Chromium (WebContentsView) with its own session partition — cookies, cache and storage are isolated from the system browser. While the panel is open, the agent connects to the same tabs over CDP (Playwright).'
 
 const BACKGROUND_SESSIONS_EXPLANATION =
   'Sessions run in a separate background daemon: they keep working after the app is closed and survive its restart, and the “Stop session” buttons become available. When off, sessions live in the app process (as in 0.5.0) and stop together with it, and the stop buttons are hidden. New sessions pick up the toggle immediately; a restart is recommended after switching.'

@@ -493,6 +493,11 @@ const RU: Record<string, string> = {
     'Когда включено, зелёная стрелка показывает сгенерированные INSERT/UPDATE/DELETE до выполнения; когда выключено — изменения применяются сразу',
   'Enable kanban boards (agent tools and the boards panel)':
     'Включить канбан-доски (инструменты агента и панель досок)',
+  'Browser': 'Браузер',
+  'Enable the browser panel (embedded Chromium in an isolated session)':
+    'Включить панель браузера (встроенный Chromium в изолированной сессии)',
+  'The panel embeds a real Chromium (WebContentsView) with its own session partition — cookies, cache and storage are isolated from the system browser. While the panel is open, the agent connects to the same tabs over CDP (Playwright).':
+    'Панель встраивает настоящий Chromium (WebContentsView) с собственной партицией сессии — куки, кэш и хранилища изолированы от системного браузера. Пока панель открыта, агент подключается к тем же вкладкам по CDP (Playwright).',
   'The extension adds kanban board tools to the agent: pick up a task, create and move cards, leave a comment with links to the session and commits. Boards are stored in .piwright/kanban at the root of the main repository (worktree sessions see a single board) and are committed together with the code; attachments go to .piwright/kanban/attachments (not committed to git).':
     'Расширение добавляет агенту инструменты канбан-доски: взять задачу в работу, создать и переместить карточку, оставить комментарий со ссылкой на сессию и коммитами. Доски хранятся в .piwright/kanban в корне главного репозитория (worktree-сессии видят одну доску) и коммитятся вместе с кодом; вложения — в .piwright/kanban/attachments (в git не попадают).',
 
