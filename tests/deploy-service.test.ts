@@ -1,9 +1,9 @@
 /** DeployService: маппинг путей, санитайзеры целей, upload/delete против in-process ssh2-сервера,
  *  onTurnEnd/onCheckout по реальному git-репо, хук onCheckoutSuccess. */
 import { generateKeyPairSync } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, basename } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -246,7 +246,13 @@ beforeAll(async () => {
 
 afterAll(() => {
   server.close()
-  for (const d of dirs) rmSync(d, { recursive: true, force: true })
+  for (const d of dirs) {
+    try {
+      rmSync(d, { recursive: true, force: true })
+    } catch {
+      // WSL UNC: lstat симлинка кидает EISDIR — недоконченная уборка в /tmp не критична
+    }
+  }
 })
 
 beforeEach(() => {
@@ -520,6 +526,69 @@ describe('DeployService upload/delete', () => {
     expect(server.files.get('/var/www/src/w.txt')?.data.toString('utf8')).toBe('watched')
     deploy.dispose()
   }, 15000)
+
+  it('watcher mode: deleting a local directory removes it on the host recursively', async () => {
+    const projectDir = tempDir('piwright-deploy-')
+    mkdirSync(join(projectDir, 'src', 'sub'), { recursive: true })
+    writeFileSync(join(projectDir, 'src', 'sub', 'a.txt'), 'a')
+    const project: ProjectEntry = { kind: 'native', dir: projectDir }
+    const target: DeployTargetEntry = {
+      id: 'dep-dir', name: 'prod', serverId: 'srv-1',
+      mappings: [{ local: 'src', remote: '/var/www/src' }],
+      deployMode: 'auto', watchMode: 'watcher', deleteRemote: true
+    }
+    server.files.set('/var/www/src/sub/a.txt', { data: Buffer.from('old'), mtime: 1 })
+    server.dirs.add('/var/www/src/sub')
+    const { deploy } = makeDeployService({
+      projects: [project],
+      servers: [makeServerEntry('srv-1')],
+      targets: { [`native\u0000${projectDir.replace(/\\/g, '/')}`]: [target] },
+      secretsDir: tempDir('piwright-deploy-sec-')
+    })
+    deploy.syncWatchers()
+    await new Promise((r) => setTimeout(r, 300))
+    rmSync(join(projectDir, 'src', 'sub'), { recursive: true })
+    await new Promise((r) => setTimeout(r, 3500))
+    expect(server.files.has('/var/www/src/sub/a.txt')).toBe(false)
+    expect(server.dirs.has('/var/www/src/sub')).toBe(false)
+    deploy.dispose()
+  }, 15000)
+
+  // Воспроизводит баг с канбана: симлинк AGENTS.md -> CLAUDE.md в WSL-проекте ронял main
+  // (fs.lstat через \\wsl.localhost на симлинк = EISDIR, chokidar эмитит 'error' без слушателя).
+  it('watcher mode: symlink inside WSL UNC project does not crash the watcher', async () => {
+    const wslTmp = '\\\\wsl.localhost\\Ubuntu\\tmp'
+    if (!existsSync(wslTmp)) return
+    const projectDir = mkdtempSync(join(wslTmp, 'piwright-deploy-'))
+    dirs.push(projectDir)
+    writeFileSync(join(projectDir, 'real.txt'), 'real')
+    const linuxDir = `/tmp/${basename(projectDir)}`
+    try {
+      execFileSync('wsl.exe', ['-d', 'Ubuntu', '--', 'ln', '-s', 'real.txt', `${linuxDir}/agents-link.md`])
+    } catch {
+      return
+    }
+    const project: ProjectEntry = { kind: 'wsl', dir: projectDir }
+    const target: DeployTargetEntry = {
+      id: 'dep-wsl', name: 'prod', serverId: 'srv-1',
+      mappings: [{ local: '', remote: '/var/www' }],
+      deployMode: 'auto', watchMode: 'watcher', deleteRemote: false
+    }
+    const { deploy } = makeDeployService({
+      projects: [project],
+      servers: [makeServerEntry('srv-1')],
+      targets: { [`wsl\u0000${linuxDir}`]: [target] },
+      secretsDir: tempDir('piwright-deploy-sec-')
+    })
+    deploy.syncWatchers()
+    // первый скан поллера — базлайн; симлинк пропускается без lstat (раньше chokidar/readdirp
+    // здесь гасил весь скан и ронял процесс)
+    await new Promise((r) => setTimeout(r, 2500))
+    writeFileSync(join(projectDir, 'after.txt'), 'after')
+    await new Promise((r) => setTimeout(r, 4000))
+    expect(server.files.get('/var/www/after.txt')?.data.toString('utf8')).toBe('after')
+    deploy.dispose()
+  }, 30000)
 })
 
 describe('DeployService remote tree (listDir/rename/remove)', () => {

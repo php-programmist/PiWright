@@ -4,7 +4,7 @@
  *  auto + watcher — chokidar на папки маппинга (debounce-батч); auto + events — явные
  *  события: onLocalWrite (редактор), onTurnEnd (git status), onCheckout (reflog-дифф).
  *  ssh-проекты не деплоятся (файлы уже на сервере). */
-import { promises as fs } from 'node:fs'
+import { promises as fs, type Dirent } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join as joinPath, dirname as dirnamePath, posix, win32 } from 'node:path'
 import * as chokidar from 'chokidar'
@@ -41,11 +41,24 @@ function md5(buffer: Buffer): string {
 
 export { mapDeployPath } from '../../shared/deploy-paths'
 
+interface Poller {
+  timer: NodeJS.Timeout
+  roots: Set<string>
+  /** rel → mtimeMs (файлы и каталоги); null до первого скана. */
+  snapshot: Map<string, number> | null
+  scanning: boolean
+}
+
 interface ProjectState {
   watcher: chokidar.FSWatcher | null
+  poller: Poller | null
   pending: Map<string, 'up' | 'del'>
   timer: NodeJS.Timeout | null
   busy: boolean
+}
+
+function sameRoots(a: Set<string>, b: Set<string>): boolean {
+  return a.size === b.size && [...a].every((v) => b.has(v))
 }
 
 export class DeployService {
@@ -65,7 +78,7 @@ export class DeployService {
     const key = this.key(project)
     let state = this.states.get(key)
     if (state === undefined) {
-      state = { watcher: null, pending: new Map(), timer: null, busy: false }
+      state = { watcher: null, poller: null, pending: new Map(), timer: null, busy: false }
       this.states.set(key, state)
     }
     return state
@@ -602,22 +615,35 @@ export class DeployService {
       wanted.set(projectKeyOf(project), { project, roots, polling: project.kind === 'wsl' })
     }
     for (const [key, state] of this.states) {
-      if (state.watcher !== null && !wanted.has(key)) {
-        void state.watcher.close().catch(() => {})
-        state.watcher = null
-        if (state.timer !== null) clearTimeout(state.timer)
-        state.timer = null
-        state.pending.clear()
-      }
+      if ((state.watcher !== null || state.poller !== null) && !wanted.has(key)) this.stopWatching(state)
     }
     for (const [key, plan] of wanted) {
-      const state = this.states.get(key)
-      if (state !== undefined && state.watcher !== null) continue
+      const existing = this.states.get(key)
+      if (existing !== undefined && existing.poller !== null) {
+        if (sameRoots(existing.poller.roots, plan.roots)) continue
+        this.stopWatching(existing)
+      }
+      if (existing !== undefined && existing.watcher !== null) continue
       const fresh = this.state(plan.project)
+      // WSL UNC: chokidar/readdirp ломаются на симлинках (lstat = EISDIR гасит весь скан
+      // каталога) — сканируем сами; native — chokidar с событиями.
+      if (plan.polling) {
+        this.startPoller(plan.project, fresh, plan.roots)
+        continue
+      }
       const watcher = chokidar.watch([...plan.roots], {
         ignoreInitial: true,
         ignored: WATCHER_IGNORES,
         ...(plan.polling ? { usePolling: true, interval: WSL_POLL_INTERVAL_MS } : {})
+      })
+      // chokidar давит не все ошибки lstat (EISDIR на симлинках через UNC WSL); без слушателя
+      // 'error' EventEmitter роняет main-процесс. Файл с ошибкой просто не деплоится вотчером.
+      let errorLogged = false
+      watcher.on('error', (err) => {
+        if (!errorLogged) {
+          errorLogged = true
+          console.error(`[deploy] watcher error suppressed: ${errorMessage(err)}`)
+        }
       })
       watcher.on('all', (event, hostPath) => {
         const rel = this.relOf(plan.project, hostPath)
@@ -632,11 +658,83 @@ export class DeployService {
     }
   }
 
-  dispose(): void {
-    for (const state of this.states.values()) {
-      if (state.watcher !== null) void state.watcher.close().catch(() => {})
-      if (state.timer !== null) clearTimeout(state.timer)
+  private startPoller(project: ProjectEntry, state: ProjectState, roots: Set<string>): void {
+    const poller: Poller = { timer: null as unknown as NodeJS.Timeout, roots, snapshot: null, scanning: false }
+    poller.timer = setInterval(() => void this.pollOnce(project, state), WSL_POLL_INTERVAL_MS)
+    poller.timer.unref()
+    state.poller = poller
+    void this.pollOnce(project, state)
+  }
+
+  /** Поллер WSL-проектов: readdir(withFileTypes) без lstat (симлинки через UNC WSL роняют lstat
+   *  с EISDIR), diff по mtime против прошлого снимка; первый скан — базлайн без событий. */
+  private async pollOnce(project: ProjectEntry, state: ProjectState): Promise<void> {
+    const poller = state.poller
+    if (poller === null || poller.scanning) return
+    poller.scanning = true
+    try {
+      const next = new Map<string, number>()
+      for (const root of poller.roots) await this.scanDir(root, '', next)
+      const prev = poller.snapshot
+      poller.snapshot = next
+      if (prev === null) return
+      for (const [rel, mtime] of next) {
+        if (prev.get(rel) !== mtime) state.pending.set(rel, 'up')
+      }
+      for (const rel of prev.keys()) {
+        if (!next.has(rel)) state.pending.set(rel, 'del')
+      }
+      if (state.pending.size > 0) this.scheduleFlush(project, state)
+    } finally {
+      poller.scanning = false
     }
+  }
+
+  private async scanDir(absDir: string, relPrefix: string, out: Map<string, number>): Promise<void> {
+    let items: Dirent[]
+    try {
+      items = await fs.readdir(absDir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const item of items) {
+      if (COMPARE_IGNORED.has(item.name)) continue
+      const rel = relPrefix === '' ? item.name : `${relPrefix}/${item.name}`
+      const abs = joinPath(absDir, item.name)
+      if (item.isDirectory()) {
+        try {
+          out.set(rel, (await fs.stat(abs)).mtimeMs)
+        } catch {
+          // исчез во время скана — дети тоже не попадут
+        }
+        await this.scanDir(abs, rel, out)
+        continue
+      }
+      if (!item.isFile()) continue
+      try {
+        out.set(rel, (await fs.stat(abs)).mtimeMs)
+      } catch {
+        // исчез во время скана
+      }
+    }
+  }
+
+  private stopWatching(state: ProjectState): void {
+    if (state.watcher !== null) {
+      void state.watcher.close().catch(() => {})
+      state.watcher = null
+    }
+    if (state.poller !== null) {
+      clearInterval(state.poller.timer)
+      state.poller = null
+    }
+    if (state.timer !== null) clearTimeout(state.timer)
+    state.timer = null
+    state.pending.clear()
+  }
+
+  dispose(): void {
+    for (const state of this.states.values()) this.stopWatching(state)
     this.states.clear()
   }
 
@@ -711,12 +809,12 @@ export class DeployService {
   }
 
   private async deleteRemote(target: DeployTargetEntry, relPath: string): Promise<boolean> {
-    const server = this.serverFor(target)
     const remote = mapDeployPath(target.mappings, relPath)
-    if (server === null || remote === null) return false
+    const resolved = remote === null ? null : this.pfsFor(target)
+    if (remote === null || resolved === null) return false
     try {
-      const sftp = await this.ssh.sftp(server)
-      await new Promise<void>((resolve, reject) => sftp.unlink(remote, (err) => (err ? reject(err) : resolve())))
+      // pfs.rm: файл — unlink, каталог — рекурсивно (unlinkDir из вотчера, удаление папок).
+      await resolved.pfs.rm(remote)
       return true
     } catch {
       return false

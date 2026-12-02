@@ -312,6 +312,14 @@ export class FileService {
       ignoreInitial: true,
       ...(project.kind === 'wsl' ? { usePolling: true, interval: WSL_POLL_INTERVAL_MS } : {})
     })
+    // Аналогично deploy-сервису: ошибка lstat (EISDIR на симлинках UNC WSL) не должна ронять main.
+    let errorLogged = false
+    watcher.on('error', (err) => {
+      if (!errorLogged) {
+        errorLogged = true
+        console.error(`[files] watcher error suppressed: ${errorMessage(err)}`)
+      }
+    })
     watcher.on('all', (_event, hostPath) => {
       const rel =
         process.platform === 'win32'
