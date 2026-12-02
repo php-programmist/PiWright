@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useBrowserStore } from '../../stores/browser'
 import { persistPanel } from '../../stores/panels-prefs'
 import { useT } from '../../lib/i18n'
+import type { BrowserHistoryEntry } from '../../../../shared/ipc-contracts'
 
 /** URL из адресной строки: без схемы — https://; about:blank, file:// и т.п. проходят как есть. */
 function normalizeUrl(raw: string): string {
@@ -23,7 +24,11 @@ export function BrowserPanel(): React.JSX.Element {
   const tabs = useBrowserStore((s) => s.tabs)
   const activeId = useBrowserStore((s) => s.activeId)
   const error = useBrowserStore((s) => s.error)
+  const closedCount = useBrowserStore((s) => s.closedCount)
   const [urlDraft, setUrlDraft] = useState<string | null>(null)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyQuery, setHistoryQuery] = useState('')
+  const [historyVisits, setHistoryVisits] = useState<BrowserHistoryEntry[]>([])
   const areaRef = useRef<HTMLDivElement>(null)
   const rafRef = useRef<number | null>(null)
 
@@ -71,6 +76,13 @@ export function BrowserPanel(): React.JSX.Element {
     void activateTab(res.tab.id)
   }, [activateTab])
 
+  const reopenTab = useCallback(async (): Promise<void> => {
+    const res = await window.piwright.browserReopen()
+    if (!res.ok || res.tab === null) return
+    useBrowserStore.getState().applyEvent(res.tab.id, { type: 'created', tab: res.tab })
+    void activateTab(res.tab.id)
+  }, [activateTab])
+
   const closeTab = useCallback(
     async (id: string): Promise<void> => {
       const state = useBrowserStore.getState()
@@ -104,6 +116,7 @@ export function BrowserPanel(): React.JSX.Element {
       if (disposed || !res.ok) return
       const store = useBrowserStore.getState()
       store.setTabs(res.tabs)
+      store.setClosedCount(res.closedCount)
       const first = res.tabs[0] ?? null
       if (first === null) {
         await window.piwright.browserActivate(null)
@@ -128,6 +141,49 @@ export function BrowserPanel(): React.JSX.Element {
     () => window.piwright.onBrowserEvent((message) => useBrowserStore.getState().applyEvent(message.tabId, message.event)),
     []
   )
+
+  // История: перезапрос при открытии попапа, смене запроса и смене активного таба
+  // (профиль истории берётся у активного таба).
+  useEffect(() => {
+    if (!historyOpen) return
+    let cancelled = false
+    void window.piwright
+      .browserHistorySearch(active?.profileId ?? 'default', historyQuery)
+      .then((res) => {
+        if (!cancelled && res.ok) setHistoryVisits(res.visits)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [historyOpen, historyQuery, active?.profileId])
+
+  // Ctrl+Shift+T — переоткрыть закрытый таб (main отклонит при пустом стеке).
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && (e.key === 'T' || e.key === 't')) {
+        e.preventDefault()
+        void reopenTab()
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [reopenTab])
+
+  const openVisit = (url: string): void => {
+    setHistoryOpen(false)
+    if (activeId !== null) {
+      setUrlDraft(null)
+      void window.piwright.browserNavigate(activeId, url)
+      return
+    }
+    void (async () => {
+      const res = await window.piwright.browserCreate(url)
+      if (!res.ok || res.tab === null) return
+      useBrowserStore.getState().applyEvent(res.tab.id, { type: 'created', tab: res.tab })
+      void activateTab(res.tab.id)
+    })()
+  }
 
   // Геометрия области таба: любой ресайз (панель, окно, доки) и скролл → bounds в main.
   useEffect(() => {
@@ -230,6 +286,18 @@ export function BrowserPanel(): React.JSX.Element {
             <path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
           </svg>
         </button>
+        <button
+          className="icon browser-tab-add"
+          title={t('Reopen closed tab')}
+          data-testid="browser-reopen"
+          disabled={closedCount === 0}
+          onClick={() => void reopenTab()}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3 7.5h6.5a3.25 3.25 0 0 1 0 6.5H6" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+            <path d="M6 4.5L3 7.5l3 3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
       </div>
       <div className="browser-addressbar">
         <button
@@ -278,6 +346,21 @@ export function BrowserPanel(): React.JSX.Element {
             />
           </svg>
         </button>
+        <button
+          className="icon browser-nav"
+          title={t('History')}
+          data-testid="browser-history-btn"
+          aria-expanded={historyOpen}
+          onClick={() => {
+            setHistoryOpen((open) => !open)
+            setHistoryQuery('')
+          }}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="8" cy="8" r="5.75" fill="none" stroke="currentColor" strokeWidth="1.3" />
+            <path d="M8 4.75V8l2.25 1.5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
         <input
           className="browser-url"
           data-testid="browser-url"
@@ -292,6 +375,41 @@ export function BrowserPanel(): React.JSX.Element {
           }}
         />
       </div>
+      {historyOpen && (
+        <div className="browser-history" data-testid="browser-history">
+          <input
+            className="browser-history-search"
+            data-testid="browser-history-search"
+            placeholder={t('Search history')}
+            value={historyQuery}
+            autoFocus
+            spellCheck={false}
+            onChange={(e) => setHistoryQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setHistoryOpen(false)
+              if (e.key === 'Enter' && historyVisits[0] !== undefined) openVisit(historyVisits[0].url)
+            }}
+          />
+          {historyVisits.length === 0 ? (
+            <div className="browser-history-empty">{t('No history yet')}</div>
+          ) : (
+            <div className="browser-history-list" data-testid="browser-history-list">
+              {historyVisits.map((visit) => (
+                <button
+                  key={`${visit.ts}-${visit.url}`}
+                  className="browser-history-item"
+                  data-testid="browser-history-item"
+                  title={visit.url}
+                  onClick={() => openVisit(visit.url)}
+                >
+                  <span className="browser-history-item-title">{visit.title !== '' ? visit.title : visit.url}</span>
+                  <span className="browser-history-item-url">{visit.url}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       {active !== null && active.loading && <div className="browser-progress" data-testid="browser-progress" />}
       {error !== null && error.tabId === activeId && (
         <div className="browser-status error" data-testid="browser-status">

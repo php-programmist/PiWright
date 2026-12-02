@@ -207,6 +207,8 @@ import {
   BROWSER_RELOAD_CHANNEL,
   BROWSER_SET_BOUNDS_CHANNEL,
   BROWSER_LIST_CHANNEL,
+  BROWSER_HISTORY_SEARCH_CHANNEL,
+  BROWSER_REOPEN_CHANNEL,
   WORKTREE_CREATE_CHANNEL,
   WORKTREE_REMOVE_CHANNEL
 } from '../../shared/ipc-contracts'
@@ -223,6 +225,7 @@ import type { KanbanThemeService } from '../kanban/kanban-theme-service'
 import { KANBAN_DEFAULT_THEME_ID } from '../../shared/kanban-theme'
 import type { TerminalService } from '../terminal/terminal-service'
 import type { BrowserService } from '../browser/browser-service'
+import type { BrowserHistoryStore } from '../browser/browser-history'
 import { profileAvailability } from '../terminal/profiles'
 import type { PiHost } from '../pi/pi-host'
 import type { LoopController } from '../pi/loop-controller'
@@ -549,6 +552,7 @@ export function registerIpc(
   files: FileService,
   terminals: TerminalService,
   browser: BrowserService,
+  browserHistory: BrowserHistoryStore,
   loops: LoopController,
   kanban: KanbanService,
   kanbanThemes: KanbanThemeService,
@@ -2143,7 +2147,20 @@ export function registerIpc(
     browser.setBounds(id, { x, y, width, height })
   })
 
-  router.handle(BROWSER_LIST_CHANNEL, () => ({ ok: true, error: null, tabs: browser.list() }))
+  router.handle(BROWSER_LIST_CHANNEL, () => ({ ok: true, error: null, tabs: browser.list(), closedCount: browser.closedCount() }))
+
+  router.handle(BROWSER_HISTORY_SEARCH_CHANNEL, (profileId: unknown, query: unknown, limit: unknown) => {
+    if (typeof profileId !== 'string' || profileId.length === 0 || typeof query !== 'string') {
+      return { ok: false, error: 'Invalid request', visits: [] }
+    }
+    const max = typeof limit === 'number' && Number.isFinite(limit) && limit > 0 ? Math.min(Math.floor(limit), 200) : undefined
+    return { ok: true, error: null, visits: browserHistory.search(profileId, query, max) }
+  })
+
+  router.handle(BROWSER_REOPEN_CHANNEL, () => {
+    const tab = browser.reopenLast()
+    return tab === null ? { ok: false, error: 'No closed tabs', tab: null } : { ok: true, error: null, tab }
+  })
 }
 
 async function chooseDefaultPath(kind: BackendMode, settings: Settings): Promise<string | undefined> {

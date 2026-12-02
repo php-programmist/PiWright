@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { BrowserService } from '../src/main/browser/browser-service'
+import { BrowserHistoryStore } from '../src/main/browser/browser-history'
 import type { BrowserEvents, BrowserWindowLike, WebContentsViewLike } from '../src/main/browser/browser-service'
 import type { BrowserRect, BrowserTabEvent } from '../src/shared/ipc-contracts'
 
@@ -106,6 +110,7 @@ function harness(opts: { withWindow?: boolean } = {}) {
   const sink: BrowserEvents = {
     onTabEvent: (id, event) => events.push({ id, event })
   }
+  const history = new BrowserHistoryStore(mkdtempSync(join(tmpdir(), 'piwright-browser-service-')))
   const service = new BrowserService(
     sink,
     opts.withWindow === false ? () => null : () => win,
@@ -113,9 +118,10 @@ function harness(opts: { withWindow?: boolean } = {}) {
       const view = new FakeView(partition)
       views.push(view)
       return view
-    }
+    },
+    history
   )
-  return { service, win, events, views }
+  return { service, win, events, views, history }
 }
 
 describe('BrowserService', () => {
@@ -277,9 +283,10 @@ describe('BrowserService', () => {
     expect(win.removed).toContain(views[0])
     expect(views[0].webContents.closed).toBe(true)
     expect(service.list()).toEqual([])
-    expect(events.at(-1)?.event).toEqual({ type: 'closed' })
+    expect(events.filter((e) => e.event.type === 'closed')).toHaveLength(1)
     service.close(tab.id)
     expect(events.filter((e) => e.event.type === 'closed')).toHaveLength(1)
+    expect(events.at(-1)?.event).toEqual({ type: 'closed-changed', count: 1 })
   })
 
   it('close of the active tab clears the active id', () => {
@@ -310,7 +317,7 @@ describe('BrowserService', () => {
     views[0].webContents.emit('render-process-gone', {}, { reason: 'crashed' })
     expect(views[0].webContents.closed).toBe(true)
     expect(service.list()).toEqual([])
-    expect(events.at(-1)?.event).toEqual({ type: 'closed' })
+    expect(events.filter((e) => e.event.type === 'closed')).toHaveLength(1)
     expect(tab.id).not.toBe('')
   })
 
@@ -326,5 +333,80 @@ describe('BrowserService', () => {
   it('setBounds of an unknown tab is a no-op', () => {
     const { service } = harness()
     expect(() => service.setBounds('nope', { x: 0, y: 0, width: 10, height: 10 })).not.toThrow()
+  })
+
+  it('navigations are recorded in the profile history with the title backfilled', () => {
+    const { service, views, history } = harness()
+    service.create('https://example.com', 'work')
+    const wc = views[0].webContents
+    wc.emit('did-navigate', {}, 'https://example.com/page')
+    wc.emit('did-navigate-in-page', {}, 'https://example.com/page#anchor', true)
+    wc.emit('did-navigate-in-page', {}, 'https://cdn.example/frame', false)
+    wc.emit('page-title-updated', {}, 'Example page')
+    const visits = history.search('work', '')
+    expect(visits.map((v) => v.url)).toEqual(['https://example.com/page#anchor', 'https://example.com/page'])
+    expect(history.search('work', 'example page')[0]?.url).toBe('https://example.com/page#anchor')
+    expect(history.search('work', 'Example page')[0]?.url).toBe('https://example.com/page#anchor')
+  })
+
+  it('closing a tab pushes it onto the reopen stack and emits closed-changed', () => {
+    const { service, events } = harness()
+    const tab = service.create('https://example.com', 'work')!
+    service.close(tab.id)
+    expect(service.closedCount()).toBe(1)
+    expect(events.at(-1)?.event).toEqual({ type: 'closed-changed', count: 1 })
+  })
+
+  it('about:blank tabs are not pushed onto the reopen stack', () => {
+    const { service } = harness()
+    const tab = service.create('about:blank')!
+    service.close(tab.id)
+    expect(service.closedCount()).toBe(0)
+    expect(service.reopenLast()).toBeNull()
+  })
+
+  it('reopenLast recreates the last closed tab with the same url and profile', () => {
+    const { service, views, events } = harness()
+    const a = service.create('https://a.example', 'work')!
+    const b = service.create('https://b.example')!
+    service.close(a.id)
+    service.close(b.id)
+    const reopened = service.reopenLast()
+    expect(reopened).not.toBeNull()
+    expect(reopened?.url).toBe('https://b.example')
+    expect(reopened?.profileId).toBe('default')
+    expect(views.at(-1)?.partition).toBe('persist:browser-default')
+    expect(service.closedCount()).toBe(1)
+    expect(events.at(-1)?.event).toEqual({ type: 'closed-changed', count: 1 })
+    const second = service.reopenLast()
+    expect(second?.url).toBe('https://a.example')
+    expect(second?.profileId).toBe('work')
+    expect(service.closedCount()).toBe(0)
+    expect(service.reopenLast()).toBeNull()
+  })
+
+  it('reopenLast keeps the tab on the stack when creation fails', () => {
+    const win = new FakeWindow()
+    const history = new BrowserHistoryStore(mkdtempSync(join(tmpdir(), 'piwright-browser-service-')))
+    let failFactory = false
+    const service = new BrowserService({ onTabEvent: () => {} }, () => win, (partition) => {
+      if (failFactory) return null
+      return new FakeView(partition)
+    }, history)
+    const tab = service.create('https://example.com')!
+    service.close(tab.id)
+    failFactory = true
+    expect(service.reopenLast()).toBeNull()
+    expect(service.closedCount()).toBe(1)
+  })
+
+  it('caps the reopen stack', () => {
+    const { service } = harness()
+    for (let i = 0; i < 30; i += 1) {
+      const tab = service.create(`https://example.com/${i}`)!
+      service.close(tab.id)
+    }
+    expect(service.closedCount()).toBe(25)
+    expect(service.reopenLast()?.url).toBe('https://example.com/29')
   })
 })

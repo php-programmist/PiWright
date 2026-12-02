@@ -30,6 +30,7 @@ import { KanbanService } from './kanban/kanban-service'
 import { KanbanThemeService } from './kanban/kanban-theme-service'
 import { TerminalService, createSshPty } from './terminal/terminal-service'
 import { BrowserService } from './browser/browser-service'
+import { BrowserHistoryStore } from './browser/browser-history'
 import type { BrowserWindowLike } from './browser/browser-service'
 import { createBrowserCdp } from './browser/browser-cdp'
 import { syncBrowserMcp } from './browser/browser-mcp'
@@ -254,12 +255,13 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     onData: (id, data) => events.emit(TERM_DATA_CHANNEL, { id, data }),
     onExit: (id, code) => events.emit(TERM_EXIT_CHANNEL, { id, code })
   }, undefined, (server, cwd) => createSshPty(getSshService(), server, cwd))
+  const browserHistory = new BrowserHistoryStore(join(host.userDataPath, 'browser-history'))
   const browserService = new BrowserService({
     onTabEvent: (id, event) => {
       events.emit(BROWSER_EVENT_CHANNEL, { tabId: id, event })
       browserCdp.onTabEvent(id, event)
     }
-  }, () => host.getWindow?.() ?? null)
+  }, () => host.getWindow?.() ?? null, undefined, browserHistory)
   const browserCdp = createBrowserCdp(browserService, {
     appVersion: host.appVersion,
     product: `Chrome/${process.versions.chrome ?? '0.0.0.0'}`,
@@ -268,7 +270,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
   })
   browserCdp.applyEnabled(settings.get().browserEnabled)
   const httpService = new HttpService(() => settings.get(), (url) => host.ipc.openExternal(url))
-  registerIpc(router, settings, piHost, gitService, fileService, terminalService, browserService, loopController, kanbanService, kanbanThemes, dbService, httpService, host.ipc, {
+  registerIpc(router, settings, piHost, gitService, fileService, terminalService, browserService, browserHistory, loopController, kanbanService, kanbanThemes, dbService, httpService, host.ipc, {
     tokenStore,
     bridge,
     deploy: deployService,

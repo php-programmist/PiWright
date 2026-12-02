@@ -7,6 +7,7 @@
  *  на чистом node, статический import 'electron' там убил бы весь чанк. */
 import { randomUUID } from 'node:crypto'
 import { optionalElectron } from '../electron-optional'
+import type { BrowserHistoryStore } from './browser-history'
 import type { BrowserRect, BrowserTabEvent, BrowserTabInfo } from '../../shared/ipc-contracts'
 
 /** Минимальный webContents таба: реальный Electron WebContents или фейк тестов. */
@@ -70,14 +71,26 @@ interface TabEntry {
 /** Лимит табов: new-window-цепочки (реклама/редиректы) не должны съедать память. */
 const TABS_MAX = 32
 
+/** Лимит стека закрытых табов (переоткрытие, как в Chrome). */
+const CLOSED_MAX = 25
+
+/** Закрытый таб в стеке переоткрытия. */
+interface ClosedTab {
+  url: string
+  title: string
+  profileId: string
+}
+
 export class BrowserService {
   private readonly tabs = new Map<string, TabEntry>()
   private activeId: string | null = null
+  private readonly closed: ClosedTab[] = []
 
   constructor(
     private readonly events: BrowserEvents,
     private readonly getWindow: WindowProvider = () => null,
-    private readonly createView: ViewFactory = defaultViewFactory
+    private readonly createView: ViewFactory = defaultViewFactory,
+    private readonly history: BrowserHistoryStore | null = null
   ) {}
 
   /** Новый таб в фоне (view не привязывается к окну — активация отдельным вызовом). */
@@ -94,7 +107,8 @@ export class BrowserService {
       audio: false,
       loading: true,
       canGoBack: false,
-      canGoForward: false
+      canGoForward: false,
+      profileId
     }
     const entry: TabEntry = { view, info, profileId, bounds: null }
     this.wire(info.id, entry)
@@ -151,7 +165,30 @@ export class BrowserService {
     this.tabs.delete(id)
     entry.view.webContents.removeAllListeners()
     entry.view.webContents.close()
+    // about:blank в стек переоткрытия не попадает — восстанавливать пустую вкладку незачем.
+    if (entry.info.url !== '' && entry.info.url !== 'about:blank') {
+      this.closed.unshift({ url: entry.info.url, title: entry.info.title, profileId: entry.profileId })
+      if (this.closed.length > CLOSED_MAX) this.closed.length = CLOSED_MAX
+    }
     this.events.onTabEvent(id, { type: 'closed' })
+    this.events.onTabEvent('', { type: 'closed-changed', count: this.closed.length })
+  }
+
+  /** Переоткрыть последний закрытый таб (тот же URL и профиль); null — стек пуст/таб не создался.
+   *  Из стека элемент извлекается только при успешном создании. */
+  reopenLast(): BrowserTabInfo | null {
+    const last = this.closed[0]
+    if (last === undefined) return null
+    const tab = this.create(last.url, last.profileId)
+    if (tab === null) return null
+    this.closed.shift()
+    this.events.onTabEvent('', { type: 'closed-changed', count: this.closed.length })
+    return tab
+  }
+
+  /** Размер стека закрытых табов (для состояния кнопки переоткрытия). */
+  closedCount(): number {
+    return this.closed.length
   }
 
   navigate(id: string, url: string): boolean {
@@ -220,6 +257,7 @@ export class BrowserService {
     const navigated = (url: unknown): void => {
       if (typeof url !== 'string') return
       const info = patch({ url, canGoBack: wc.navigationHistory.canGoBack(), canGoForward: wc.navigationHistory.canGoForward() })
+      this.history?.record(entry.profileId, url)
       this.events.onTabEvent(id, { type: 'navigated', url: info.url, canGoBack: info.canGoBack, canGoForward: info.canGoForward })
     }
     wc.on('did-navigate', (...args: unknown[]) => navigated(args[1]))
@@ -231,6 +269,7 @@ export class BrowserService {
       const title = args[1]
       if (typeof title !== 'string') return
       patch({ title })
+      this.history?.setTitle(entry.profileId, entry.info.url, title)
       this.events.onTabEvent(id, { type: 'title', title })
     })
     wc.on('page-favicon-updated', (...args: unknown[]) => {

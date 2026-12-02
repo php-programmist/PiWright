@@ -18,10 +18,14 @@ interface BrowserState {
   tabs: BrowserTabInfo[]
   activeId: string | null
   error: BrowserError | null
+  /** Размер стека закрытых табов в main (кнопка переоткрытия, Ctrl+Shift+T). */
+  closedCount: number
   toggleOpen: () => void
   setWidth: (width: number) => void
   /** Снапшот списка табов (browserList при монтировании панели). */
   setTabs: (tabs: BrowserTabInfo[]) => void
+  /** Снапшот стека закрытых табов (browserList при монтировании панели). */
+  setClosedCount: (count: number) => void
   setActive: (id: string | null) => void
   setError: (error: BrowserError | null) => void
   /** Применить push-событие таба из main (browser:event). */
@@ -38,9 +42,11 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
   tabs: [],
   activeId: null,
   error: null,
+  closedCount: 0,
   toggleOpen: () => set((state) => ({ open: !state.open })),
   setWidth: (width) => set({ width: Math.min(Math.max(width, 280), window.innerWidth - 560) }),
   setTabs: (tabs) => set({ tabs }),
+  setClosedCount: (closedCount) => set({ closedCount }),
   setActive: (activeId) => set({ activeId }),
   setError: (error) => set({ error }),
   applyEvent: (tabId, event) => {
@@ -54,6 +60,9 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
         set({ tabs: remaining, activeId: activeId === tabId ? null : activeId, error: null })
         break
       }
+      case 'closed-changed':
+        set({ closedCount: event.count })
+        break
       case 'navigated':
         set({ tabs: patchTab(tabs, tabId, { url: event.url, canGoBack: event.canGoBack, canGoForward: event.canGoForward }) })
         break

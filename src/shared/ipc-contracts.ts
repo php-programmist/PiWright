@@ -905,6 +905,8 @@ export interface BrowserTabInfo {
   loading: boolean
   canGoBack: boolean
   canGoForward: boolean
+  /** Профиль (партиция) таба — определяет, чью историю искать. */
+  profileId: string
 }
 
 /** Событие таба браузера: renderer обновляет стор табов из этих сообщений. */
@@ -917,6 +919,8 @@ export type BrowserTabEvent =
   | { type: 'loading'; loading: boolean }
   | { type: 'failed'; description: string }
   | { type: 'closed' }
+  /** Глобальное (tabId ''): изменился стек закрытых табов (count доступен для переоткрытия). */
+  | { type: 'closed-changed'; count: number }
 
 export interface BrowserEventMessage {
   tabId: string
@@ -934,6 +938,20 @@ export interface BrowserTabResult extends BrowserOpResult {
 
 export interface BrowserListResult extends BrowserOpResult {
   tabs: BrowserTabInfo[]
+  /** Размер стека закрытых табов (кнопка переоткрытия). */
+  closedCount: number
+}
+
+/** Визит в журнале истории браузера (per-profile, новейшие первыми). */
+export interface BrowserHistoryEntry {
+  url: string
+  title: string
+  /** Время визита (epoch ms). */
+  ts: number
+}
+
+export interface BrowserHistoryResult extends BrowserOpResult {
+  visits: BrowserHistoryEntry[]
 }
 
 export type TerminalProfileId = 'powershell' | 'cmd' | 'gitbash' | 'wsl' | 'ssh' | 'bash' | 'zsh' | 'fish'
@@ -1664,6 +1682,10 @@ export interface PiWrightApi {
   browserSetBounds(id: string, rect: BrowserRect): void
   /** Список живых табов (после перезагрузки renderer'а табы в main остаются). */
   browserList(): Promise<BrowserListResult>
+  /** Поиск по журналу визитов профиля: подстрока в url/title, пустой запрос — недавние. */
+  browserHistorySearch(profileId: string, query: string, limit?: number): Promise<BrowserHistoryResult>
+  /** Переоткрыть последний закрытый таб (стек в main, в рамках запуска приложения). */
+  browserReopen(): Promise<BrowserTabResult>
   onBrowserEvent(cb: (message: BrowserEventMessage) => void): () => void
   onPiEvent(cb: (message: PiEventMessage) => void): () => void
   onPiStatus(cb: (status: PiStatus) => void): () => void
@@ -1883,6 +1905,8 @@ export const BROWSER_FORWARD_CHANNEL = 'browser:forward'
 export const BROWSER_RELOAD_CHANNEL = 'browser:reload'
 export const BROWSER_SET_BOUNDS_CHANNEL = 'browser:set-bounds'
 export const BROWSER_LIST_CHANNEL = 'browser:list'
+export const BROWSER_HISTORY_SEARCH_CHANNEL = 'browser:history-search'
+export const BROWSER_REOPEN_CHANNEL = 'browser:reopen'
 export const BROWSER_EVENT_CHANNEL = 'browser:event'
 export const TERM_DATA_CHANNEL = 'term:data'
 export const TERM_EXIT_CHANNEL = 'term:exit'

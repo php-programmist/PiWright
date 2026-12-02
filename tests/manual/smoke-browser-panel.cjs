@@ -145,6 +145,68 @@ const { chromium } = require('playwright-core')
   })
   log('no horizontal overflow', overflow.doc <= 1 && overflow.panel <= 1, JSON.stringify(overflow))
 
+  // 16. История: визит записывается, попап из адресной строки показывает его
+  const stamp = Date.now()
+  const histUrl = `https://example.org/?piwright-smoke=${stamp}`
+  await p.fill('[data-testid="browser-url"]', histUrl)
+  await p.press('[data-testid="browser-url"]', 'Enter')
+  await p.waitForFunction((u) => {
+    const el = document.querySelector('[data-testid="browser-url"]')
+    return el instanceof HTMLInputElement && el.value.includes('piwright-smoke')
+  }, null, histUrl, { timeout: 10000 })
+  await p.locator('[data-testid="browser-history-btn"]').click()
+  await p.waitForSelector('[data-testid="browser-history"]', { timeout: 5000 })
+  await p.waitForSelector(`[data-testid="browser-history-item"][title="${histUrl}"]`, { timeout: 5000 })
+  log('visit recorded and shown in history popup', true)
+
+  // 17. Поиск по подстроке фильтрует; пустой результат — заглушка
+  await p.fill('[data-testid="browser-history-search"]', `piwright-smoke=${stamp}`)
+  await p.waitForFunction(
+    () => document.querySelectorAll('[data-testid="browser-history-item"]').length === 1,
+    null,
+    { timeout: 5000 }
+  )
+  log('history search filters by substring', true)
+  await p.fill('[data-testid="browser-history-search"]', 'no-such-entry-xyz')
+  await p.waitForSelector('.browser-history-empty', { timeout: 5000 })
+  log('history search empty state', true)
+  const popupOverflow = await p.evaluate(() => {
+    const panel = document.querySelector('[data-testid="browser-panel"]')
+    return panel === null ? 0 : panel.scrollWidth - panel.clientWidth
+  })
+  log('no overflow with history popup open', popupOverflow <= 1, String(popupOverflow))
+
+  // 18. Клик по элементу истории — переход активного таба на URL
+  await p.fill('[data-testid="browser-url"]', 'example.com')
+  await p.press('[data-testid="browser-url"]', 'Enter')
+  await p.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="browser-url"]')
+    return el instanceof HTMLInputElement && el.value.includes('example.com')
+  }, null, { timeout: 10000 })
+  await p.fill('[data-testid="browser-history-search"]', `piwright-smoke=${stamp}`)
+  await p.waitForSelector('[data-testid="browser-history-item"]', { timeout: 5000 })
+  await p.locator('[data-testid="browser-history-item"]').first().click()
+  await p.waitForFunction(() => {
+    const el = document.querySelector('[data-testid="browser-url"]')
+    return el instanceof HTMLInputElement && el.value.includes('piwright-smoke')
+  }, null, { timeout: 10000 })
+  log('history item click navigates', true)
+
+  // 19. Переоткрытие закрытого таба кнопкой: тот же URL
+  await p.locator('[data-testid="browser-tab"]').first().locator('[data-testid="browser-tab-close"]').click()
+  await p.waitForFunction(() => document.querySelectorAll('[data-testid="browser-tab"]').length === 0, null, { timeout: 5000 })
+  await p.locator('[data-testid="browser-reopen"]').click()
+  await p.waitForFunction(() => document.querySelectorAll('[data-testid="browser-tab"]').length === 1, null, { timeout: 5000 })
+  const reopenedUrl = await p.inputValue('[data-testid="browser-url"]')
+  log('reopen button restores same url', reopenedUrl.includes('piwright-smoke'), reopenedUrl)
+
+  // 20. Ctrl+Shift+T — переоткрытие с клавиатуры
+  await p.locator('[data-testid="browser-tab"]').first().locator('[data-testid="browser-tab-close"]').click()
+  await p.waitForFunction(() => document.querySelectorAll('[data-testid="browser-tab"]').length === 0, null, { timeout: 5000 })
+  await p.keyboard.press('Control+Shift+T')
+  await p.waitForFunction(() => document.querySelectorAll('[data-testid="browser-tab"]').length === 1, null, { timeout: 5000 })
+  log('ctrl+shift+t reopens tab', true)
+
   // Уборка: выключить флаг
   await p.evaluate(() => window.piwright.setSettings({ browserEnabled: false, panels: { browser: { open: false } } }))
   await b.close()
