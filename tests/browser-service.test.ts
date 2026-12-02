@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BrowserService } from '../src/main/browser/browser-service'
 import { BrowserHistoryStore } from '../src/main/browser/browser-history'
+import { BrowserZoomStore } from '../src/main/browser/browser-zoom'
 import type { BrowserEvents, BrowserWindowLike, WebContentsViewLike } from '../src/main/browser/browser-service'
 import type { BrowserRect, BrowserTabEvent } from '../src/shared/ipc-contracts'
 
@@ -55,6 +56,30 @@ class FakeWebContents {
 
   isLoading(): boolean {
     return this.loading
+  }
+
+  muted = false
+  zoomLevel = 0
+  devToolsTarget: unknown = null
+  devToolsMode: string | null = null
+  devToolsClosed = false
+  setAudioMuted(muted: boolean): void {
+    this.muted = muted
+  }
+  getZoomLevel(): number {
+    return this.zoomLevel
+  }
+  setZoomLevel(level: number): void {
+    this.zoomLevel = level
+  }
+  setDevToolsWebContents(devTools: unknown): void {
+    this.devToolsTarget = devTools
+  }
+  openDevTools(options: { mode: 'detach' }): void {
+    this.devToolsMode = options.mode
+  }
+  closeDevTools(): void {
+    this.devToolsClosed = true
   }
 
   setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' | 'allow' }): void {
@@ -111,6 +136,7 @@ function harness(opts: { withWindow?: boolean } = {}) {
     onTabEvent: (id, event) => events.push({ id, event })
   }
   const history = new BrowserHistoryStore(mkdtempSync(join(tmpdir(), 'piwright-browser-service-')))
+  const zoom = new BrowserZoomStore(join(tmpdir(), `piwright-browser-zoom-${Math.random().toString(36).slice(2)}.json`))
   const service = new BrowserService(
     sink,
     opts.withWindow === false ? () => null : () => win,
@@ -119,9 +145,10 @@ function harness(opts: { withWindow?: boolean } = {}) {
       views.push(view)
       return view
     },
-    history
+    history,
+    zoom
   )
-  return { service, win, events, views, history }
+  return { service, win, events, views, history, zoom }
 }
 
 describe('BrowserService', () => {
@@ -182,11 +209,11 @@ describe('BrowserService', () => {
     const wc = views[0].webContents
     wc.emit('page-title-updated', {}, 'Example')
     wc.emit('page-favicon-updated', {}, ['https://example.com/a.png', 'https://example.com/b.png'])
-    wc.emit('audio-state-changed', {}, true)
+    wc.emit('audio-state-changed', {}, true, false)
     expect(events.slice(1)).toEqual([
       { id: events[0].id, event: { type: 'title', title: 'Example' } },
       { id: events[0].id, event: { type: 'favicon', url: 'https://example.com/b.png' } },
-      { id: events[0].id, event: { type: 'audio', audible: true } }
+      { id: events[0].id, event: { type: 'audio', audible: true, muted: false } }
     ])
     const info = service.list()[0]
     expect(info.title).toBe('Example')
@@ -263,6 +290,111 @@ describe('BrowserService', () => {
     expect(service.activate('nope')).toBe(false)
   })
 
+  it('toggleDevTools docks a devtools view over the tab and toggles it off again', () => {
+    const { service, win, views, events } = harness()
+    const tab = service.create('https://example.com')!
+    service.activate(tab.id)
+    expect(service.toggleDevTools(tab.id)).toBe(true)
+    const devView = views[1]
+    expect(devView.partition).toBe('persist:browser-default')
+    expect(views[0].webContents.devToolsTarget).toBe(devView.webContents)
+    expect(views[0].webContents.devToolsMode).toBe('detach')
+    expect(win.added).toEqual([views[0], devView])
+    expect(service.list()[0].devToolsOpen).toBe(true)
+    expect(events[1].event).toEqual({ type: 'devtools', open: true })
+    service.setDevToolsBounds({ x: 300.4, y: 400, width: 420, height: 240 })
+    expect(devView.bounds).toEqual({ x: 300, y: 400, width: 420, height: 240 })
+    expect(service.toggleDevTools(tab.id)).toBe(false)
+    expect(win.removed).toContain(devView)
+    expect(views[0].webContents.devToolsClosed).toBe(true)
+    expect(devView.webContents.closed).toBe(true)
+    expect(service.list()[0].devToolsOpen).toBe(false)
+    expect(events[2].event).toEqual({ type: 'devtools', open: false })
+    expect(service.toggleDevTools('nope')).toBeNull()
+  })
+
+  it('reopening devtools builds a fresh dock view with the stored bounds', () => {
+    const { service, views } = harness()
+    const tab = service.create('https://example.com')!
+    service.activate(tab.id)
+    service.toggleDevTools(tab.id)
+    service.setDevToolsBounds({ x: 10.6, y: 20, width: 300, height: 180 })
+    service.toggleDevTools(tab.id)
+    expect(views[1].webContents.closed).toBe(true)
+    expect(service.toggleDevTools(tab.id)).toBe(true)
+    expect(views).toHaveLength(3)
+    expect(views[2].bounds).toEqual({ x: 11, y: 20, width: 300, height: 180 })
+    expect(views[0].webContents.devToolsTarget).toBe(views[2].webContents)
+  })
+
+  it('closing the browser panel keeps the dock and reattaches the same view', () => {
+    const { service, win, views } = harness()
+    const tab = service.create('https://example.com')!
+    service.activate(tab.id)
+    service.toggleDevTools(tab.id)
+    service.activate(null)
+    expect(win.removed).toEqual([views[0], views[1]])
+    service.activate(tab.id)
+    expect(win.added).toEqual([views[0], views[1], views[0], views[1]])
+    expect(views).toHaveLength(2)
+    expect(service.list()[0].devToolsOpen).toBe(true)
+  })
+
+  it('switching tabs retargets the open devtools dock to the new tab', () => {
+    const { service, win, views, events } = harness()
+    const a = service.create('https://a.example')!
+    const b = service.create('https://b.example')!
+    service.activate(a.id)
+    service.toggleDevTools(a.id)
+    service.activate(b.id)
+    expect(win.added).toEqual([views[0], views[2], views[1], views[3]])
+    expect(win.removed).toEqual([views[0], views[2]])
+    expect(views).toHaveLength(4)
+    expect(views[0].webContents.devToolsClosed).toBe(true)
+    expect(views[2].webContents.closed).toBe(true)
+    expect(views[1].webContents.devToolsTarget).toBe(views[3].webContents)
+    expect(service.list().find((tab) => tab.id === a.id)!.devToolsOpen).toBe(false)
+    expect(service.list().find((tab) => tab.id === b.id)!.devToolsOpen).toBe(true)
+    expect(events.filter((e) => e.event.type === 'devtools')).toEqual([
+      { id: a.id, event: { type: 'devtools', open: true } },
+      { id: a.id, event: { type: 'devtools', open: false } },
+      { id: b.id, event: { type: 'devtools', open: true } }
+    ])
+  })
+
+  it('a late devtools-closed from the previously inspected tab keeps the new dock', () => {
+    const { service, views } = harness()
+    const a = service.create('https://a.example')!
+    const b = service.create('https://b.example')!
+    service.activate(a.id)
+    service.toggleDevTools(a.id)
+    service.activate(b.id)
+    views[0].webContents.emit('devtools-closed', {})
+    expect(views[3].webContents.closed).toBe(false)
+    expect(service.list().find((tab) => tab.id === b.id)!.devToolsOpen).toBe(true)
+  })
+
+  it('closing the inspected tab closes the devtools dock', () => {
+    const { service, views, events } = harness()
+    const tab = service.create('https://example.com')!
+    service.toggleDevTools(tab.id)
+    service.close(tab.id)
+    expect(views[0].webContents.closed).toBe(true)
+    expect(views[1].webContents.closed).toBe(true)
+    expect(events.filter((e) => e.event.type === 'devtools')).toHaveLength(2)
+  })
+
+  it('devtools-closed from the inspected page detaches the dock', () => {
+    const { service, win, views } = harness()
+    const tab = service.create('https://example.com')!
+    service.activate(tab.id)
+    service.toggleDevTools(tab.id)
+    views[0].webContents.emit('devtools-closed', {})
+    expect(win.removed).toContain(views[1])
+    expect(views[1].webContents.closed).toBe(true)
+    expect(service.list()[0].devToolsOpen).toBe(false)
+  })
+
   it('navigate/back/forward/reload reach the webContents and report unknown tabs', () => {
     const { service, views } = harness()
     const tab = service.create('https://example.com')!
@@ -273,6 +405,77 @@ describe('BrowserService', () => {
     expect(service.reload(tab.id)).toBe(true)
     expect(service.navigate('nope', 'https://x')).toBe(false)
     expect(service.back('nope')).toBe(false)
+  })
+
+  it('toggleMute flips the flag on webContents and in the snapshot', () => {
+    const { service, views, events } = harness()
+    const tab = service.create('https://example.com')!
+    expect(service.toggleMute(tab.id)).toBe(true)
+    expect(views[0].webContents.muted).toBe(true)
+    expect(service.list()[0].muted).toBe(true)
+    expect(events[1].event).toEqual({ type: 'audio', audible: false, muted: true })
+    expect(service.toggleMute(tab.id)).toBe(true)
+    expect(views[0].webContents.muted).toBe(false)
+    expect(service.toggleMute('nope')).toBe(false)
+  })
+
+  it('audio-state-changed keeps the muted flag from the event args', () => {
+    const { service, views } = harness()
+    service.create('https://example.com')
+    views[0].webContents.emit('audio-state-changed', {}, true, true)
+    expect(service.list()[0].audio).toBe(true)
+    expect(service.list()[0].muted).toBe(true)
+  })
+
+  it('setZoomLevel snaps to the chrome ladder, persists per origin and emits zoom', () => {
+    const { service, views, events, zoom } = harness()
+    const tab = service.create('https://example.com')!
+    expect(service.setZoomLevel(tab.id, 1)).toBe(1)
+    expect(views[0].webContents.zoomLevel).toBe(1)
+    expect(zoom.getZoomLevel('default', 'https://example.com')).toBe(1)
+    expect(service.list()[0].zoomLevel).toBe(1)
+    expect(events[1].event).toEqual({ type: 'zoom', level: 1 })
+    expect(service.setZoomLevel(tab.id, 99)).toBe(10)
+    expect(service.setZoomLevel(tab.id, -99)).toBe(-7)
+    expect(service.setZoomPercent(tab.id, 150)).toBe(5)
+    expect(service.setZoomPercent(tab.id, 100)).toBe(0)
+    expect(service.setZoomLevel('nope', 1)).toBeNull()
+  })
+
+  it('navigation applies the stored per-origin zoom level', () => {
+    const { service, views, events } = harness()
+    const tab = service.create('https://example.com')!
+    service.setZoomLevel(tab.id, 1)
+    service.navigate(tab.id, 'https://other.example')
+    views[0].webContents.emit('did-navigate', {}, 'https://other.example')
+    expect(views[0].webContents.zoomLevel).toBe(0)
+    service.navigate(tab.id, 'https://example.com/again')
+    views[0].webContents.emit('did-navigate', {}, 'https://example.com/again')
+    expect(views[0].webContents.zoomLevel).toBe(1)
+    expect(service.list()[0].zoomLevel).toBe(1)
+    expect(events.at(-2)!.event).toEqual({ type: 'zoom', level: 1 })
+  })
+
+  it('zoomStep moves along the ladder (in/out/reset)', () => {
+    const { service } = harness()
+    const tab = service.create('https://example.com')!
+    expect(service.zoomStep(tab.id, 'in')).toBe(1)
+    expect(service.zoomStep(tab.id, 'in')).toBe(2)
+    expect(service.zoomStep(tab.id, 'out')).toBe(1)
+    expect(service.zoomStep(tab.id, 'reset')).toBe(0)
+    expect(service.zoomStep('nope', 'in')).toBeNull()
+  })
+
+  it('zoom set before the first navigation is stored when the tab reaches an origin', () => {
+    const { service, views, zoom } = harness()
+    const tab = service.create('about:blank')!
+    expect(service.setZoomPercent(tab.id, 161)).toBe(5)
+    expect(zoom.getZoomLevel('default', 'https://example.com')).toBe(0)
+    service.navigate(tab.id, 'https://example.com')
+    views[0].webContents.emit('did-navigate', {}, 'https://example.com')
+    expect(zoom.getZoomLevel('default', 'https://example.com')).toBe(5)
+    expect(views[0].webContents.zoomLevel).toBe(5)
+    expect(service.list()[0].zoomLevel).toBe(5)
   })
 
   it('close detaches, destroys the webContents and emits closed', () => {

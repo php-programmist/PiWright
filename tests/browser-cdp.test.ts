@@ -70,6 +70,29 @@ class FakeWebContents {
   }
 
   navigationHistory = { canGoBack: (): boolean => false, canGoForward: (): boolean => false }
+  muted = false
+  zoomLevel = 0
+  devToolsTarget: unknown = null
+  devToolsMode: string | null = null
+  devToolsClosed = false
+  setAudioMuted(muted: boolean): void {
+    this.muted = muted
+  }
+  getZoomLevel(): number {
+    return this.zoomLevel
+  }
+  setZoomLevel(level: number): void {
+    this.zoomLevel = level
+  }
+  setDevToolsWebContents(devTools: unknown): void {
+    this.devToolsTarget = devTools
+  }
+  openDevTools(options: { mode: 'detach' }): void {
+    this.devToolsMode = options.mode
+  }
+  closeDevTools(): void {
+    this.devToolsClosed = true
+  }
   openHandler: ((details: { url: string }) => { action: 'deny' | 'allow' }) | null = null
   setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' | 'allow' }): void {
     this.openHandler = handler
