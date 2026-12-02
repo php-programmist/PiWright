@@ -74,7 +74,8 @@ export const DEFAULT_SETTINGS: Settings = {
   sshServers: [],
   projectDbConnections: {},
   projectDeployTargets: {},
-  projectBrowserProfiles: {}
+  projectBrowserProfiles: {},
+  projectGitRepos: {}
 }
 
 /** Границы размера шрифта чата (санитайзер settings:set). */
@@ -308,7 +309,8 @@ const PROJECT_SETTING_SPECS = [
   { settings: 'pinnedBranches', flat: 'pinnedBranches', prefixed: false },
   { settings: 'projectDbConnections', flat: 'dbConnections', prefixed: false },
   { settings: 'projectDeployTargets', flat: 'deployTargets', prefixed: false },
-  { settings: 'projectBrowserProfiles', flat: 'browserProfile', prefixed: false }
+  { settings: 'projectBrowserProfiles', flat: 'browserProfile', prefixed: false },
+  { settings: 'projectGitRepos', flat: 'gitRepo', prefixed: false }
 ] as const
 
 const KANBAN_SETTING_SPECS = [
@@ -493,6 +495,7 @@ export class SettingsService {
     merged.projectDbConnections = { ...this.global.projectDbConnections }
     merged.projectDeployTargets = { ...this.global.projectDeployTargets }
     merged.projectBrowserProfiles = { ...this.global.projectBrowserProfiles }
+    merged.projectGitRepos = { ...this.global.projectGitRepos }
     for (const { key, project } of fileProjectsOf(this.global.projects)) {
       const ps = this.projectStore.read(key, project.dir)
       if (ps.expanded !== undefined) merged.expandedProjects[key] = ps.expanded
@@ -510,6 +513,7 @@ export class SettingsService {
       if (ps.dbConnections !== undefined) merged.projectDbConnections[key] = ps.dbConnections
       if (ps.deployTargets !== undefined) merged.projectDeployTargets[key] = ps.deployTargets
       if (ps.browserProfile !== undefined) merged.projectBrowserProfiles[key] = ps.browserProfile
+      if (ps.gitRepo !== undefined) merged.projectGitRepos[key] = ps.gitRepo
     }
     return merged
   }

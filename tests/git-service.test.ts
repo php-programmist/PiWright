@@ -401,19 +401,21 @@ describe('GitService with a nested repository (bug 8)', () => {
     rmSync(outer, { recursive: true, force: true })
   })
 
-  it('status merges entries of the nested repository with prefixed paths', async () => {
+  it('status returns entries of the selected repository only (no nested merge)', async () => {
     writeFileSync(join(outer, 'root.txt'), 'changed')
     writeFileSync(join(outer, 'spec', 'inner.txt'), 'changed')
     writeFileSync(join(outer, 'spec', 'new.txt'), 'new')
-    const result = await git.status(project)
-    expect(result.ok).toBe(true)
-    const paths = result.status?.entries.map((e) => [e.path, e.repoRoot])
-    expect(paths).toContainEqual(['root.txt', undefined])
+    const root = await git.status(project)
+    expect(root.ok).toBe(true)
+    const rootPaths = root.status?.entries.map((e) => e.path)
+    expect(rootPaths).toContainEqual('root.txt')
+    expect(rootPaths?.some((p) => p.startsWith('spec'))).toBe(false)
+    const nested = await git.status(project, 'spec')
+    expect(nested.ok).toBe(true)
+    const paths = nested.status?.entries.map((e) => [e.path, e.repoRoot])
     expect(paths).toContainEqual(['spec/inner.txt', join(outer, 'spec')])
     expect(paths).toContainEqual(['spec/new.txt', join(outer, 'spec')])
-    // схлопнутая untracked-запись внешнего git на вложенный репо отфильтрована
-    // (путь приходит и без слэша, и с хвостовым `spec/`)
-    expect(paths?.some(([path]) => path === 'spec' || path === 'spec/')).toBe(false)
+    expect(nested.status?.branch).toBe('main')
   })
 
   it('fileDiff routes to the nested repository', async () => {
@@ -425,16 +427,17 @@ describe('GitService with a nested repository (bug 8)', () => {
 
   it('stage, unstage and commit route to the nested repository', async () => {
     expect((await git.stage(project, ['spec/new.txt', 'root.txt'])).ok).toBe(true)
-    let status = await git.status(project)
+    let status = await git.status(project, 'spec')
     expect(status.status?.entries.find((e) => e.path === 'spec/new.txt')).toMatchObject({ index: 'A' })
+    status = await git.status(project)
     expect(status.status?.entries.find((e) => e.path === 'root.txt')).toMatchObject({ index: 'M' })
 
     expect((await git.unstage(project, ['root.txt'])).ok).toBe(true)
     status = await git.status(project)
     expect(status.status?.entries.find((e) => e.path === 'root.txt')).toMatchObject({ index: '.' })
 
-    expect((await git.commit(project, 'nested commit')).ok).toBe(true)
-    status = await git.status(project)
+    expect((await git.commit(project, 'nested commit', false, 'spec')).ok).toBe(true)
+    status = await git.status(project, 'spec')
     expect(status.status?.entries.find((e) => e.path === 'spec/new.txt')).toBeUndefined()
     const log = execSync('git log --oneline -n 1', { cwd: join(outer, 'spec'), encoding: 'utf8' })
     expect(log).toContain('nested commit')
@@ -444,7 +447,7 @@ describe('GitService with a nested repository (bug 8)', () => {
     writeFileSync(join(outer, 'spec', 'extra.txt'), 'amended-nested')
     await git.stage(project, ['spec/extra.txt'])
     const before = await git.log(project, 0, { all: true, repo: 'spec' })
-    expect((await git.commit(project, 'nested amended', true)).ok).toBe(true)
+    expect((await git.commit(project, 'nested amended', true, 'spec')).ok).toBe(true)
     const after = await git.log(project, 0, { all: true, repo: 'spec' })
     expect(after.entries[0]?.subject).toBe('nested amended')
     expect(after.entries.length).toBe(before.entries.length)
@@ -506,6 +509,108 @@ describe('GitService with a nested repository (bug 8)', () => {
     expect((await git.cherryPick(project, hash, 'spec')).ok).toBe(true)
     const log = execSync('git log --oneline -n 1', { cwd: join(outer, 'spec'), encoding: 'utf8' })
     expect(log).toContain('cherry-me')
+  })
+})
+
+describe('GitService without a root repository (repos only in child folders)', () => {
+  let outer: string
+  let project: ProjectEntry
+  let svc: GitService
+
+  function gitIn(dir: string, command: string): void {
+    execSync(command, { cwd: dir, stdio: 'pipe' })
+  }
+
+  function makeRepo(dir: string, file: string, content: string): void {
+    mkdirSync(dir, { recursive: true })
+    gitIn(dir, 'git init -q -b main')
+    gitIn(dir, 'git config user.email test@test')
+    gitIn(dir, 'git config user.name test')
+    writeFileSync(join(dir, file), content)
+    gitIn(dir, 'git add .')
+    gitIn(dir, 'git commit -q -m init')
+  }
+
+  beforeAll(() => {
+    outer = mkdtempSync(join(tmpdir(), 'piwright-git-noroot-'))
+    project = { kind: 'native', dir: outer }
+    svc = new GitService(() => settings)
+    makeRepo(join(outer, 'spec'), 'inner.txt', 'inner')
+    makeRepo(join(outer, 'app'), 'main.ts', 'app')
+    writeFileSync(join(outer, 'readme.txt'), 'not in any repo')
+  }, 30_000)
+
+  afterAll(() => {
+    rmSync(outer, { recursive: true, force: true })
+  })
+
+  it('status fails at the project root and works for a child repository', async () => {
+    const root = await svc.status(project)
+    expect(root.ok).toBe(false)
+    expect(root.error).toContain('not a git repository')
+    writeFileSync(join(outer, 'spec', 'inner.txt'), 'changed')
+    writeFileSync(join(outer, 'spec', 'new.txt'), 'new')
+    const nested = await svc.status(project, 'spec')
+    expect(nested.ok).toBe(true)
+    const paths = nested.status?.entries.map((e) => [e.path, e.repoRoot])
+    expect(paths).toContainEqual(['spec/inner.txt', join(outer, 'spec')])
+    expect(paths).toContainEqual(['spec/new.txt', join(outer, 'spec')])
+    expect(nested.status?.branch).toBe('main')
+  })
+
+  it('repos lists only the child repositories', async () => {
+    const result = await svc.repos(project)
+    expect(result.ok).toBe(true)
+    expect(result.repos.map((r) => [r.rel, r.name]).sort()).toEqual([
+      ['app', 'app'],
+      ['spec', 'spec']
+    ])
+  })
+
+  it('stage, fileDiff, discard and commit work against a child repository', async () => {
+    expect((await svc.stage(project, ['spec/new.txt'])).ok).toBe(true)
+    const diff = await svc.fileDiff(project, 'spec/inner.txt')
+    expect(diff.ok).toBe(true)
+    expect(diff.original).toBe('inner')
+    expect(diff.modified).toBe('changed')
+    // untracked удаляется с диска, tracked откатывается к HEAD
+    expect((await svc.discard(project, ['spec/new.txt', 'spec/inner.txt'])).ok).toBe(true)
+    const status = await svc.status(project, 'spec')
+    expect(status.status?.entries.length).toBe(0)
+    writeFileSync(join(outer, 'app', 'main.ts'), 'changed-app')
+    expect((await svc.stage(project, ['app/main.ts'])).ok).toBe(true)
+    expect((await svc.commit(project, 'app commit', false, 'app')).ok).toBe(true)
+    const log = execSync('git log --oneline -n 1', { cwd: join(outer, 'app'), encoding: 'utf8' })
+    expect(log).toContain('app commit')
+  })
+
+  it('pushCommits lists branch commits without upstream and after push is empty', async () => {
+    const bare = mkdtempSync(join(tmpdir(), 'piwright-git-bare-'))
+    gitIn(bare, 'git init -q --bare -b main')
+    gitIn(join(outer, 'spec'), `git remote add origin "${bare}"`)
+    const before = await svc.pushCommits(project, 'spec')
+    expect(before.ok).toBe(true)
+    expect(before.commits.some((c) => c.subject === 'init')).toBe(true)
+    expect((await svc.push(project, 'spec')).ok).toBe(true)
+    const after = await svc.pushCommits(project, 'spec')
+    expect(after.ok).toBe(true)
+    expect(after.commits.length).toBe(0)
+    rmSync(bare, { recursive: true, force: true })
+  })
+
+  it('generateCommitMessage reports no staged changes without a pi call', async () => {
+    const result = await svc.generateCommitMessage(project, 'spec')
+    expect(result.ok).toBe(false)
+    expect(result.error).toBe('No staged changes')
+  })
+
+  it('branchSync and branches read the child repository', async () => {
+    gitIn(join(outer, 'app'), 'git branch feature-app')
+    const sync = await svc.branchSync(project, 'app')
+    expect(sync.ok).toBe(true)
+    expect(sync.branches.map((b) => b.name)).toContain('feature-app')
+    expect((await svc.branches(project, false)).branches).toEqual([])
+    expect((await svc.branches(project, false, 'app')).branches).toContain('feature-app')
   })
 })
 

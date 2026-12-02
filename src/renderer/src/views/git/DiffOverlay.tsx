@@ -52,7 +52,7 @@ export function DiffOverlay({ tab }: { tab: ProjectTab }): React.JSX.Element | n
         if (!cancelled) setContextFiles(r.ok ? r.files.map((f) => f.path) : null)
       })
     } else {
-      void window.piwright.gitStatus(tab.project).then((r) => {
+      void window.piwright.gitStatus(tab.project, repo ?? undefined).then((r) => {
         if (!cancelled) setContextFiles(r.ok && r.status !== null ? r.status.entries.map((e) => e.path) : null)
       })
     }

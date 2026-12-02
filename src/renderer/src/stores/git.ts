@@ -1,8 +1,17 @@
 import { create } from 'zustand'
-import type { GitBranchSync, GitCheckoutMode, GitSequencerState, GitStatus, ProjectEntry } from '../../../shared/ipc-contracts'
+import type {
+  GitBranchSync,
+  GitCheckoutMode,
+  GitPushCommit,
+  GitRepoInfo,
+  GitSequencerState,
+  GitStatus,
+  ProjectEntry
+} from '../../../shared/ipc-contracts'
+import { setProjectGitRepo } from '../../../shared/git-repos'
 import { parseCheckoutBlockedFiles } from '../../../shared/checkout-problem'
 import { confirmDialog } from '../lib/confirm'
-import { projectKey } from './sessions'
+import { projectKey, useSessionsStore } from './sessions'
 
 /** Диалог «Git Checkout Problem»: чекаут name заблокирован локальными изменениями файлов. */
 interface CheckoutProblemState {
@@ -10,6 +19,8 @@ interface CheckoutProblemState {
   name: string
   files: string[]
   error: string
+  /** Репозиторий операции ('' — корень проекта). */
+  repo: string
 }
 
 /** Состояние git-панели для активного проекта; смена проекта сбрасывает всё, кроме open/width. */
@@ -31,7 +42,9 @@ type GitData = Pick<
   | 'branchSync'
   | 'conflict'
   | 'conflictOpen'
-  | 'groupByRepo'
+  | 'repos'
+  | 'repo'
+  | 'pushCommits'
   | 'checkoutProblem'
 >
 
@@ -61,8 +74,12 @@ interface GitState {
   conflict: { state: GitSequencerState; repoRoot: string | null } | null
   /** Открыт диалог Resolve Conflicts. */
   conflictOpen: boolean
-  /** Группировать изменения по репозиториям (видна только при нескольких репо). */
-  groupByRepo: boolean
+  /** Репозитории проекта (селектор виден, когда их больше одного; '' — корень проекта). */
+  repos: GitRepoInfo[]
+  /** Выбранный репозиторий: rel от корня проекта, '' — сам проект. Персистится в настройках проекта. */
+  repo: string
+  /** Коммиты, которые уйдут при push выбранного репозитория (дропдаун у кнопки Push). */
+  pushCommits: GitPushCommit[]
   /** Неблочный чекаут отклонён локальными изменениями — открыт диалог «Git Checkout Problem». */
   checkoutProblem: CheckoutProblemState | null
   setProject: (project: ProjectEntry | null) => void
@@ -113,7 +130,10 @@ interface GitState {
   setError: (error: string | null) => void
   toggleOpen: () => void
   setWidth: (width: number) => void
-  toggleGroupByRepo: () => void
+  /** Подгрузить список репозиториев и дефолт (персист → корень → первый). */
+  loadRepos: (project: ProjectEntry) => Promise<void>
+  /** Выбрать репозиторий: персист в настройках проекта, сброс выбора, перезагрузка. */
+  setRepo: (project: ProjectEntry, repo: string) => Promise<void>
 }
 
 function resetState(): GitData {
@@ -134,7 +154,9 @@ function resetState(): GitData {
     branchSync: [],
     conflict: null,
     conflictOpen: false,
-    groupByRepo: false,
+    repos: [],
+    repo: '',
+    pushCommits: [],
     checkoutProblem: null
   }
 }
@@ -149,11 +171,11 @@ export const useGitStore = create<GitState>((set, get) => {
 
   /** Провал чекаута: блокировка локальными изменениями — диалог «Git Checkout Problem»,
    *  прочие ошибки — модальный диалог с ошибкой (виден при закрытой Git-панели). */
-  const reportCheckoutFailure = (project: ProjectEntry, name: string, error: string | null): void => {
+  const reportCheckoutFailure = (project: ProjectEntry, name: string, error: string | null, repo: string): void => {
     const message = error ?? 'Checkout failed'
     const files = parseCheckoutBlockedFiles(message)
     if (files !== null) {
-      set({ checkoutProblem: { project, name, files, error: message } })
+      set({ checkoutProblem: { project, name, files, error: message, repo } })
       return
     }
     void confirmDialog({ message, okOnly: true })
@@ -174,11 +196,17 @@ export const useGitStore = create<GitState>((set, get) => {
   refresh: async (project) => {
     if (projectKey(project) !== get().projectKey) return
     set({ loading: true })
-    const [statusResult, branchesResult, syncResult, conflictResult] = await Promise.all([
-      window.piwright.gitStatus(project),
-      window.piwright.gitBranches(project),
-      window.piwright.gitBranchSync(project),
-      window.piwright.gitConflictState(project)
+    // Репозитории ещё не известны (смена проекта) — сначала список + дефолт выбора,
+    // иначе статус уйдёт в корень, которого может не быть.
+    if (get().repos.length === 0) await get().loadRepos(project)
+    if (projectKey(project) !== get().projectKey) return
+    const repo = get().repo.length > 0 ? get().repo : undefined
+    const [statusResult, branchesResult, syncResult, conflictResult, pushResult] = await Promise.all([
+      window.piwright.gitStatus(project, repo),
+      window.piwright.gitBranches(project, false, repo),
+      window.piwright.gitBranchSync(project, repo),
+      window.piwright.gitConflictState(project),
+      window.piwright.gitPushCommits(project, repo)
     ])
     set((state) => ({
       loading: false,
@@ -186,6 +214,7 @@ export const useGitStore = create<GitState>((set, get) => {
       error: statusResult.ok ? state.error : statusResult.error,
       branches: branchesResult.branches,
       branchSync: syncResult.ok ? syncResult.branches : state.branchSync,
+      pushCommits: pushResult.ok ? pushResult.commits : state.pushCommits,
       conflict:
         conflictResult.ok && conflictResult.state !== 'none'
           ? { state: conflictResult.state, repoRoot: conflictResult.repoRoot }
@@ -193,9 +222,38 @@ export const useGitStore = create<GitState>((set, get) => {
     }))
   },
 
+  loadRepos: async (project) => {
+    if (projectKey(project) !== get().projectKey) return
+    const result = await window.piwright.gitRepos(project)
+    if (projectKey(project) !== get().projectKey || !result.ok) return
+    const repos = result.repos
+    // Дефолт выбора (repos пуст → выбор сброшен): сохранённый в настройках проекта →
+    // корень (если он репозиторий) → первый из списка.
+    const saved = useSessionsStore.getState().settings?.projectGitRepos[projectKey(project)]
+    const repo =
+      saved !== undefined && repos.some((r) => r.rel === saved)
+        ? saved
+        : (repos.find((r) => r.rel === '') ?? repos[0])?.rel ?? ''
+    set({ repos, repo })
+  },
+
+  setRepo: async (project, repo) => {
+    if (projectKey(project) !== get().projectKey || get().repo === repo) return
+    set({ repo, status: null, selectedPath: null, diff: null, commitHash: null, pushCommits: [] })
+    // Персист в настройках проекта (переживает перезапуск; панель и шапка читают один стор).
+    const sessions = useSessionsStore.getState()
+    if (sessions.settings !== null) {
+      const saved = await window.piwright
+        .setSettings(setProjectGitRepo(sessions.settings, projectKey(project), repo.length > 0 ? repo : null))
+        .catch(() => null)
+      if (saved !== null) sessions.setSettings(saved)
+    }
+    await get().refresh(project)
+  },
+
   refreshStatus: async (project, silent = false) => {
     if (projectKey(project) !== get().projectKey) return
-    const result = await window.piwright.gitStatus(project)
+    const result = await window.piwright.gitStatus(project, get().repo.length > 0 ? get().repo : undefined)
     set((state) => {
       if (!result.ok) return silent ? state : { error: result.error }
       return { status: result.status }
@@ -204,7 +262,7 @@ export const useGitStore = create<GitState>((set, get) => {
 
   refreshBranchSync: async (project) => {
     if (projectKey(project) !== get().projectKey) return
-    const result = await window.piwright.gitBranchSync(project)
+    const result = await window.piwright.gitBranchSync(project, get().repo.length > 0 ? get().repo : undefined)
     if (result.ok) set({ branchSync: result.branches })
   },
 
@@ -270,10 +328,12 @@ export const useGitStore = create<GitState>((set, get) => {
     const message = get().message.trim()
     if (message.length === 0) return
     const amend = get().amend
+    const repo = get().repo.length > 0 ? get().repo : undefined
     set({ busy: true, error: null })
-    const result = await window.piwright.gitCommit(project, message, amend)
+    const result = await window.piwright.gitCommit(project, message, amend, repo)
     if (result.ok) {
-      const status = await window.piwright.gitStatus(project)
+      const repoArg = get().repo.length > 0 ? get().repo : undefined
+      const status = await window.piwright.gitStatus(project, repoArg)
       const stillThere = status.ok && status.status !== null && status.status.entries.some((e) => e.path === get().selectedPath)
       set({ busy: false, message: '', amend: false, status: status.ok ? status.status : get().status })
       if (!stillThere) get().closeFile()
@@ -288,34 +348,29 @@ export const useGitStore = create<GitState>((set, get) => {
       return
     }
     set({ amend: true })
-    // Префилл сообщением HEAD репозитория первого staged-файла (при мульти-репо амендят каждый).
-    const entries = get().status?.entries ?? []
-    const first = entries.find((e) => e.index !== '.')
-    const repo =
-      first?.repoRoot !== undefined && first.repoRoot.startsWith(project.dir)
-        ? first.repoRoot.slice(project.dir.length).replace(/^[\\/]+/, '') || undefined
-        : undefined
+    // Префилл сообщением HEAD выбранного репозитория.
+    const repo = get().repo.length > 0 ? get().repo : undefined
     const result = await window.piwright.gitHeadMessage(project, repo)
     if (get().amend && result.ok && result.message.length > 0) set({ message: result.message })
   },
 
   push: async (project) => {
     set({ busy: true, error: null })
-    const result = await window.piwright.gitPush(project)
+    const result = await window.piwright.gitPush(project, get().repo.length > 0 ? get().repo : undefined)
     set({ busy: false, error: result.ok ? null : result.error })
     if (result.ok) await get().refresh(project)
   },
 
   pushBranch: async (project, branch, forceWithLease) => {
     set({ busy: true, error: null })
-    const result = await window.piwright.gitPushBranch(project, branch, forceWithLease)
+    const result = await window.piwright.gitPushBranch(project, branch, forceWithLease, get().repo.length > 0 ? get().repo : undefined)
     set({ busy: false, error: result.ok ? null : result.error })
     if (result.ok) await get().refresh(project)
   },
 
   pullBranch: async (project, branch, mode) => {
     set({ busy: true, error: null })
-    const result = await window.piwright.gitPullBranch(project, branch, mode)
+    const result = await window.piwright.gitPullBranch(project, branch, mode, get().repo.length > 0 ? get().repo : undefined)
     set({ busy: false, error: result.ok ? null : result.error })
     if (result.ok) await get().refresh(project)
     else await afterOpFailure(project)
@@ -323,7 +378,7 @@ export const useGitStore = create<GitState>((set, get) => {
 
   rebase: async (project, onto) => {
     set({ busy: true, error: null })
-    const result = await window.piwright.gitRebase(project, onto)
+    const result = await window.piwright.gitRebase(project, onto, get().repo.length > 0 ? get().repo : undefined)
     set({ busy: false, error: result.ok ? null : result.error })
     if (result.ok) await get().refresh(project)
     else await afterOpFailure(project)
@@ -331,7 +386,8 @@ export const useGitStore = create<GitState>((set, get) => {
 
   checkoutRebase: async (project, branch, onto) => {
     set({ busy: true, error: null })
-    const result = await window.piwright.gitCheckoutRebase(project, branch, onto)
+    const repo = get().repo.length > 0 ? get().repo : undefined
+    const result = await window.piwright.gitCheckoutRebase(project, branch, onto, repo)
     set({ busy: false, error: result.ok ? null : result.error })
     if (result.ok) {
       get().closeFile()
@@ -383,10 +439,11 @@ export const useGitStore = create<GitState>((set, get) => {
 
   checkout: async (project, name, create, startPoint) => {
     set({ busy: true, error: null })
-    const result = await window.piwright.gitCheckout(project, name, create, startPoint)
+    const repo = get().repo.length > 0 ? get().repo : undefined
+    const result = await window.piwright.gitCheckout(project, name, create, startPoint, repo)
     if (!result.ok) {
       set({ busy: false })
-      reportCheckoutFailure(project, name, result.error)
+      reportCheckoutFailure(project, name, result.error, get().repo)
       return
     }
     get().closeFile()
@@ -400,10 +457,17 @@ export const useGitStore = create<GitState>((set, get) => {
     set({ checkoutProblem: null })
     if (mode === 'cancel') return
     set({ busy: true, error: null })
-    const result = await window.piwright.gitCheckout(problem.project, problem.name, false, undefined, undefined, mode)
+    const result = await window.piwright.gitCheckout(
+      problem.project,
+      problem.name,
+      false,
+      undefined,
+      problem.repo.length > 0 ? problem.repo : undefined,
+      mode
+    )
     if (!result.ok) {
       set({ busy: false })
-      reportCheckoutFailure(problem.project, problem.name, result.error)
+      reportCheckoutFailure(problem.project, problem.name, result.error, problem.repo)
       return
     }
     get().closeFile()
@@ -413,21 +477,21 @@ export const useGitStore = create<GitState>((set, get) => {
 
   renameBranch: async (project, oldName, newName) => {
     set({ busy: true, error: null })
-    const result = await window.piwright.gitBranchRename(project, oldName, newName)
+    const result = await window.piwright.gitBranchRename(project, oldName, newName, get().repo.length > 0 ? get().repo : undefined)
     set({ busy: false, error: result.ok ? null : result.error })
     if (result.ok) await get().refresh(project)
   },
 
   deleteBranch: async (project, name) => {
     set({ busy: true, error: null })
-    const result = await window.piwright.gitBranchDelete(project, name)
+    const result = await window.piwright.gitBranchDelete(project, name, get().repo.length > 0 ? get().repo : undefined)
     set({ busy: false, error: result.ok ? null : result.error })
     if (result.ok) await get().refresh(project)
   },
 
   generate: async (project) => {
     set({ generating: true, error: null })
-    const result = await window.piwright.gitGenerateMessage(project)
+    const result = await window.piwright.gitGenerateMessage(project, get().repo.length > 0 ? get().repo : undefined)
     set((state) => ({
       generating: false,
       message: result.ok ? result.message : state.message,
@@ -438,7 +502,6 @@ export const useGitStore = create<GitState>((set, get) => {
   setMessage: (message) => set({ message }),
   setError: (error) => set({ error }),
   toggleOpen: () => set((state) => ({ open: !state.open })),
-  toggleGroupByRepo: () => set((state) => ({ groupByRepo: !state.groupByRepo })),
   setWidth: (width) => set({ width: Math.min(Math.max(width, 280), window.innerWidth - 560) })
   }
 })

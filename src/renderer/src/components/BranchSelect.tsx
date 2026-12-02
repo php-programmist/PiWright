@@ -10,7 +10,7 @@ import { sortBranches } from '../../../shared/pinned-branches'
 import { projectKey, useSessionsStore } from '../stores/sessions'
 import type { ProjectEntry } from '../../../shared/ipc-contracts'
 
-export function BranchSelect({ project, branch, detached }: { project: ProjectEntry; branch: string | null; detached: boolean }): React.JSX.Element {
+export function BranchSelect({ project, branch, detached }: { project: ProjectEntry; branch: string | null; detached: boolean }): React.JSX.Element | null {
   const branches = useGitStore((s) => s.branches)
   const busy = useGitStore((s) => s.busy)
   const checkout = useGitStore((s) => s.checkout)
@@ -34,7 +34,9 @@ export function BranchSelect({ project, branch, detached }: { project: ProjectEn
   const [filter, setFilter] = useState('')
   const [name, setName] = useState('')
 
-  if (branch === null || detached) return <span className="git-branch">detached</span>
+  if (detached) return <span className="git-branch">detached</span>
+  // Ветки берутся из выбранного репозитория; пока статус не загружен (или его нет) — не рисуем ничего.
+  if (branch === null) return null
 
   const close = (): void => {
     setOpen(false)

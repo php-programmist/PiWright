@@ -43,6 +43,7 @@ import {
   GIT_CONFLICT_CONTINUE_CHANNEL,
   GIT_CONFLICT_ABORT_CHANNEL,
   GIT_REBASE_CHANNEL,
+  GIT_PUSH_COMMITS_CHANNEL,
   GIT_CHECKOUT_REBASE_CHANNEL,
   GIT_BRANCH_RENAME_CHANNEL,
   GIT_CHECKOUT_CHANNEL,
@@ -249,6 +250,7 @@ import { CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, mergeDbConnections, mergeExpand
 import type { DeployService } from '../deploy/deploy-service'
 import { mergeProjectTabs } from '../../shared/project-tabs'
 import { mergePinnedBranches } from '../../shared/pinned-branches'
+import { mergeProjectGitRepos } from '../../shared/git-repos'
 import { mergeKanbanCardAttention } from '../../shared/kanban'
 import { chooseAttachment, putAttachment } from '../attachments/attachments'
 import { getSshService } from '../ssh/ssh-service'
@@ -704,6 +706,9 @@ export function registerIpc(
       }
       if (raw['projectBrowserProfiles'] !== null && typeof raw['projectBrowserProfiles'] === 'object' && !Array.isArray(raw['projectBrowserProfiles'])) {
         safe.projectBrowserProfiles = mergeProjectBrowserProfiles(raw['projectBrowserProfiles'])
+      }
+      if (raw['projectGitRepos'] !== null && typeof raw['projectGitRepos'] === 'object' && !Array.isArray(raw['projectGitRepos'])) {
+        safe.projectGitRepos = mergeProjectGitRepos(raw['projectGitRepos'])
       }
       if (raw['notifications'] !== null && typeof raw['notifications'] === 'object' && !Array.isArray(raw['notifications'])) {
         safe.notifications = mergeNotifications(raw['notifications'])
@@ -1406,9 +1411,9 @@ export function registerIpc(
 
   router.handle(SESSION_PENDING_DIALOGS_CHANNEL, () => piHost.pendingDialogs())
 
-  router.handle(GIT_STATUS_CHANNEL, async (project: unknown) => {
+  router.handle(GIT_STATUS_CHANNEL, async (project: unknown, repo: unknown) => {
     if (!isProjectEntry(project)) return { ok: false, error: 'Invalid project', status: null }
-    return git.status(project)
+    return git.status(project, parseRepo(repo))
   })
 
   router.handle(GIT_FILE_DIFF_CHANNEL, async (project: unknown, path: unknown) => {
@@ -1433,12 +1438,12 @@ export function registerIpc(
     return git.discard(project, paths)
   })
 
-  router.handle(GIT_COMMIT_CHANNEL, async (project: unknown, message: unknown, amend: unknown) => {
+  router.handle(GIT_COMMIT_CHANNEL, async (project: unknown, message: unknown, amend: unknown, repo: unknown) => {
     if (!isProjectEntry(project)) return { ok: false, error: 'Invalid project' }
     if (typeof message !== 'string' || message.trim().length === 0) {
       return { ok: false, error: 'Commit message is empty' }
     }
-    return git.commit(project, message, amend === true)
+    return git.commit(project, message, amend === true, parseRepo(repo))
   })
 
   router.handle(GIT_HEAD_MESSAGE_CHANNEL, async (project: unknown, repo: unknown) => {
@@ -1446,33 +1451,38 @@ export function registerIpc(
     return git.headMessage(project, parseRepo(repo))
   })
 
-  router.handle(GIT_PUSH_CHANNEL, async (project: unknown) => {
+  router.handle(GIT_PUSH_CHANNEL, async (project: unknown, repo: unknown) => {
     if (!isProjectEntry(project)) return { ok: false, error: 'Invalid project' }
-    return git.push(project)
+    return git.push(project, parseRepo(repo))
   })
 
-  router.handle(GIT_PUSH_BRANCH_CHANNEL, async (project: unknown, branch: unknown, forceWithLease: unknown) => {
+  router.handle(GIT_PUSH_COMMITS_CHANNEL, async (project: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return { ok: false, error: 'Invalid project', commits: [] }
+    return git.pushCommits(project, parseRepo(repo))
+  })
+
+  router.handle(GIT_PUSH_BRANCH_CHANNEL, async (project: unknown, branch: unknown, forceWithLease: unknown, repo: unknown) => {
     if (!isProjectEntry(project) || typeof branch !== 'string' || typeof forceWithLease !== 'boolean') {
       return { ok: false, error: 'Invalid request' }
     }
-    return git.pushBranch(project, branch, forceWithLease)
+    return git.pushBranch(project, branch, forceWithLease, parseRepo(repo))
   })
 
-  router.handle(GIT_PULL_BRANCH_CHANNEL, async (project: unknown, branch: unknown, mode: unknown) => {
+  router.handle(GIT_PULL_BRANCH_CHANNEL, async (project: unknown, branch: unknown, mode: unknown, repo: unknown) => {
     if (!isProjectEntry(project) || typeof branch !== 'string' || (mode !== 'rebase' && mode !== 'merge' && mode !== 'ff')) {
       return { ok: false, error: 'Invalid request' }
     }
-    return git.pullBranch(project, branch, mode)
+    return git.pullBranch(project, branch, mode, parseRepo(repo))
   })
 
-  router.handle(GIT_BRANCH_SYNC_CHANNEL, async (project: unknown) => {
+  router.handle(GIT_BRANCH_SYNC_CHANNEL, async (project: unknown, repo: unknown) => {
     if (!isProjectEntry(project)) return { ok: false, error: 'Invalid project', branches: [] }
-    return git.branchSync(project)
+    return git.branchSync(project, parseRepo(repo))
   })
 
-  router.handle(GIT_FETCH_CHANNEL, async (project: unknown) => {
+  router.handle(GIT_FETCH_CHANNEL, async (project: unknown, repo: unknown) => {
     if (!isProjectEntry(project)) return { ok: false, error: 'Invalid project' }
-    return git.fetch(project)
+    return git.fetch(project, parseRepo(repo))
   })
 
   router.handle(GIT_LOG_CHANNEL, async (project: unknown, page: unknown, filter: unknown) => {
@@ -1500,9 +1510,9 @@ export function registerIpc(
     return git.commitFileDiff(project, hash, path, parseRepo(repo))
   })
 
-  router.handle(GIT_GENERATE_MESSAGE_CHANNEL, async (project: unknown) => {
+  router.handle(GIT_GENERATE_MESSAGE_CHANNEL, async (project: unknown, repo: unknown) => {
     if (!isProjectEntry(project)) return { ok: false, error: 'Invalid project', message: '' }
-    return git.generateCommitMessage(project)
+    return git.generateCommitMessage(project, parseRepo(repo))
   })
 
   router.handle(GIT_BRANCHES_CHANNEL, async (project: unknown, all: unknown, repo: unknown) => {
@@ -1525,16 +1535,16 @@ export function registerIpc(
     )
   })
 
-  router.handle(GIT_BRANCH_RENAME_CHANNEL, async (project: unknown, oldName: unknown, newName: unknown) => {
+  router.handle(GIT_BRANCH_RENAME_CHANNEL, async (project: unknown, oldName: unknown, newName: unknown, repo: unknown) => {
     if (!isProjectEntry(project) || typeof oldName !== 'string' || typeof newName !== 'string') {
       return { ok: false, error: 'Invalid request' }
     }
-    return git.renameBranch(project, oldName, newName)
+    return git.renameBranch(project, oldName, newName, parseRepo(repo))
   })
 
-  router.handle(GIT_BRANCH_DELETE_CHANNEL, async (project: unknown, name: unknown) => {
+  router.handle(GIT_BRANCH_DELETE_CHANNEL, async (project: unknown, name: unknown, repo: unknown) => {
     if (!isProjectEntry(project) || typeof name !== 'string') return { ok: false, error: 'Invalid request' }
-    return git.deleteBranch(project, name)
+    return git.deleteBranch(project, name, parseRepo(repo))
   })
 
   router.handle(GIT_CHERRY_PICK_CHANNEL, async (project: unknown, hash: unknown, repo: unknown) => {
@@ -1601,16 +1611,16 @@ export function registerIpc(
     return git.conflictAbort(project)
   })
 
-  router.handle(GIT_REBASE_CHANNEL, async (project: unknown, onto: unknown) => {
+  router.handle(GIT_REBASE_CHANNEL, async (project: unknown, onto: unknown, repo: unknown) => {
     if (!isProjectEntry(project) || typeof onto !== 'string') return { ok: false, error: 'Invalid request' }
-    return git.rebaseBranch(project, onto)
+    return git.rebaseBranch(project, onto, parseRepo(repo))
   })
 
-  router.handle(GIT_CHECKOUT_REBASE_CHANNEL, async (project: unknown, branch: unknown, onto: unknown) => {
+  router.handle(GIT_CHECKOUT_REBASE_CHANNEL, async (project: unknown, branch: unknown, onto: unknown, repo: unknown) => {
     if (!isProjectEntry(project) || typeof branch !== 'string' || typeof onto !== 'string') {
       return { ok: false, error: 'Invalid request' }
     }
-    return git.checkoutAndRebase(project, branch, onto)
+    return git.checkoutAndRebase(project, branch, onto, parseRepo(repo))
   })
 
   router.handle(FILES_LIST_CHANNEL, async (project: unknown, dir: unknown) => {

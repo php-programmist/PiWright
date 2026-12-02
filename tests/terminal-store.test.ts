@@ -25,6 +25,7 @@ const baseSettings: Settings = {
   loopsEnabled: false,
   loopCloseSession: false,
   kanbanEnabled: false,
+  projectGitRepos: {},
   browserEnabled: false,
   browserAgentPanel: false,
   backgroundSessions: false,

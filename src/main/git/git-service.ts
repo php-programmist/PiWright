@@ -17,10 +17,13 @@ import type {
   GitCommitFilesResult,
   GitConflictStateResult,
   GitFileDiffResult,
+  GitFileEntry,
   GitLogFilter,
   GitLogResult,
   GitMessageResult,
   GitOpResult,
+  GitPushCommit,
+  GitPushCommitsResult,
   GitRepoInfo,
   GitReposResult,
   GitStatusResult,
@@ -214,6 +217,16 @@ export class GitService {
     return names
   }
 
+  /** Корень проекта — репозиторий? .git-каталог или .git-файл (worktree). */
+  private async isRootRepo(project: ProjectEntry): Promise<boolean> {
+    try {
+      await stat(join(project.dir, '.git'))
+      return true
+    } catch {
+      return false
+    }
+  }
+
   /** Разложить пути по репозиториям: путь с префиксом вложенного репо уходит в его каталог. */
   private async groupByRepo(project: ProjectEntry, paths: string[]): Promise<Map<string, string[]>> {
     const nested = await this.nestedRepos(project)
@@ -236,40 +249,37 @@ export class GitService {
     return join(project.dir, repo)
   }
 
-  /** Репозитории проекта: сам проект (rel '') плюс вложенные; name — подпись для фильтра истории. */
+  /** Репозитории проекта: сам проект (только если корень — репозиторий) плюс вложенные;
+   *  name — подпись для селектора репозиториев и фильтра истории. */
   async repos(project: ProjectEntry): Promise<GitReposResult> {
     const base = project.dir.split(/[\\/]/).filter((p) => p.length > 0).pop() ?? project.dir
-    const repos: GitRepoInfo[] = [{ rel: '', name: base }]
+    const repos: GitRepoInfo[] = (await this.isRootRepo(project)) ? [{ rel: '', name: base }] : []
     for (const name of await this.nestedRepos(project)) repos.push({ rel: name, name })
     return { ok: true, error: null, repos }
   }
 
-  async status(project: ProjectEntry): Promise<GitStatusResult> {
-    const result = await this.run(project, ['status', '--porcelain=v2', '--branch', '-uall'])
+  /** Статус ОДНОГО репозитория (селектор в панели/шапке): '' — корень проекта, иначе вложенный.
+   *  Пути записей всегда от корня проекта (у вложенного — с префиксом имени, repoRoot задан) —
+   *  stage/discard/fileDiff роутятся по ним без изменений. Каталоги вложенных репо в статусе
+   *  корня (untracked `? spec/`) убираются — у каждого репо свой статус по выбору селектора. */
+  async status(project: ProjectEntry, repo?: string): Promise<GitStatusResult> {
+    const cwd = this.repoCwd(project, repo)
+    const result = await this.run(project, ['status', '--porcelain=v2', '--branch', '-uall'], GIT_TIMEOUT_MS, cwd)
     if (result.code !== 0) return { ok: false, error: errorOf(result, ['status']), status: null }
     const status = parseStatusOutput(result.stdout)
-    // Внешний git игнорирует/схлопывает вложенные репозитории — досматриваем каждый сам (баг 8);
-    // его собственная untracked-запись на каталог вложенного репо (`? spec/`) — лишняя
-    // (путь приходит с хвостовым слэшем).
     const nested = await this.nestedRepos(project)
     status.entries = status.entries.filter((e) => {
       const p = e.path.endsWith('/') ? e.path.slice(0, -1) : e.path
       return !nested.includes(p)
     })
-    for (const name of nested) {
-      const dir = join(project.dir, name)
-      const sub = await this.run(project, ['status', '--porcelain=v2', '-uall'], GIT_TIMEOUT_MS, dir)
-      if (sub.code !== 0) continue
-      for (const entry of parseStatusOutput(sub.stdout).entries) {
-        status.entries.push({
-          ...entry,
-          path: `${name}/${entry.path}`,
-          origPath: entry.origPath !== null ? `${name}/${entry.origPath}` : null,
-          repoRoot: dir
-        })
+    if (repo !== undefined && repo.length > 0) {
+      const dir = join(project.dir, repo)
+      for (const entry of status.entries) {
+        entry.path = `${repo}/${entry.path}`
+        if (entry.origPath !== null) entry.origPath = `${repo}/${entry.origPath}`
+        entry.repoRoot = dir
       }
     }
-    status.entries.sort((a, b) => a.path.localeCompare(b.path))
     return { ok: true, error: null, status }
   }
 
@@ -290,12 +300,15 @@ export class GitService {
   }
 
   async fileDiff(project: ProjectEntry, path: string): Promise<GitFileDiffResult> {
-    const status = await this.status(project)
+    // Репозиторий файла — по префиксу пути (вложенный) или корень; статус именно этого репо.
+    const nested = await this.nestedRepos(project)
+    const repo = nested.find((n) => path.startsWith(`${n}/`))
+    const status = await this.status(project, repo)
     if (!status.ok || status.status === null) return { ok: false, error: status.error, original: '', modified: '' }
     const entry = status.status.entries.find((e) => e.path === path)
     const repoDir = entry?.repoRoot ?? project.dir
     // У вложенного репо первый сегмент пути — имя подкаталога, внутри репо путь короче.
-    const rel = entry?.repoRoot !== undefined ? path.slice(path.indexOf('/') + 1) : path
+    const rel = repo !== undefined ? path.slice(path.indexOf('/') + 1) : path
     const original = entry !== undefined && (entry.untracked || entry.index === 'A') ? '' : await this.headFile(project, rel, repoDir)
     const modified = await this.diskFile(project, repoDir, rel)
     const clean = (text: string): string => (text.includes('\0') ? BINARY_PLACEHOLDER : text)
@@ -321,18 +334,28 @@ export class GitService {
   }
 
   /** Откат к HEAD: tracked — restore --staged --worktree (untracked и новодобавленные
-   *  исчезают целиком), untracked git не знает — удаляются с диска. */
+   *  исчезают целиком), untracked git не знает — удаляются с диска. Файлы могут быть
+   *  из разных репозиториев — статус каждого затронутого репо берётся отдельно. */
   async discard(project: ProjectEntry, paths: string[]): Promise<GitOpResult> {
     if (paths.length === 0) return { ok: false, error: 'No files to discard' }
-    const status = await this.status(project)
-    if (!status.ok || status.status === null) return { ok: false, error: status.error }
-    const byPath = new Map(status.status.entries.map((e) => [e.path, e]))
+    const nested = await this.nestedRepos(project)
+    const statuses = new Map<string, Map<string, GitFileEntry>>()
+    const statusOf = async (repo: string): Promise<Map<string, GitFileEntry>> => {
+      let map = statuses.get(repo)
+      if (map === undefined) {
+        const st = await this.status(project, repo.length > 0 ? repo : undefined)
+        map = new Map((st.ok && st.status !== null ? st.status.entries : []).map((e) => [e.path, e]))
+        statuses.set(repo, map)
+      }
+      return map
+    }
     const pfs = getProjectFs(project, this.getSettings())
     const restore = new Map<string, string[]>()
     for (const path of paths) {
-      const entry = byPath.get(path)
-      const repoDir = entry?.repoRoot ?? project.dir
-      const rel = entry?.repoRoot !== undefined ? path.slice(path.indexOf('/') + 1) : path
+      const repo = nested.find((n) => path.startsWith(`${n}/`)) ?? ''
+      const entry = (await statusOf(repo)).get(path)
+      const repoDir = join(project.dir, repo)
+      const rel = repo.length > 0 ? path.slice(repo.length + 1) : path
       if (entry !== undefined && entry.untracked) {
         try {
           await pfs.rm(pfs.join(repoDir, ...rel.split('/')))
@@ -344,7 +367,7 @@ export class GitService {
       // У переименованного файла откатываем и старое имя, иначе в индексе останется удаление origPath.
       const rels = [rel]
       if (entry !== undefined && entry.origPath !== null) {
-        rels.push(entry.repoRoot !== undefined ? entry.origPath.slice(entry.origPath.indexOf('/') + 1) : entry.origPath)
+        rels.push(repo.length > 0 ? entry.origPath.slice(entry.origPath.indexOf('/') + 1) : entry.origPath)
       }
       const group = restore.get(repoDir)
       if (group === undefined) restore.set(repoDir, rels)
@@ -362,26 +385,11 @@ export class GitService {
     return OK
   }
 
-  /** Индексы репозиториев независимы: коммит с одним сообщением — в каждом репо со staged-файлами.
-   *  amend — `commit --amend` в тех же репозиториях (staged вливаются в HEAD каждого). */
-  async commit(project: ProjectEntry, message: string, amend = false): Promise<GitOpResult> {
-    const status = await this.status(project)
-    if (!status.ok || status.status === null) return { ok: false, error: status.error }
-    const dirs = new Set<string>()
-    for (const entry of status.status.entries) {
-      if (entry.index !== '.') dirs.add(entry.repoRoot ?? project.dir)
-    }
-    if (dirs.size === 0) {
-      // Каноничная ошибка git «nothing added to commit» — как и раньше из главного репо.
-      const result = await this.run(project, ['commit', '-m', message])
-      return result.code === 0 ? OK : { ok: false, error: errorOf(result, ['commit']) }
-    }
-    for (const dir of dirs) {
-      const args = amend ? ['commit', '--amend', '-m', message] : ['commit', '-m', message]
-      const result = await this.run(project, args, GIT_TIMEOUT_MS, dir)
-      if (result.code !== 0) return { ok: false, error: errorOf(result, ['commit']) }
-    }
-    return OK
+  /** Коммит в выбранный репозиторий (repo — '' корень / вложенный). */
+  async commit(project: ProjectEntry, message: string, amend = false, repo?: string): Promise<GitOpResult> {
+    const args = amend ? ['commit', '--amend', '-m', message] : ['commit', '-m', message]
+    const result = await this.run(project, args, GIT_TIMEOUT_MS, this.repoCwd(project, repo))
+    return result.code === 0 ? OK : { ok: false, error: errorOf(result, ['commit']) }
   }
 
   /** Сообщение HEAD-коммита (префилл поля при amend); repo — вложенный репозиторий. */
@@ -391,20 +399,39 @@ export class GitService {
     return { ok: true, error: null, message: result.stdout.replace(/\n+$/, '') }
   }
 
-  async push(project: ProjectEntry): Promise<GitOpResult> {
-    const upstream = await this.run(project, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
+  async push(project: ProjectEntry, repo?: string): Promise<GitOpResult> {
+    const cwd = this.repoCwd(project, repo)
+    const upstream = await this.run(project, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], GIT_TIMEOUT_MS, cwd)
     const args = upstream.code === 0 ? ['push'] : ['push', '-u', 'origin', 'HEAD']
-    const result = await this.run(project, args, PUSH_TIMEOUT_MS)
+    const result = await this.run(project, args, PUSH_TIMEOUT_MS, cwd)
     return result.code === 0 ? OK : { ok: false, error: errorOf(result, args) }
+  }
+
+  /** Коммиты, которые уйдут при push выбранного репозитория: вперёд upstream; upstream нет —
+   *  вся текущая ветка (push -u origin HEAD запушит её целиком). Кап 100 — дропдаун у Push. */
+  async pushCommits(project: ProjectEntry, repo?: string): Promise<GitPushCommitsResult> {
+    const cwd = this.repoCwd(project, repo)
+    const pretty = '--pretty=format:%H%x1f%an%x1f%at%x1f%s%x1f%P%x1f%D%x1e'
+    let result = await this.run(project, ['log', '-n', '100', '@{u}..HEAD', pretty], GIT_TIMEOUT_MS, cwd)
+    if (result.code !== 0) result = await this.run(project, ['log', '-n', '100', 'HEAD', pretty], GIT_TIMEOUT_MS, cwd)
+    if (result.code !== 0) return { ok: false, error: errorOf(result, ['log']), commits: [] }
+    const commits: GitPushCommit[] = parseLogRich(result.stdout).map(({ hash, subject, author, date }) => ({
+      hash,
+      subject,
+      author,
+      date
+    }))
+    return { ok: true, error: null, commits }
   }
 
   /** Push конкретной ветки: с upstream — `push <remote> <branch>:<leaf>`, без — `push -u origin <branch>`.
    *  Работает и для не текущей ветки. */
-  async pushBranch(project: ProjectEntry, branch: string, forceWithLease: boolean): Promise<GitOpResult> {
+  async pushBranch(project: ProjectEntry, branch: string, forceWithLease: boolean, repo?: string): Promise<GitOpResult> {
     const name = branch.trim()
     if (name.length === 0 || /\s/.test(name)) return { ok: false, error: 'Invalid branch name' }
+    const cwd = this.repoCwd(project, repo)
     const force = forceWithLease ? ['--force-with-lease'] : []
-    const upstream = await this.run(project, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', `${name}@{u}`])
+    const upstream = await this.run(project, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', `${name}@{u}`], GIT_TIMEOUT_MS, cwd)
     let args: string[]
     if (upstream.code === 0) {
       const full = upstream.stdout.trim()
@@ -415,20 +442,21 @@ export class GitService {
     } else {
       args = ['push', '-u', 'origin', name, ...force]
     }
-    const result = await this.run(project, args, PUSH_TIMEOUT_MS)
+    const result = await this.run(project, args, PUSH_TIMEOUT_MS, cwd)
     return result.code === 0 ? OK : { ok: false, error: errorOf(result, args) }
   }
 
   /** Pull ветки. Текущая: rebase/merge — `git pull --rebase|--no-rebase`, ff — `merge --ff-only`.
    *  Не текущая: только fast-forward через `fetch . <upstream>:<branch>` (git отказывается
    *  фетчить в checked-out ветку — для неё путь только через pull/merge). */
-  async pullBranch(project: ProjectEntry, branch: string, mode: 'rebase' | 'merge' | 'ff'): Promise<GitOpResult> {
+  async pullBranch(project: ProjectEntry, branch: string, mode: 'rebase' | 'merge' | 'ff', repo?: string): Promise<GitOpResult> {
     const name = branch.trim()
     if (name.length === 0 || /\s/.test(name)) return { ok: false, error: 'Invalid branch name' }
-    const upstream = await this.run(project, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', `${name}@{u}`])
+    const cwd = this.repoCwd(project, repo)
+    const upstream = await this.run(project, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', `${name}@{u}`], GIT_TIMEOUT_MS, cwd)
     if (upstream.code !== 0) return { ok: false, error: `No upstream configured for branch '${name}'` }
     const upstreamRef = upstream.stdout.trim()
-    const current = await this.run(project, ['rev-parse', '--abbrev-ref', 'HEAD'])
+    const current = await this.run(project, ['rev-parse', '--abbrev-ref', 'HEAD'], GIT_TIMEOUT_MS, cwd)
     const isCurrent = current.code === 0 && current.stdout.trim() === name
     let args: string[]
     if (!isCurrent) {
@@ -440,7 +468,7 @@ export class GitService {
     } else {
       args = ['merge', '--ff-only', upstreamRef]
     }
-    const result = await this.run(project, args, mode === 'rebase' || mode === 'merge' ? FETCH_TIMEOUT_MS : GIT_TIMEOUT_MS)
+    const result = await this.run(project, args, mode === 'rebase' || mode === 'merge' ? FETCH_TIMEOUT_MS : GIT_TIMEOUT_MS, cwd)
     return result.code === 0 ? OK : { ok: false, error: errorOf(result, args) }
   }
 
@@ -535,27 +563,32 @@ export class GitService {
   }
 
   /** Перебазировать текущую ветку на onto (`git rebase <onto>`); конфликты — ошибка в UI. */
-  async rebaseBranch(project: ProjectEntry, onto: string): Promise<GitOpResult> {
+  async rebaseBranch(project: ProjectEntry, onto: string, repo?: string): Promise<GitOpResult> {
     const target = onto.trim()
     if (target.length === 0 || /\s/.test(target)) return { ok: false, error: 'Invalid branch name' }
-    const result = await this.run(project, ['rebase', target], FETCH_TIMEOUT_MS)
+    const result = await this.run(project, ['rebase', target], FETCH_TIMEOUT_MS, this.repoCwd(project, repo))
     return result.code === 0 ? OK : { ok: false, error: errorOf(result, ['rebase']) }
   }
 
   /** Чекаут branch, затем перебазировать её на onto. */
-  async checkoutAndRebase(project: ProjectEntry, branch: string, onto: string): Promise<GitOpResult> {
-    const switched = await this.checkout(project, branch, false)
+  async checkoutAndRebase(project: ProjectEntry, branch: string, onto: string, repo?: string): Promise<GitOpResult> {
+    const switched = await this.checkout(project, branch, false, undefined, repo)
     if (!switched.ok) return switched
-    return this.rebaseBranch(project, onto)
+    return this.rebaseBranch(project, onto, repo)
   }
 
   /** Ahead/behind всех локальных веток одним for-each-ref (данные с последнего fetch). */
-  async branchSync(project: ProjectEntry): Promise<GitBranchSyncResult> {
-    const result = await this.run(project, [
-      'for-each-ref',
-      'refs/heads',
-      '--format=%(refname:short)%09%(upstream:short)%09%(upstream:track,nobracket)'
-    ])
+  async branchSync(project: ProjectEntry, repo?: string): Promise<GitBranchSyncResult> {
+    const result = await this.run(
+      project,
+      [
+        'for-each-ref',
+        'refs/heads',
+        '--format=%(refname:short)%09%(upstream:short)%09%(upstream:track,nobracket)'
+      ],
+      GIT_TIMEOUT_MS,
+      this.repoCwd(project, repo)
+    )
     if (result.code !== 0) return { ok: false, error: errorOf(result, ['for-each-ref']), branches: [] }
     const branches: GitBranchSync[] = []
     for (const line of result.stdout.split('\n')) {
@@ -575,8 +608,8 @@ export class GitService {
   }
 
   /** Забрать изменения с удалений; ошибки (нет сети/remote) — обычный GitOpResult, не throw. */
-  async fetch(project: ProjectEntry): Promise<GitOpResult> {
-    const result = await this.run(project, ['fetch', '--quiet'], FETCH_TIMEOUT_MS)
+  async fetch(project: ProjectEntry, repo?: string): Promise<GitOpResult> {
+    const result = await this.run(project, ['fetch', '--quiet'], FETCH_TIMEOUT_MS, this.repoCwd(project, repo))
     return result.code === 0 ? OK : { ok: false, error: errorOf(result, ['fetch']) }
   }
 
@@ -772,22 +805,22 @@ export class GitService {
     return { ok: false, error: `Checkout of '${name}' succeeded, but restoring the stashed changes failed, they are kept in stash.` }
   }
 
-  async renameBranch(project: ProjectEntry, oldName: string, newName: string): Promise<GitOpResult> {
+  async renameBranch(project: ProjectEntry, oldName: string, newName: string, repo?: string): Promise<GitOpResult> {
     const from = oldName.trim()
     const to = newName.trim()
     if (from.length === 0 || to.length === 0 || /\s/.test(from) || /\s/.test(to)) {
       return { ok: false, error: 'Invalid branch name' }
     }
     const args = ['branch', '-m', from, to]
-    const result = await this.run(project, args)
+    const result = await this.run(project, args, GIT_TIMEOUT_MS, this.repoCwd(project, repo))
     return result.code === 0 ? OK : { ok: false, error: errorOf(result, args) }
   }
 
-  async deleteBranch(project: ProjectEntry, name: string): Promise<GitOpResult> {
+  async deleteBranch(project: ProjectEntry, name: string, repo?: string): Promise<GitOpResult> {
     const trimmed = name.trim()
     if (trimmed.length === 0 || /\s/.test(trimmed)) return { ok: false, error: 'Invalid branch name' }
     const args = ['branch', '-d', trimmed]
-    const result = await this.run(project, args)
+    const result = await this.run(project, args, GIT_TIMEOUT_MS, this.repoCwd(project, repo))
     return result.code === 0 ? OK : { ok: false, error: errorOf(result, args) }
   }
 
@@ -1096,22 +1129,13 @@ export class GitService {
     return { ok: false, error: errorOf(merge, ['merge']) }
   }
 
-  /** Сообщение коммита: `git diff --staged` всех репо со staged-файлами → промпт → одноразовый pi
+  /** Сообщение коммита: `git diff --staged` выбранного репозитория → промпт → одноразовый pi
    *  (RPC, без сессии и расширений) → текст ответа. Ход завершается по `agent_settled`. */
-  async generateCommitMessage(project: ProjectEntry): Promise<GitMessageResult> {
-    const status = await this.status(project)
-    if (!status.ok || status.status === null) return { ok: false, error: status.error, message: '' }
-    const dirs = new Set<string>()
-    for (const entry of status.status.entries) {
-      if (entry.index !== '.') dirs.add(entry.repoRoot ?? project.dir)
-    }
-    const parts: string[] = []
-    for (const dir of dirs.size > 0 ? dirs : [project.dir]) {
-      const diff = await this.run(project, ['diff', '--staged'], GIT_TIMEOUT_MS, dir)
-      if (diff.code !== 0) return { ok: false, error: errorOf(diff, ['diff']), message: '' }
-      if (diff.stdout.trim().length > 0) parts.push(diff.stdout)
-    }
-    const combined = parts.join('\n')
+  async generateCommitMessage(project: ProjectEntry, repo?: string): Promise<GitMessageResult> {
+    const diff = await this.run(project, ['diff', '--staged'], GIT_TIMEOUT_MS, this.repoCwd(project, repo))
+    if (diff.code !== 0) return { ok: false, error: errorOf(diff, ['diff']), message: '' }
+    if (diff.stdout.trim().length === 0) return { ok: false, error: 'No staged changes', message: '' }
+    const combined = diff.stdout
     if (combined.trim().length === 0) return { ok: false, error: 'No staged changes', message: '' }
 
     const created = await createPiBackend(project, this.getSettings())

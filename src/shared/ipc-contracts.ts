@@ -278,6 +278,8 @@ export interface Settings {
   projectDeployTargets: Record<string, DeployTargetEntry[]>
   /** Дефолтный профиль браузера на проект (ключ projectKey → profileId). */
   projectBrowserProfiles: Record<string, string>
+  /** Выбранный репозиторий git-панели/шапки на проект (ключ projectKey → rel из GitRepoInfo). */
+  projectGitRepos: Record<string, string>
   /** Превью SQL перед применением правок таблицы БД (зелёная стрелка). */
   dbSqlPreview: boolean
 }
@@ -659,6 +661,19 @@ export interface GitRepoInfo {
 /** Список репозиториев проекта: сам проект + вложенные (каталоги с собственным .git). */
 export interface GitReposResult extends GitOpResult {
   repos: GitRepoInfo[]
+}
+
+/** Коммит, ожидающий push (вперёд upstream; при отсутствии upstream — вся текущая ветка). */
+export interface GitPushCommit {
+  hash: string
+  subject: string
+  author: string
+  date: number
+}
+
+/** Список коммитов, которые уйдут при push выбранного репозитория. */
+export interface GitPushCommitsResult extends GitOpResult {
+  commits: GitPushCommit[]
 }
 
 /** Состояние sequencer'а git: rebase (REBASE_HEAD) или merge (MERGE_HEAD) в процессе. */
@@ -1583,26 +1598,30 @@ export interface PiWrightApi {
   setThinkingLevel(hostId: string, level: string): Promise<PromptResult>
   respondDialog(hostId: string, id: string, answer: DialogAnswer): Promise<DialogResult>
   getPendingDialogs(): Promise<PendingDialog[]>
-  gitStatus(project: ProjectEntry): Promise<GitStatusResult>
+  /** Статус одного репозитория: '' — корень проекта, иначе вложенный репозиторий. */
+  gitStatus(project: ProjectEntry, repo?: string): Promise<GitStatusResult>
   gitFileDiff(project: ProjectEntry, path: string): Promise<GitFileDiffResult>
   gitStage(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
   gitUnstage(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
   /** Откатить изменения рабочей копии к HEAD; untracked-файлы удаляются с диска. */
   gitDiscard(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
-  gitCommit(project: ProjectEntry, message: string, amend?: boolean): Promise<GitOpResult>
+  gitCommit(project: ProjectEntry, message: string, amend?: boolean, repo?: string): Promise<GitOpResult>
   /** Сообщение HEAD-коммита (для префилла при amend); repo — вложенный репозиторий. */
   gitHeadMessage(project: ProjectEntry, repo?: string): Promise<GitMessageResult>
-  gitPush(project: ProjectEntry): Promise<GitOpResult>
-  /** Push конкретной ветки в её upstream (нет upstream — `push -u origin <branch>`); forceWithLease — `--force-with-lease`. */
-  gitPushBranch(project: ProjectEntry, branch: string, forceWithLease: boolean): Promise<GitOpResult>
-  /** Pull ветки: rebase/merge — только для текущей (`git pull`), ff — fast-forward апдейт не текущей (`fetch . <upstream>:<branch>`). */
-  gitPullBranch(project: ProjectEntry, branch: string, mode: 'rebase' | 'merge' | 'ff'): Promise<GitOpResult>
-  /** Ahead/behind по всем локальным веткам (для стрелок в селекторе веток). */
-  gitBranchSync(project: ProjectEntry): Promise<GitBranchSyncResult>
-  /** `git fetch --quiet` — обновить remote-tracking ref'ы (ahead/behind в статусе). */
-  gitFetch(project: ProjectEntry): Promise<GitOpResult>
+  /** Push выбранного репозитория (repo — '' корень / вложенный репозиторий). */
+  gitPush(project: ProjectEntry, repo?: string): Promise<GitOpResult>
+  /** Push конкретной ветки в её upstream (нет upstream — `push -u origin <branch>`); forceWithLease — `--force-with-lease`; repo — вложенный репозиторий. */
+  gitPushBranch(project: ProjectEntry, branch: string, forceWithLease: boolean, repo?: string): Promise<GitOpResult>
+  /** Pull ветки: rebase/merge — только для текущей (`git pull`), ff — fast-forward апдейт не текущей (`fetch . <upstream>:<branch>`); repo — вложенный репозиторий. */
+  gitPullBranch(project: ProjectEntry, branch: string, mode: 'rebase' | 'merge' | 'ff', repo?: string): Promise<GitOpResult>
+  /** Ahead/behind по всем локальным веткам (для стрелок в селекторе веток); repo — вложенный репозиторий. */
+  gitBranchSync(project: ProjectEntry, repo?: string): Promise<GitBranchSyncResult>
+  /** `git fetch --quiet` — обновить remote-tracking ref'ы (ahead/behind в статусе); repo — вложенный репозиторий. */
+  gitFetch(project: ProjectEntry, repo?: string): Promise<GitOpResult>
+  /** Коммиты, которые уйдут при push выбранного репозитория (вперёд upstream; без upstream — вся текущая ветка). */
+  gitPushCommits(project: ProjectEntry, repo?: string): Promise<GitPushCommitsResult>
   gitLog(project: ProjectEntry, page?: number, filter?: GitLogFilter): Promise<GitLogResult>
-  /** Репозитории проекта: сам проект + вложенные (для фильтра истории и группировки изменений). */
+  /** Репозитории проекта: сам проект (если корень — репозиторий) + вложенные (для селектора репо и фильтра истории). */
   gitRepos(project: ProjectEntry): Promise<GitReposResult>
   /** Список изменённых файлов коммита (diff против первого родителя); repo — вложенный репозиторий. */
   gitCommitFiles(project: ProjectEntry, hash: string, repo?: string): Promise<GitCommitFilesResult>
@@ -1612,10 +1631,10 @@ export interface PiWrightApi {
   /** create — `git checkout -b <name> [startPoint]` (создать и переключиться), иначе `git checkout <name>`;
    *  mode — см. GitCheckoutMode; repo — вложенный репозиторий. */
   gitCheckout(project: ProjectEntry, name: string, create: boolean, startPoint?: string, repo?: string, mode?: GitCheckoutMode): Promise<GitOpResult>
-  /** `git branch -m <oldName> <newName>`. */
-  gitBranchRename(project: ProjectEntry, oldName: string, newName: string): Promise<GitOpResult>
-  /** `git branch -d <name>` (безопасное удаление; неслитая ветка — ошибка git). */
-  gitBranchDelete(project: ProjectEntry, name: string): Promise<GitOpResult>
+  /** `git branch -m <oldName> <newName>`; repo — вложенный репозиторий. */
+  gitBranchRename(project: ProjectEntry, oldName: string, newName: string, repo?: string): Promise<GitOpResult>
+  /** `git branch -d <name>` (безопасное удаление; неслитая ветка — ошибка git); repo — вложенный репозиторий. */
+  gitBranchDelete(project: ProjectEntry, name: string, repo?: string): Promise<GitOpResult>
   /** `git cherry-pick <hash>` в текущую ветку; repo — вложенный репозиторий. */
   gitCherryPick(project: ProjectEntry, hash: string, repo?: string): Promise<GitOpResult>
   /** `git revert --no-edit <hash>` — обратный коммит поверх HEAD; repo — вложенный репозиторий. */
@@ -1638,11 +1657,12 @@ export interface PiWrightApi {
   gitConflictContinue(project: ProjectEntry): Promise<GitOpResult>
   /** Отменить rebase/merge (`--abort`). */
   gitConflictAbort(project: ProjectEntry): Promise<GitOpResult>
-  /** `git rebase <onto>` — перебазировать текущую ветку на onto. */
-  gitRebase(project: ProjectEntry, onto: string): Promise<GitOpResult>
-  /** `git checkout <branch>`, затем `git rebase <onto>`. */
-  gitCheckoutRebase(project: ProjectEntry, branch: string, onto: string): Promise<GitOpResult>
-  gitGenerateMessage(project: ProjectEntry): Promise<GitMessageResult>
+  /** `git rebase <onto>` — перебазировать текущую ветку на onto; repo — вложенный репозиторий. */
+  gitRebase(project: ProjectEntry, onto: string, repo?: string): Promise<GitOpResult>
+  /** `git checkout <branch>`, затем `git rebase <onto>`; repo — вложенный репозиторий. */
+  gitCheckoutRebase(project: ProjectEntry, branch: string, onto: string, repo?: string): Promise<GitOpResult>
+  /** Сообщение коммита по staged-диффу выбранного репозитория (repo — '' корень / вложенный). */
+  gitGenerateMessage(project: ProjectEntry, repo?: string): Promise<GitMessageResult>
   /** `git worktree add` (существующий worktree/ветка переиспользуются); dir — для новой сессии. */
   worktreeCreate(project: ProjectEntry, name: string): Promise<WorktreeCreateResult>
   /** `git worktree remove [--force]`; ветку не трогает. closeHostIds — перед удалением закрыть эти сессии и дождаться выхода процессов. */
@@ -1906,6 +1926,7 @@ export const GIT_CONFLICT_ABORT_CHANNEL = 'git:conflict-abort'
 export const GIT_REBASE_CHANNEL = 'git:rebase'
 export const GIT_CHECKOUT_REBASE_CHANNEL = 'git:checkout-rebase'
 export const GIT_GENERATE_MESSAGE_CHANNEL = 'git:generate-message'
+export const GIT_PUSH_COMMITS_CHANNEL = 'git:push-commits'
 export const WORKTREE_CREATE_CHANNEL = 'worktree:create'
 export const WORKTREE_REMOVE_CHANNEL = 'worktree:remove'
 export const FILES_LIST_CHANNEL = 'files:list'

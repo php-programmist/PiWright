@@ -620,30 +620,46 @@ export class DeployService {
     }
   }
 
-  /** Конец хода агента (auto+events): git status → upload M/A/untracked, delete D. */
+  /** Репозитории проекта для обхода статусов: '' (корень, если он репозиторий) + вложенные;
+   *  ни одного — корень (даст каноничную ошибку «not a git repository»). */
+  private async gitRepoRels(project: ProjectEntry): Promise<string[]> {
+    const repos = await this.git.repos(project)
+    return repos.ok && repos.repos.length > 0 ? repos.repos.map((r) => r.rel) : ['']
+  }
+
+  /** Конец хода агента (auto+events): git status → upload M/A/untracked, delete D.
+   *  Статус берётся по каждому репозиторию проекта (корень + вложенные). */
   async onTurnEnd(project: ProjectEntry): Promise<DeployOpResult> {
     const targets = this.targetsFor(project).filter((t) => t.deployMode === 'auto' && t.watchMode === 'events')
     if (targets.length === 0) return { ok: true, error: null, uploaded: 0, deleted: 0 }
-    const status = await this.git.status(project)
-    if (!status.ok || status.status === null) return { ok: false, error: status.error, uploaded: 0, deleted: 0 }
     let uploaded = 0
     let deleted = 0
     let firstError: string | null = null
-    for (const entry of status.status.entries) {
-      const deletedLocally = entry.index === 'D' || entry.worktree === 'D'
-      for (const target of targets) {
-        if (deletedLocally) {
-          if (!target.deleteRemote) continue
-          for (const rel of [entry.path, entry.origPath ?? '']) {
-            if (rel.length === 0 || mapDeployPath(target.mappings, rel) === null || isDeployExcluded(target.exclusions, rel)) continue
-            if (await this.deleteRemote(project, target, rel)) deleted++
+    let sawStatus = false
+    for (const repo of await this.gitRepoRels(project)) {
+      const status = await this.git.status(project, repo.length > 0 ? repo : undefined)
+      if (!status.ok || status.status === null) continue
+      sawStatus = true
+      for (const entry of status.status.entries) {
+        const deletedLocally = entry.index === 'D' || entry.worktree === 'D'
+        for (const target of targets) {
+          if (deletedLocally) {
+            if (!target.deleteRemote) continue
+            for (const rel of [entry.path, entry.origPath ?? '']) {
+              if (rel.length === 0 || mapDeployPath(target.mappings, rel) === null || isDeployExcluded(target.exclusions, rel)) continue
+              if (await this.deleteRemote(project, target, rel)) deleted++
+            }
+          } else {
+            if (mapDeployPath(target.mappings, entry.path) === null || isDeployExcluded(target.exclusions, entry.path)) continue
+            if (await this.uploadOne(project, target, entry.path)) uploaded++
+            else firstError ??= `Upload failed: ${entry.path}`
           }
-        } else {
-          if (mapDeployPath(target.mappings, entry.path) === null || isDeployExcluded(target.exclusions, entry.path)) continue
-          if (await this.uploadOne(project, target, entry.path)) uploaded++
-          else firstError ??= `Upload failed: ${entry.path}`
         }
       }
+    }
+    if (!sawStatus) {
+      const status = await this.git.status(project)
+      return { ok: false, error: status.error, uploaded: 0, deleted: 0 }
     }
     return { ok: firstError === null, error: firstError, uploaded, deleted }
   }
@@ -675,8 +691,10 @@ export class DeployService {
         if (item.origPath !== undefined && item.status.startsWith('R')) await apply(item.origPath, true)
       }
     }
-    const status = await this.git.status(project)
-    if (status.ok && status.status !== null) {
+    const statusRepos = await this.gitRepoRels(project)
+    for (const repo of statusRepos) {
+      const status = await this.git.status(project, repo.length > 0 ? repo : undefined)
+      if (!status.ok || status.status === null) continue
       for (const entry of status.status.entries) {
         const deletedLocally = entry.index === 'D' || entry.worktree === 'D'
         if (deletedLocally) {

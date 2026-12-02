@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path'
 import type { DbConnectionEntry, DeployTargetEntry, ProjectEntry } from '../../shared/ipc-contracts'
 import { normalizeDir } from '../../shared/worktree'
 import { mergeKanbanCardAttention } from '../../shared/kanban'
+import { isValidGitRepoRel } from '../../shared/git-repos'
 import { mergeProjectTabs, type ProjectTabsSnapshot } from '../../shared/project-tabs'
 import { mergePinnedBranches } from '../../shared/pinned-branches'
 import { mergeDbConnections, mergeDeployTargets, mergeExpandedProjects, mergeTerminalTabs, type TerminalTabsSnapshot } from './settings-sanitize'
@@ -26,6 +27,8 @@ export interface ProjectSettingsFile {
   deployTargets?: DeployTargetEntry[]
   /** Дефолтный профиль браузера проекта (profileId). */
   browserProfile?: string
+  /** Выбранный репозиторий git-панели/шапки (rel из GitRepoInfo). */
+  gitRepo?: string
 }
 
 const PROJECT_DIR_NAME = '.piwright'
@@ -74,6 +77,7 @@ export function mergeProjectSettingsFile(raw: unknown): ProjectSettingsFile {
   if (typeof browserProfile === 'string' && browserProfile.trim().length > 0 && browserProfile.length <= 64) {
     out.browserProfile = browserProfile
   }
+  if (isValidGitRepoRel(value['gitRepo'])) out.gitRepo = value['gitRepo']
   return out
 }
 

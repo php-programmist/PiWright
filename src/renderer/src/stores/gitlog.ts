@@ -188,8 +188,16 @@ export const useGitLogStore = create<GitLogState>((set, get) => ({
     const result = await window.piwright.gitRepos(project)
     if (projectKey(project) !== get().projectKey) return
     if (!result.ok) return
-    const known = result.repos.some((r) => r.rel === get().repo)
-    set({ repos: result.repos, repo: known ? get().repo : '' })
+    const repos = result.repos
+    const known = repos.some((r) => r.rel === get().repo)
+    // Дефолт при невалидном выборе: корень (если он репозиторий) → первый из списка.
+    const repo = known ? get().repo : (repos.find((r) => r.rel === '') ?? repos[0])?.rel ?? ''
+    if (repo !== get().repo) {
+      set({ repos, repo })
+      await Promise.all([get().refresh(project), get().loadBranches(project)])
+      return
+    }
+    set({ repos })
   },
 
   setRepo: async (project, repo) => {

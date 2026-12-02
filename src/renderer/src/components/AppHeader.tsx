@@ -22,6 +22,32 @@ function dirName(dir: string): string {
 
 const FETCH_INTERVAL_MS = 60_000
 
+/** Селектор репозитория в шапке (между проектом и веткой); синхронизирован с git-панелью
+ *  через один стор, виден только когда репозиториев больше одного. */
+function HeaderRepoSelect(): React.JSX.Element | null {
+  const project = useCenterProject()
+  const repos = useGitStore((s) => s.repos)
+  const repo = useGitStore((s) => s.repo)
+  const t = useT()
+  if (repos.length <= 1) return null
+  return (
+    <select
+      className="hdr-repo-select"
+      value={repo}
+      title={t('Repository')}
+      onChange={(e) => {
+        if (project !== null) void useGitStore.getState().setRepo(project, e.target.value)
+      }}
+    >
+      {repos.map((r) => (
+        <option key={r.rel} value={r.rel}>
+          {r.name}
+        </option>
+      ))}
+    </select>
+  )
+}
+
 export function AppHeader(): React.JSX.Element | null {
   const project = useCenterProject()
   const projects = useSessionsStore((s) => s.projects)
@@ -47,13 +73,15 @@ export function AppHeader(): React.JSX.Element | null {
     useGitStore.getState().setProject(project)
   }, [project])
 
-  // Автоматический fetch активного проекта: при переключении и по интервалу.
+  // Автоматический fetch активного проекта: при переключении/смене репозитория и по интервалу.
   // Ошибки fetch (нет сети/remote) молча игнорируются — стрелки просто не обновляются.
+  const repo = useGitStore((s) => s.repo)
   useEffect(() => {
     if (project === null) return
     let cancelled = false
     const run = (): void => {
-      void window.piwright.gitFetch(project).then(() => {
+      const repoArg = useGitStore.getState().repo.length > 0 ? useGitStore.getState().repo : undefined
+      void window.piwright.gitFetch(project, repoArg).then(() => {
         if (!cancelled) {
           void useGitStore.getState().refreshStatus(project, true)
           void useGitStore.getState().refreshBranchSync(project)
@@ -66,7 +94,7 @@ export function AppHeader(): React.JSX.Element | null {
       cancelled = true
       clearInterval(timer)
     }
-  }, [project])
+  }, [project, repo])
 
   const availableVersion = updateStatus.availableVersion
   const downloading = updateStatus.phase === 'downloading'
@@ -180,6 +208,7 @@ export function AppHeader(): React.JSX.Element | null {
           </div>
         )}
       </div>
+      <HeaderRepoSelect />
       <BranchSelect project={project} branch={status?.branch ?? null} detached={status?.detached ?? false} />
       {ahead > 0 && (
         <span className="hdr-arrow up" title={t('Ahead: {count}', { count: ahead })}>
