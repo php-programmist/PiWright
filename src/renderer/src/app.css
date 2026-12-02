@@ -4460,6 +4460,72 @@ pre.code-block {
   color: var(--accent, var(--text));
 }
 
+.browser-tab-audio.idle {
+  color: var(--faint);
+}
+
+.browser-tab-mute {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+}
+
+.browser-tab-mute.muted {
+  color: var(--red);
+}
+
+.browser-zoom-value {
+  flex: none;
+  min-width: 34px;
+  font-size: 11px;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.browser-zoom {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.browser-zoom button {
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--input-bg);
+  color: var(--text);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.browser-zoom button:hover {
+  border-color: var(--accent);
+}
+
+.browser-devtools {
+  flex: none;
+  min-height: 120px;
+  position: relative;
+  border-top: 1px solid var(--border);
+}
+
+.browser-devtools-resizer {
+  flex: none;
+  height: 5px;
+  cursor: row-resize;
+  position: relative;
+  z-index: 30;
+}
+
+.browser-devtools-resizer:hover {
+  background: var(--accent);
+  opacity: 0.4;
+}
+
 .browser-tab-close {
   flex: none;
   width: 16px;

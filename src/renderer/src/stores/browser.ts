@@ -24,6 +24,10 @@ interface BrowserState {
   profiles: BrowserProfileInfo[]
   /** Выбранный профиль для новых табов; снапшот + выбор юзера. */
   selectedProfileId: string
+  /** Док DevTools открыт для активного таба. */
+  devToolsOpen: boolean
+  /** Высота дока DevTools (persist panels.browser.devToolsHeight). */
+  devToolsHeight: number
   toggleOpen: () => void
   setWidth: (width: number) => void
   /** Снапшот списка табов (browserList при монтировании панели). */
@@ -35,6 +39,8 @@ interface BrowserState {
   selectProfile: (id: string) => void
   setActive: (id: string | null) => void
   setError: (error: BrowserError | null) => void
+  setDevToolsOpen: (open: boolean) => void
+  setDevToolsHeight: (height: number) => void
   /** Применить push-событие таба из main (browser:event). */
   applyEvent: (tabId: string, event: BrowserTabEvent) => void
 }
@@ -50,6 +56,8 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
   activeId: null,
   error: null,
   closedCount: 0,
+  devToolsOpen: false,
+  devToolsHeight: 240,
   profiles: [{ id: 'default', name: 'Default' }],
   selectedProfileId: 'default',
   toggleOpen: () => set((state) => ({ open: !state.open })),
@@ -66,6 +74,9 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
   selectProfile: (selectedProfileId) => set({ selectedProfileId }),
   setActive: (activeId) => set({ activeId }),
   setError: (error) => set({ error }),
+  setDevToolsOpen: (devToolsOpen) => set({ devToolsOpen }),
+  setDevToolsHeight: (devToolsHeight) =>
+    set({ devToolsHeight: Math.min(Math.max(devToolsHeight, 120), Math.max(160, window.innerHeight - 320)) }),
   applyEvent: (tabId, event) => {
     const { tabs, activeId } = get()
     switch (event.type) {
@@ -90,7 +101,16 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
         set({ tabs: patchTab(tabs, tabId, { favicon: event.url }) })
         break
       case 'audio':
-        set({ tabs: patchTab(tabs, tabId, { audio: event.audible }) })
+        set({ tabs: patchTab(tabs, tabId, { audio: event.audible, muted: event.muted }) })
+        break
+      case 'zoom':
+        set({ tabs: patchTab(tabs, tabId, { zoomLevel: event.level }) })
+        break
+      case 'devtools':
+        set({
+          tabs: patchTab(tabs, tabId, { devToolsOpen: event.open }),
+          devToolsOpen: activeId === tabId ? event.open : get().devToolsOpen
+        })
         break
       case 'loading':
         set({

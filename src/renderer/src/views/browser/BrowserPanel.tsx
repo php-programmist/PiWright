@@ -11,6 +11,7 @@ import { confirmDialog } from '../../components/ConfirmDialog'
 import { projectKey, useSessionsStore } from '../../stores/sessions'
 import { useCenterProject } from '../../stores/tabs'
 import type { BrowserHistoryEntry, BrowserImportSource, BrowserProfileInfo, BrowserSuggestion } from '../../../../shared/ipc-contracts'
+import { ZOOM_STEP_PERCENTS, zoomPercentOf } from '../../../../shared/browser-zoom-levels'
 
 /** URL из адресной строки: без схемы — https://; about:blank, file:// и т.п. проходят как есть. */
 function normalizeUrl(raw: string): string {
@@ -57,8 +58,14 @@ export function BrowserPanel(): React.JSX.Element {
   const [newProfileName, setNewProfileName] = useState('')
   const [importSources, setImportSources] = useState<BrowserImportSource[] | null>(null)
   const [importStatus, setImportStatus] = useState<string | null>(null)
+  const [zoomOpen, setZoomOpen] = useState(false)
   const areaRef = useRef<HTMLDivElement>(null)
+  const devToolsAreaRef = useRef<HTMLDivElement>(null)
   const rafRef = useRef<number | null>(null)
+
+  const devToolsOpen = useBrowserStore((s) => s.devToolsOpen)
+  const devToolsHeight = useBrowserStore((s) => s.devToolsHeight)
+  const setDevToolsHeight = useBrowserStore((s) => s.setDevToolsHeight)
 
   const active = tabs.find((tab) => tab.id === activeId) ?? null
 
@@ -84,16 +91,29 @@ export function BrowserPanel(): React.JSX.Element {
     })
   }, [])
 
+  const sendDevToolsBounds = useCallback((): void => {
+    const area = devToolsAreaRef.current
+    if (area === null) return
+    const rect = area.getBoundingClientRect()
+    window.piwright.browserSetDevToolsBounds({
+      x: rect.left,
+      y: rect.top,
+      width: rect.width,
+      height: rect.height
+    })
+  }, [])
+
   /** Коалесцируем серии обновлений геометрии (перетаскивание ресайзера, анимации) в один
    *  IPC-вызов на кадр; активный таб читается в кадре, чтобы не отправить bounds старому. */
   const scheduleBounds = useCallback((): void => {
     if (rafRef.current !== null) return
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = null
-      const id = useBrowserStore.getState().activeId
-      if (id !== null) sendBounds(id)
+      const state = useBrowserStore.getState()
+      if (state.activeId !== null) sendBounds(state.activeId)
+      if (state.devToolsOpen) sendDevToolsBounds()
     })
-  }, [sendBounds])
+  }, [sendBounds, sendDevToolsBounds])
 
   const activateTab = useCallback(
     async (id: string): Promise<void> => {
@@ -104,8 +124,9 @@ export function BrowserPanel(): React.JSX.Element {
       setSuggestOpen(false)
       await window.piwright.browserActivate(id)
       sendBounds(id)
+      if (useBrowserStore.getState().devToolsOpen) sendDevToolsBounds()
     },
-    [sendBounds]
+    [sendBounds, sendDevToolsBounds]
   )
 
   const newTab = useCallback(async (): Promise<void> => {
@@ -164,8 +185,18 @@ export function BrowserPanel(): React.JSX.Element {
         return
       }
       store.setActive(first.id)
+      // Док DevTools: состояние дока в main — источник истины; сохранённая настройка (hydrate)
+      // говорит, каким оно должно быть, и расхождение исправляется одним toggle.
+      const want = useBrowserStore.getState().devToolsOpen
+      if (first.devToolsOpen !== want) {
+        const res = await window.piwright.browserDevToolsToggle(first.id)
+        useBrowserStore.getState().setDevToolsOpen(res.ok && res.open === true)
+      } else {
+        useBrowserStore.getState().setDevToolsOpen(first.devToolsOpen)
+      }
       await window.piwright.browserActivate(first.id)
       sendBounds(first.id)
+      if (useBrowserStore.getState().devToolsOpen) scheduleBounds()
     })()
     return () => {
       disposed = true
@@ -175,7 +206,7 @@ export function BrowserPanel(): React.JSX.Element {
       store.setTabs([])
       store.setError(null)
     }
-  }, [sendBounds])
+  }, [sendBounds, scheduleBounds])
 
   // Push-события табов из main.
   useEffect(
@@ -228,6 +259,43 @@ export function BrowserPanel(): React.JSX.Element {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [reopenTab])
+
+  const applyZoom = useCallback(
+    async (action: 'in' | 'out' | 'reset'): Promise<void> => {
+      const id = useBrowserStore.getState().activeId
+      if (id === null) return
+      const res = await window.piwright.browserZoomStep(id, action)
+      if (res.ok && res.level !== null) {
+        useBrowserStore.getState().applyEvent(id, { type: 'zoom', level: res.level })
+      }
+    },
+    []
+  )
+
+  const toggleDevTools = useCallback(async (): Promise<void> => {
+    const id = useBrowserStore.getState().activeId
+    if (id === null) return
+    const res = await window.piwright.browserDevToolsToggle(id)
+    if (!res.ok) return
+    const open = res.open === true
+    useBrowserStore.getState().setDevToolsOpen(open)
+    persistPanel('browser', { devTools: open })
+    if (open) scheduleBounds()
+  }, [scheduleBounds])
+
+  // Пункты меню приложения (акселераторы живут в main, действие — к активному табу).
+  useEffect(() => {
+    const offZoom = window.piwright.onMenuBrowserZoom((action) => {
+      void applyZoom(action)
+    })
+    const offDevTools = window.piwright.onMenuBrowserDevTools(() => {
+      void toggleDevTools()
+    })
+    return () => {
+      offZoom()
+      offDevTools()
+    }
+  }, [applyZoom, toggleDevTools])
 
   const refreshProfiles = useCallback(async (): Promise<void> => {
     const res = await window.piwright.browserProfilesList()
@@ -318,12 +386,14 @@ export function BrowserPanel(): React.JSX.Element {
     })()
   }
 
-  // Геометрия области таба: любой ресайз (панель, окно, доки) и скролл → bounds в main.
+  // Геометрия области таба и дока DevTools: любой ресайз (панель, окно, доки) и скролл → bounds в main.
   useEffect(() => {
     const area = areaRef.current
     if (area === null) return
     const observer = new ResizeObserver(scheduleBounds)
     observer.observe(area)
+    const devToolsArea = devToolsAreaRef.current
+    if (devToolsArea !== null) observer.observe(devToolsArea)
     window.addEventListener('resize', scheduleBounds)
     window.addEventListener('scroll', scheduleBounds, true)
     return () => {
@@ -332,7 +402,7 @@ export function BrowserPanel(): React.JSX.Element {
       window.removeEventListener('scroll', scheduleBounds, true)
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current)
     }
-  }, [scheduleBounds])
+  }, [scheduleBounds, devToolsOpen])
 
   const startResize = (down: React.MouseEvent): void => {
     down.preventDefault()
@@ -346,6 +416,23 @@ export function BrowserPanel(): React.JSX.Element {
     }
     document.body.style.userSelect = 'none'
     document.body.style.cursor = 'col-resize'
+    window.addEventListener('mousemove', move)
+    window.addEventListener('mouseup', up)
+  }
+
+  const startDevToolsResize = (down: React.MouseEvent): void => {
+    down.preventDefault()
+    const move = (e: MouseEvent): void => setDevToolsHeight(window.innerHeight - e.clientY)
+    const up = (): void => {
+      window.removeEventListener('mousemove', move)
+      window.removeEventListener('mouseup', up)
+      document.body.style.userSelect = ''
+      document.body.style.cursor = ''
+      persistPanel('browser', { devToolsHeight: useBrowserStore.getState().devToolsHeight })
+      scheduleBounds()
+    }
+    document.body.style.userSelect = 'none'
+    document.body.style.cursor = 'row-resize'
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up)
   }
@@ -392,13 +479,34 @@ export function BrowserPanel(): React.JSX.Element {
               />
             )}
             <span className="browser-tab-title">{tab.title !== '' ? tab.title : tab.url}</span>
-            {tab.audio && (
-              <svg className="browser-tab-audio" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-                <title>{t('Tab is playing audio')}</title>
-                <path d="M2 6h3l4-3v10l-4-3H2z" fill="currentColor" />
-                <path d="M11.5 5.5c1 .9 1 4.1 0 5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-              </svg>
-            )}
+            <button
+              className={`icon browser-tab-mute${tab.muted ? ' muted' : ''}`}
+              title={tab.muted ? t('Unmute tab') : t('Mute tab')}
+              data-testid="browser-tab-mute"
+              onClick={(e) => {
+                e.stopPropagation()
+                void window.piwright.browserMute(tab.id)
+              }}
+            >
+              {tab.muted ? (
+                <svg className="browser-tab-audio" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M2 6h3l4-3v10l-4-3H2z" fill="currentColor" />
+                  <path d="M11 6l4 4M15 6l-4 4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+                </svg>
+              ) : tab.audio ? (
+                <svg className="browser-tab-audio" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+                  <title>{t('Tab is playing audio')}</title>
+                  <path d="M2 6h3l4-3v10l-4-3H2z" fill="currentColor" />
+                  <path d="M11.5 5.5c1 .9 1 4.1 0 5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+                </svg>
+              ) : (
+                <svg className="browser-tab-audio idle" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M2 6h3l4-3v10l-4-3H2z" fill="currentColor" />
+                  <path d="M11.5 5.5c1 .9 1 4.1 0 5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+                  <path d="M2 14L14 2" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+                </svg>
+              )}
+            </button>
             <button
               className="icon browser-tab-close"
               title={t('Close tab')}
@@ -526,6 +634,46 @@ export function BrowserPanel(): React.JSX.Element {
             />
           </svg>
         </button>
+        <button
+          className="icon browser-nav"
+          title={t('Zoom')}
+          data-testid="browser-zoom-btn"
+          aria-expanded={zoomOpen}
+          disabled={active === null}
+          onClick={() => {
+            setZoomOpen((open) => !open)
+            setHistoryOpen(false)
+            setProfilesOpen(false)
+            setSuggestOpen(false)
+          }}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.25" fill="none" stroke="currentColor" strokeWidth="1.3" />
+            <path d="M10.25 10.25L14 14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          </svg>
+        </button>
+        <span className="browser-zoom-value" data-testid="browser-zoom-value">
+          {zoomPercentOf(active?.zoomLevel ?? 0)}%
+        </span>
+        <button
+          className={`icon browser-nav${devToolsOpen ? ' active' : ''}`}
+          title={t('Toggle DevTools')}
+          data-testid="browser-devtools-btn"
+          aria-pressed={devToolsOpen}
+          disabled={active === null}
+          onClick={() => void toggleDevTools()}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+            <path
+              d="M10.5 2.5a3.5 3.5 0 0 0-4.2 4.4L2.5 10.7a1.3 1.3 0 0 0 1.8 1.8l3.8-3.8a3.5 3.5 0 0 0 4.4-4.2l-2 2-1.5-1.5z"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </button>
         <input
           className="browser-url"
           data-testid="browser-url"
@@ -576,6 +724,27 @@ export function BrowserPanel(): React.JSX.Element {
           }}
         />
       </div>
+      {zoomOpen && (
+        <div className="browser-zoom" data-testid="browser-zoom">
+          {ZOOM_STEP_PERCENTS.map((pct) => (
+            <button
+              key={pct}
+              data-testid="browser-zoom-item"
+              disabled={active === null}
+              onClick={() => {
+                void window.piwright.browserSetZoom(activeId ?? '', pct).then((res) => {
+                  if (res.ok && res.level !== null && activeId !== null) {
+                    useBrowserStore.getState().applyEvent(activeId, { type: 'zoom', level: res.level })
+                  }
+                })
+                setZoomOpen(false)
+              }}
+            >
+              {pct}%
+            </button>
+          ))}
+        </div>
+      )}
       {suggestOpen && suggestions.length > 0 && (
         <div className="browser-suggest" data-testid="browser-suggest">
           {suggestions.map((s, i) => (
@@ -725,8 +894,14 @@ export function BrowserPanel(): React.JSX.Element {
         </div>
       )}
       <div className="browser-body" ref={areaRef} data-testid="browser-area">
-        {active === null && <div className="browser-empty">{t('No tabs yet — open one with the + button above')}</div>}
+        {active === null && !devToolsOpen && <div className="browser-empty">{t('No tabs yet — open one with the + button above')}</div>}
       </div>
+      {devToolsOpen && (
+        <>
+          <div className="browser-devtools-resizer" data-testid="browser-devtools-resizer" onMouseDown={startDevToolsResize} />
+          <div className="browser-devtools" ref={devToolsAreaRef} data-testid="browser-devtools-area" style={{ height: devToolsHeight }} />
+        </>
+      )}
     </aside>
   )
 }

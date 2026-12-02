@@ -68,7 +68,9 @@ export function hydratePanels(settings: Settings): void {
   if (browser !== undefined)
     useBrowserStore.setState({
       ...(browser.open !== undefined ? { open: browser.open } : {}),
-      ...(browser.width !== undefined ? { width: browser.width } : {})
+      ...(browser.width !== undefined ? { width: browser.width } : {}),
+      ...(browser.devTools !== undefined ? { devToolsOpen: browser.devTools } : {}),
+      ...(browser.devToolsHeight !== undefined ? { devToolsHeight: browser.devToolsHeight } : {})
     })
   if (sessions !== undefined)
     useSessionsStore.setState({
