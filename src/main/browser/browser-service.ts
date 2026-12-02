@@ -8,7 +8,9 @@
 import { randomUUID } from 'node:crypto'
 import { optionalElectron } from '../electron-optional'
 import type { BrowserHistoryStore } from './browser-history'
+import type { BrowserZoomStore } from './browser-zoom'
 import type { BrowserRect, BrowserTabEvent, BrowserTabInfo } from '../../shared/ipc-contracts'
+import { ZOOM_LEVELS as ZOOM_LEVELS_SHARED, ZOOM_MAX, ZOOM_MIN, zoomLevelForPercent } from '../../shared/browser-zoom-levels'
 
 /** Минимальный webContents таба: реальный Electron WebContents или фейк тестов. */
 export interface WebContentsLike {
@@ -22,6 +24,12 @@ export interface WebContentsLike {
   close(): void
   isLoading(): boolean
   navigationHistory: { canGoBack(): boolean; canGoForward(): boolean }
+  setAudioMuted(muted: boolean): void
+  getZoomLevel(): number
+  setZoomLevel(level: number): void
+  setDevToolsWebContents(devTools: unknown): void
+  openDevTools(options: { mode: 'detach' }): void
+  closeDevTools(): void
   setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' | 'allow' }): void
   on(event: string, listener: (...args: unknown[]) => void): void
   removeAllListeners(): void
@@ -66,10 +74,41 @@ interface TabEntry {
   profileId: string
   /** Последние границы (renderer присылает по ресайзу); применяются при активации. */
   bounds: BrowserRect | null
+  /** Зум задан до первой навигации (webContents.getURL() ещё пуст) — сохранить по origin
+   *  навигации и применить к текущему view. */
+  pendingZoom: number | null
+}
+
+/** Origin URL для per-origin зума; null — пустой/неполный URL (about:blank и т.п.). */
+function originOf(url: string): string | null {
+  if (url === '') return null
+  try {
+    const u = new URL(url)
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null
+    return u.origin
+  } catch {
+    return null
+  }
 }
 
 /** Лимит табов: new-window-цепочки (реклама/редиректы) не должны съедать память. */
 const TABS_MAX = 32
+
+/** Открытый док DevTools: таб + его view (док внизу панели браузера).
+ *  View одноразовый: Electron фиксирует devtools-webContents инспектируемой цели при первом
+ *  openDevTools, поэтому переиспользование уже служившего дока (или повторный
+ *  setDevToolsWebContents) даёт док без инспектора. При закрытии webContents дока закрывается,
+ *  при открытии создаётся новый. */
+interface DevToolsEntry {
+  inspectedTabId: string
+  view: WebContentsViewLike
+  /** View привязан к окну (detachActive открепляет, повторный remove не нужен). */
+  attached: boolean
+}
+
+/** Лестница зума как в Chrome: уровень Chromium → проценты (уровень n ≈ 1.1^n, далее —
+ *  стандартные дискретные ступени). Шаг меню — соседняя ступень. */
+const ZOOM_LEVELS = ZOOM_LEVELS_SHARED
 
 /** Лимит стека закрытых табов (переоткрытие, как в Chrome). */
 const CLOSED_MAX = 25
@@ -85,12 +124,16 @@ export class BrowserService {
   private readonly tabs = new Map<string, TabEntry>()
   private activeId: string | null = null
   private readonly closed: ClosedTab[] = []
+  private devTools: DevToolsEntry | null = null
+  /** Последние границы дока: применяются сразу при открытии/смене таба. */
+  private devToolsBounds: BrowserRect | null = null
 
   constructor(
     private readonly events: BrowserEvents,
     private readonly getWindow: WindowProvider = () => null,
     private readonly createView: ViewFactory = defaultViewFactory,
-    private readonly history: BrowserHistoryStore | null = null
+    private readonly history: BrowserHistoryStore | null = null,
+    private readonly zoom: BrowserZoomStore | null = null
   ) {}
 
   /** Новый таб в фоне (view не привязывается к окну — активация отдельным вызовом). */
@@ -105,13 +148,26 @@ export class BrowserService {
       title: '',
       favicon: null,
       audio: false,
+      muted: false,
       loading: true,
       canGoBack: false,
       canGoForward: false,
-      profileId
+      profileId,
+      zoomLevel: 0,
+      devToolsOpen: false
     }
-    const entry: TabEntry = { view, info, profileId, bounds: null }
+    const entry: TabEntry = { view, info, profileId, bounds: null, pendingZoom: null }
     this.wire(info.id, entry)
+    // Сохранённый per-origin зум применяется и при первой навигации (wire/navigated),
+    // и здесь — чтобы снапшот таба был с верным уровнем сразу.
+    const startOrigin = originOf(url)
+    if (startOrigin !== null) {
+      const level = this.zoom?.getZoomLevel(profileId, startOrigin) ?? 0
+      if (level !== 0) {
+        view.webContents.setZoomLevel(level)
+        info.zoomLevel = level
+      }
+    }
     view.webContents.setWindowOpenHandler((details) => {
       this.openNewTab(details.url, profileId)
       return { action: 'deny' }
@@ -151,6 +207,17 @@ export class BrowserService {
     if (win !== null) {
       win.contentView.addChildView(entry.view)
       if (entry.bounds !== null) entry.view.setBounds(entry.bounds)
+      // Открытый док DevTools следует за активным табом: при смене таба он закрывается
+      // и заново открывается над новым (view уже откреплён detachActive выше).
+      if (this.devTools !== null && this.devTools.inspectedTabId !== id) {
+        this.closeDevTools(this.devTools.inspectedTabId)
+        this.toggleDevTools(id)
+      } else if (this.devTools !== null) {
+        const view = this.devTools.view
+        win.contentView.addChildView(view)
+        this.devTools.attached = true
+        if (this.devToolsBounds !== null) view.setBounds(this.devToolsBounds)
+      }
     }
     return true
   }
@@ -158,6 +225,7 @@ export class BrowserService {
   close(id: string): void {
     const entry = this.tabs.get(id)
     if (entry === undefined) return
+    if (this.devTools !== null && this.devTools.inspectedTabId === id) this.closeDevTools(id)
     if (this.activeId === id) {
       this.detachActive(this.getWindow())
       this.activeId = null
@@ -219,6 +287,126 @@ export class BrowserService {
     return true
   }
 
+  /** Переключить глушение звука таба (индикатор audible продолжает приходить audio-state-changed;
+   *  Electron не отдаёт состояние заглушения обратно — оно живёт в info таба). */
+  toggleMute(id: string): boolean {
+    const entry = this.tabs.get(id)
+    if (entry === undefined) return false
+    const muted = !entry.info.muted
+    entry.view.webContents.setAudioMuted(muted)
+    entry.info = { ...entry.info, muted }
+    this.events.onTabEvent(id, { type: 'audio', audible: entry.info.audio, muted })
+    return true
+  }
+
+  /** Уровень зума таба (уровни Chromium: 0 = 100%). */
+  zoomLevel(id: string): number | null {
+    const entry = this.tabs.get(id)
+    if (entry === undefined) return null
+    return entry.view.webContents.getZoomLevel()
+  }
+
+  /** Установить зум таба по процентам (100 = обычный; ближайшая ступень лестницы) и
+   *  запомнить для его origin (журнал browser-zoom.json). */
+  setZoomPercent(id: string, percent: number): number | null {
+    if (!Number.isFinite(percent)) return null
+    return this.setZoomLevel(id, zoomLevelForPercent(percent))
+  }
+
+  /** Установить зум таба и запомнить для его origin (журнал browser-zoom.json). */
+  setZoomLevel(id: string, level: number): number | null {
+    const entry = this.tabs.get(id)
+    if (entry === undefined) return null
+    const clamped = Math.min(Math.max(level, ZOOM_MIN), ZOOM_MAX)
+    let best = 0
+    let bestDiff = Number.POSITIVE_INFINITY
+    for (const step of ZOOM_LEVELS) {
+      const diff = Math.abs(step - clamped)
+      if (diff < bestDiff) {
+        bestDiff = diff
+        best = step
+      }
+    }
+    entry.view.webContents.setZoomLevel(best)
+    entry.info = { ...entry.info, zoomLevel: best }
+    const origin = originOf(entry.view.webContents.getURL())
+    if (origin !== null) {
+      this.zoom?.setZoomLevel(entry.profileId, origin, best)
+      entry.pendingZoom = null
+    } else {
+      entry.pendingZoom = best
+    }
+    this.events.onTabEvent(id, { type: 'zoom', level: best })
+    return best
+  }
+
+  /** Зум активного/указанного таба на ступень меню (in/out/reset). */
+  zoomStep(id: string, action: 'in' | 'out' | 'reset'): number | null {
+    const current = this.zoomLevel(id)
+    if (current === null) return null
+    if (action === 'reset') return this.setZoomLevel(id, 0)
+    const sorted = [...ZOOM_LEVELS].sort((a, b) => a - b)
+    if (action === 'in') {
+      const next = sorted.find((level) => level > current)
+      return next === undefined ? current : this.setZoomLevel(id, next)
+    }
+    const prev = sorted.filter((level) => level < current).at(-1)
+    return prev === undefined ? current : this.setZoomLevel(id, prev)
+  }
+
+  /** Открыть/закрыть прикомандированный DevTools таба; результат — фактическое состояние дока
+   *  (renderer не угадывает), null — таб неизвестен. Повторный вызов для того же таба закрывает. */
+  toggleDevTools(id: string): boolean | null {
+    const entry = this.tabs.get(id)
+    if (entry === undefined) return null
+    if (this.devTools !== null && this.devTools.inspectedTabId === id) {
+      this.closeDevTools(id)
+      return false
+    }
+    this.closeDevTools()
+    const win = this.getWindow()
+    if (win === null) return null
+    const view = this.createView(`persist:browser-${entry.profileId}`)
+    if (view === null) return null
+    if (this.devToolsBounds !== null) view.setBounds(this.devToolsBounds)
+    win.contentView.addChildView(view)
+    const inspected = entry.view.webContents
+    inspected.setDevToolsWebContents(view.webContents)
+    inspected.openDevTools({ mode: 'detach' })
+    this.devTools = { inspectedTabId: id, view, attached: true }
+    entry.info = { ...entry.info, devToolsOpen: true }
+    this.events.onTabEvent(id, { type: 'devtools', open: true })
+    return true
+  }
+
+  /** Границы дока DevTools в координатах окна (renderer присылает по ресайзу). Живут в сервисе,
+   *  чтобы новое открытие/смена таба не оставляла док нулевым. */
+  setDevToolsBounds(rect: BrowserRect): void {
+    const bounds: BrowserRect = {
+      x: Math.max(0, Math.round(rect.x)),
+      y: Math.max(0, Math.round(rect.y)),
+      width: Math.max(0, Math.round(rect.width)),
+      height: Math.max(0, Math.round(rect.height))
+    }
+    this.devToolsBounds = bounds
+    if (this.devTools !== null) this.devTools.view.setBounds(bounds)
+  }
+
+  /** Закрыть док DevTools; tabId — таб, которому сообщать (inspected по умолчанию). */
+  private closeDevTools(tabId?: string): void {
+    if (this.devTools === null) return
+    const dev = this.devTools
+    this.devTools = null
+    const win = this.getWindow()
+    if (win !== null && dev.attached) win.contentView.removeChildView(dev.view)
+    this.tabs.get(dev.inspectedTabId)?.view.webContents.closeDevTools()
+    dev.view.webContents.close()
+    const notifyId = tabId ?? dev.inspectedTabId
+    const inspected = this.tabs.get(notifyId)
+    if (inspected !== undefined) inspected.info = { ...inspected.info, devToolsOpen: false }
+    this.events.onTabEvent(notifyId, { type: 'devtools', open: false })
+  }
+
   /** Границы таба в координатах окна: запоминаются всегда, к активному применяются сразу. */
   setBounds(id: string, rect: BrowserRect): void {
     const entry = this.tabs.get(id)
@@ -251,9 +439,17 @@ export class BrowserService {
   }
 
   private detachActive(win: BrowserWindowLike | null): void {
-    if (win === null || this.activeId === null) return
-    const entry = this.tabs.get(this.activeId)
-    if (entry !== undefined) win.contentView.removeChildView(entry.view)
+    if (win === null) return
+    if (this.activeId !== null) {
+      const entry = this.tabs.get(this.activeId)
+      if (entry !== undefined) win.contentView.removeChildView(entry.view)
+    }
+    // Закрытая панель не должна оставлять док DevTools привязанным к окну (сессия DevTools при
+    // этом жива — повторное addChildView возвращает тот же инспектор).
+    if (this.devTools !== null && this.devTools.attached) {
+      win.contentView.removeChildView(this.devTools.view)
+      this.devTools.attached = false
+    }
   }
 
   /** new-window (target=_blank, window.open) — новый фоновый таб того же профиля. */
@@ -271,6 +467,23 @@ export class BrowserService {
       if (typeof url !== 'string') return
       const info = patch({ url, canGoBack: wc.navigationHistory.canGoBack(), canGoForward: wc.navigationHistory.canGoForward() })
       if (url !== 'about:blank') this.history?.record(entry.profileId, url)
+      const origin = originOf(url)
+      if (origin !== null) {
+        // В Electron webContents.setZoomLevel действует на всю партицию (session-wide), поэтому
+        // источник истины — свой per-origin журнал; снапшот таба сверяется с ним всегда,
+        // setZoomLevel вызывается только при реальном расхождении.
+        const level = entry.pendingZoom ?? this.zoom?.getZoomLevel(entry.profileId, origin) ?? 0
+        const changed = level !== entry.info.zoomLevel
+        if (level !== wc.getZoomLevel()) wc.setZoomLevel(level)
+        if (changed) {
+          entry.info = { ...entry.info, zoomLevel: level }
+          this.events.onTabEvent(id, { type: 'zoom', level })
+        }
+        if (entry.pendingZoom !== null) {
+          this.zoom?.setZoomLevel(entry.profileId, origin, entry.pendingZoom)
+          entry.pendingZoom = null
+        }
+      }
       this.events.onTabEvent(id, { type: 'navigated', url: info.url, canGoBack: info.canGoBack, canGoForward: info.canGoForward })
     }
     wc.on('did-navigate', (...args: unknown[]) => navigated(args[1]))
@@ -293,8 +506,9 @@ export class BrowserService {
     })
     wc.on('audio-state-changed', (...args: unknown[]) => {
       const audible = args[1] === true
-      patch({ audio: audible })
-      this.events.onTabEvent(id, { type: 'audio', audible })
+      const muted = args[2] === true
+      patch({ audio: audible, muted })
+      this.events.onTabEvent(id, { type: 'audio', audible, muted })
     })
     wc.on('did-start-loading', () => {
       patch({ loading: true })
@@ -314,6 +528,11 @@ export class BrowserService {
     })
     wc.on('render-process-gone', () => {
       this.close(id)
+    })
+    wc.on('devtools-closed', () => {
+      // Событие приходит асинхронно: закрытый ранее таб может сообщить о закрытии уже после
+      // того, как док переприкомандирован к другому — закрывать можно только свой док.
+      if (this.devTools !== null && this.devTools.inspectedTabId === id) this.closeDevTools(id)
     })
   }
 }

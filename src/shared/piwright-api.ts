@@ -228,6 +228,14 @@ import {
   BROWSER_IMPORT_FILE_CHANNEL,
   BROWSER_IMPORT_SOURCES_CHANNEL,
   BROWSER_IMPORT_CHROME_CHANNEL,
+  BROWSER_MUTE_CHANNEL,
+  BROWSER_SET_ZOOM_CHANNEL,
+  BROWSER_ZOOM_STEP_CHANNEL,
+  BROWSER_GET_ZOOM_CHANNEL,
+  BROWSER_DEVTOOLS_TOGGLE_CHANNEL,
+  BROWSER_SET_DEVTOOLS_BOUNDS_CHANNEL,
+  APP_MENU_BROWSER_ZOOM_CHANNEL,
+  APP_MENU_BROWSER_DEVTOOLS_CHANNEL,
   WORKTREE_CREATE_CHANNEL,
   WORKTREE_REMOVE_CHANNEL
 } from './ipc-contracts'
@@ -235,6 +243,7 @@ import type {
   BackendMode,
   BrowserEventMessage,
   BrowserRect,
+  BrowserZoomAction,
   DaemonSkewInfo,
   ForkSessionResult,
   McpScope,
@@ -501,6 +510,14 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     browserSetBounds: (id: string, rect: BrowserRect) => {
       void invoke(BROWSER_SET_BOUNDS_CHANNEL, id, rect).catch(() => {})
     },
+    browserMute: (id: string) => invoke(BROWSER_MUTE_CHANNEL, id),
+    browserSetZoom: (id: string, level: number) => invoke(BROWSER_SET_ZOOM_CHANNEL, id, level),
+    browserZoomStep: (id: string, action: BrowserZoomAction) => invoke(BROWSER_ZOOM_STEP_CHANNEL, id, action),
+    browserGetZoom: (id: string) => invoke(BROWSER_GET_ZOOM_CHANNEL, id),
+    browserDevToolsToggle: (id: string) => invoke(BROWSER_DEVTOOLS_TOGGLE_CHANNEL, id),
+    browserSetDevToolsBounds: (rect: BrowserRect) => {
+      void invoke(BROWSER_SET_DEVTOOLS_BOUNDS_CHANNEL, rect).catch(() => {})
+    },
     browserList: () => invoke(BROWSER_LIST_CHANNEL),
     browserHistorySearch: (profileId: string, query: string, limit?: number) =>
       invoke(BROWSER_HISTORY_SEARCH_CHANNEL, profileId, query, limit),
@@ -514,6 +531,8 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     browserImportSources: () => invoke(BROWSER_IMPORT_SOURCES_CHANNEL),
     browserImportChrome: (profileId: string, sourceDir: string) => invoke(BROWSER_IMPORT_CHROME_CHANNEL, profileId, sourceDir),
     onBrowserEvent: (cb) => on<BrowserEventMessage>(transport, BROWSER_EVENT_CHANNEL)(cb),
+    onMenuBrowserZoom: (cb) => on<BrowserZoomAction>(transport, APP_MENU_BROWSER_ZOOM_CHANNEL)(cb),
+    onMenuBrowserDevTools: (cb) => on<void>(transport, APP_MENU_BROWSER_DEVTOOLS_CHANNEL)(cb),
     onPiEvent: (cb) => on<PiEventMessage>(transport, PI_EVENT_CHANNEL)(cb),
     onMenuSettings: (cb) => on<void>(transport, APP_MENU_SETTINGS_CHANNEL)(cb),
     onMenuStats: (cb) => on<void>(transport, APP_MENU_STATS_CHANNEL)(cb),

@@ -218,6 +218,12 @@ import {
   BROWSER_IMPORT_FILE_CHANNEL,
   BROWSER_IMPORT_SOURCES_CHANNEL,
   BROWSER_IMPORT_CHROME_CHANNEL,
+  BROWSER_MUTE_CHANNEL,
+  BROWSER_SET_ZOOM_CHANNEL,
+  BROWSER_ZOOM_STEP_CHANNEL,
+  BROWSER_GET_ZOOM_CHANNEL,
+  BROWSER_DEVTOOLS_TOGGLE_CHANNEL,
+  BROWSER_SET_DEVTOOLS_BOUNDS_CHANNEL,
   WORKTREE_CREATE_CHANNEL,
   WORKTREE_REMOVE_CHANNEL
 } from '../../shared/ipc-contracts'
@@ -235,6 +241,7 @@ import { KANBAN_DEFAULT_THEME_ID } from '../../shared/kanban-theme'
 import type { TerminalService } from '../terminal/terminal-service'
 import type { BrowserService } from '../browser/browser-service'
 import type { BrowserHistoryStore } from '../browser/browser-history'
+import type { BrowserZoomStore } from '../browser/browser-zoom'
 import { rankSuggestions } from '../browser/suggest'
 import { BrowserProfileStore } from '../browser/browser-profiles'
 import { clearBrowserPartition, importCookiesToSession, listBrowserImportSources, parseCookieFile, readChromeCookies } from '../browser/cookies'
@@ -569,6 +576,7 @@ export function registerIpc(
   browser: BrowserService,
   browserHistory: BrowserHistoryStore,
   browserProfiles: BrowserProfileStore,
+  browserZoom: BrowserZoomStore,
   loops: LoopController,
   kanban: KanbanService,
   kanbanThemes: KanbanThemeService,
@@ -684,6 +692,10 @@ export function registerIpc(
           if (typeof rec['open'] === 'boolean') entry.open = rec['open']
           if (typeof rec['width'] === 'number' && Number.isFinite(rec['width'])) entry.width = rec['width']
           if (typeof rec['height'] === 'number' && Number.isFinite(rec['height'])) entry.height = rec['height']
+          if (typeof rec['devTools'] === 'boolean') entry.devTools = rec['devTools']
+          if (typeof rec['devToolsHeight'] === 'number' && Number.isFinite(rec['devToolsHeight'])) {
+            entry.devToolsHeight = Math.min(Math.max(Math.round(rec['devToolsHeight']), 120), 2000)
+          }
           panels[name] = entry
         }
         safe.panels = panels
@@ -2177,6 +2189,47 @@ export function registerIpc(
     browser.setBounds(id, { x, y, width, height })
   })
 
+  router.handle(BROWSER_MUTE_CHANNEL, (id: unknown) => {
+    if (typeof id !== 'string' || id.length === 0) return { ok: false, error: 'Invalid request' }
+    return browser.toggleMute(id) ? { ok: true, error: null } : { ok: false, error: 'Unknown tab' }
+  })
+
+  router.handle(BROWSER_SET_ZOOM_CHANNEL, (id: unknown, percent: unknown) => {
+    if (typeof id !== 'string' || id.length === 0 || typeof percent !== 'number' || !Number.isFinite(percent)) {
+      return { ok: false, error: 'Invalid request', level: null }
+    }
+    const applied = browser.setZoomPercent(id, percent)
+    return applied === null ? { ok: false, error: 'Unknown tab', level: null } : { ok: true, error: null, level: applied }
+  })
+
+  router.handle(BROWSER_ZOOM_STEP_CHANNEL, (id: unknown, action: unknown) => {
+    if (typeof id !== 'string' || id.length === 0) return { ok: false, error: 'Invalid request', level: null }
+    if (action !== 'in' && action !== 'out' && action !== 'reset') return { ok: false, error: 'Invalid request', level: null }
+    const applied = browser.zoomStep(id, action)
+    return applied === null ? { ok: false, error: 'Unknown tab', level: null } : { ok: true, error: null, level: applied }
+  })
+
+  router.handle(BROWSER_GET_ZOOM_CHANNEL, (id: unknown) => {
+    if (typeof id !== 'string' || id.length === 0) return { ok: false, error: 'Invalid request', level: null }
+    const level = browser.zoomLevel(id)
+    return level === null ? { ok: false, error: 'Unknown tab', level: null } : { ok: true, error: null, level }
+  })
+
+  router.handle(BROWSER_DEVTOOLS_TOGGLE_CHANNEL, (id: unknown) => {
+    if (typeof id !== 'string' || id.length === 0) return { ok: false, error: 'Invalid request', open: null }
+    const open = browser.toggleDevTools(id)
+    return open === null ? { ok: false, error: 'Unknown tab', open: null } : { ok: true, error: null, open }
+  })
+
+  router.handle(BROWSER_SET_DEVTOOLS_BOUNDS_CHANNEL, (rect: unknown) => {
+    if (rect === null || typeof rect !== 'object' || Array.isArray(rect)) return
+    const r = rect as Record<string, unknown>
+    const { x, y, width, height } = r
+    if (typeof x !== 'number' || typeof y !== 'number' || typeof width !== 'number' || typeof height !== 'number') return
+    if (![x, y, width, height].every(Number.isFinite)) return
+    browser.setDevToolsBounds({ x, y, width, height })
+  })
+
   router.handle(BROWSER_LIST_CHANNEL, () => ({ ok: true, error: null, tabs: browser.list(), closedCount: browser.closedCount() }))
 
   router.handle(BROWSER_HISTORY_SEARCH_CHANNEL, (profileId: unknown, query: unknown, limit: unknown) => {
@@ -2216,6 +2269,7 @@ export function registerIpc(
     browser.closeTabsOfProfile(id)
     clearBrowserPartition(id)
     browserHistory.remove(id)
+    browserZoom.remove(id)
     return browserProfiles.delete(id)
       ? { ok: true, error: null }
       : { ok: false, error: 'The default profile cannot be deleted' }

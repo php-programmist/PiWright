@@ -312,6 +312,10 @@ export interface NotificationSettings {
 export interface PanelPrefs {
   open?: boolean
   width?: number
+  /** Панель DevTools браузера открыта (док внизу панели браузера). */
+  devTools?: boolean
+  /** Высота дока DevTools в панели браузера. */
+  devToolsHeight?: number
   /** Высота терминального дока (горизонтальная область внизу). */
   height?: number
   /** Git-панель: группировать изменения по репозиториям (несколько репо в проекте). */
@@ -319,6 +323,9 @@ export interface PanelPrefs {
 }
 
 export type PanelName = 'git' | 'files' | 'terminal' | 'gitlog' | 'transferlog' | 'kanban' | 'db' | 'deploy' | 'sessions' | 'browser'
+
+/** Действие зума из меню приложения (канал app:menu-browser-zoom). */
+export type BrowserZoomAction = 'in' | 'out' | 'reset'
 
 /** Сохранённая вкладка сессии для восстановления после рестарта (эффект Herdr): при старте
  *  хост пересоздаётся; живой ребёнок демона аттачится, мёртвый — обычный респавн с --session. */
@@ -945,11 +952,17 @@ export interface BrowserTabInfo {
   favicon: string | null
   /** Таб сейчас воспроизводит звук. */
   audio: boolean
+  /** Таб глушит звук (webContents.setAudioMuted). */
+  muted: boolean
   loading: boolean
   canGoBack: boolean
   canGoForward: boolean
   /** Профиль (партиция) таба — определяет, чью историю искать. */
   profileId: string
+  /** Уровень зума (session zoomLevel, 0 = 100%). */
+  zoomLevel: number
+  /** Для этого таба открыт прикомандированный DevTools. */
+  devToolsOpen: boolean
 }
 
 /** Событие таба браузера: renderer обновляет стор табов из этих сообщений. */
@@ -958,7 +971,9 @@ export type BrowserTabEvent =
   | { type: 'navigated'; url: string; canGoBack: boolean; canGoForward: boolean }
   | { type: 'title'; title: string }
   | { type: 'favicon'; url: string | null }
-  | { type: 'audio'; audible: boolean }
+  | { type: 'audio'; audible: boolean; muted: boolean }
+  | { type: 'zoom'; level: number }
+  | { type: 'devtools'; open: boolean }
   | { type: 'loading'; loading: boolean }
   | { type: 'failed'; description: string }
   | { type: 'closed' }
@@ -983,6 +998,16 @@ export interface BrowserListResult extends BrowserOpResult {
   tabs: BrowserTabInfo[]
   /** Размер стека закрытых табов (кнопка переоткрытия). */
   closedCount: number
+}
+
+export interface BrowserZoomResult extends BrowserOpResult {
+  /** Текущий уровень зума таба (session zoomLevel). */
+  level: number | null
+}
+
+export interface BrowserDevToolsResult extends BrowserOpResult {
+  /** Состояние дока DevTools после переключения (источник истины — main). */
+  open: boolean | null
 }
 
 /** Визит в журнале истории браузера (per-profile, новейшие первыми). */
@@ -1779,6 +1804,18 @@ export interface PiWrightApi {
   browserReload(id: string): Promise<BrowserOpResult>
   /** Границы таба в координатах окна (ресайз/скролл/переключение вкладок) — fire-and-forget. */
   browserSetBounds(id: string, rect: BrowserRect): void
+  /** Переключить глушение звука таба; null/ошибка — таб неизвестен. */
+  browserMute(id: string): Promise<BrowserOpResult>
+  /** Установить зум таба в процентах (ближайшая ступень лестницы Chrome; запоминается по origin). */
+  browserSetZoom(id: string, percent: number): Promise<BrowserZoomResult>
+  /** Шаг зума: in/out/reset (как пункты меню и Ctrl+/-/0). */
+  browserZoomStep(id: string, action: BrowserZoomAction): Promise<BrowserZoomResult>
+  /** Текущий уровень зума таба. */
+  browserGetZoom(id: string): Promise<BrowserZoomResult>
+  /** Открыть/закрыть прикомандированный DevTools таба; open — фактическое состояние дока. */
+  browserDevToolsToggle(id: string): Promise<BrowserDevToolsResult>
+  /** Границы дока DevTools в координатах окна — fire-and-forget. */
+  browserSetDevToolsBounds(rect: BrowserRect): void
   /** Список живых табов (после перезагрузки renderer'а табы в main остаются). */
   browserList(): Promise<BrowserListResult>
   /** Поиск по журналу визитов профиля: подстрока в url/title, пустой запрос — недавние. */
@@ -1799,6 +1836,10 @@ export interface PiWrightApi {
   /** Импорт cookies из профиля Chrome/Edge (DPAPI-расшифровка; v20 app-bound пропускается с предупреждением). */
   browserImportChrome(profileId: string, sourceDir: string): Promise<BrowserImportResult>
   onBrowserEvent(cb: (message: BrowserEventMessage) => void): () => void
+  /** Пункт меню «Zoom In/Out/Reset (browser tab)» — действие к активному табу панели браузера. */
+  onMenuBrowserZoom(cb: (action: BrowserZoomAction) => void): () => void
+  /** Пункт меню «Toggle Browser DevTools». */
+  onMenuBrowserDevTools(cb: () => void): () => void
   onPiEvent(cb: (message: PiEventMessage) => void): () => void
   onPiStatus(cb: (status: PiStatus) => void): () => void
   onFilesChanged(cb: (message: FileChangedMessage) => void): () => void
@@ -1812,6 +1853,8 @@ export const SETTINGS_SET_CHANNEL = 'settings:set'
 export const SETTINGS_REVEAL_CHANNEL = 'settings:reveal'
 export const APP_MENU_SETTINGS_CHANNEL = 'app:menu-settings'
 export const APP_MENU_STATS_CHANNEL = 'app:menu-stats'
+export const APP_MENU_BROWSER_ZOOM_CHANNEL = 'app:menu-browser-zoom'
+export const APP_MENU_BROWSER_DEVTOOLS_CHANNEL = 'app:menu-browser-devtools'
 export const STATS_QUERY_CHANNEL = 'stats:query'
 export const APP_VERSION_CHANNEL = 'app:version'
 export const APP_CHANGELOG_CHANNEL = 'app:changelog'
@@ -2030,6 +2073,12 @@ export const BROWSER_PROFILES_DELETE_CHANNEL = 'browser:profiles-delete'
 export const BROWSER_IMPORT_FILE_CHANNEL = 'browser:import-file'
 export const BROWSER_IMPORT_SOURCES_CHANNEL = 'browser:import-sources'
 export const BROWSER_IMPORT_CHROME_CHANNEL = 'browser:import-chrome'
+export const BROWSER_MUTE_CHANNEL = 'browser:mute'
+export const BROWSER_SET_ZOOM_CHANNEL = 'browser:set-zoom'
+export const BROWSER_ZOOM_STEP_CHANNEL = 'browser:zoom-step'
+export const BROWSER_GET_ZOOM_CHANNEL = 'browser:get-zoom'
+export const BROWSER_DEVTOOLS_TOGGLE_CHANNEL = 'browser:devtools-toggle'
+export const BROWSER_SET_DEVTOOLS_BOUNDS_CHANNEL = 'browser:set-devtools-bounds'
 export const TERM_DATA_CHANNEL = 'term:data'
 export const TERM_EXIT_CHANNEL = 'term:exit'
 export const PI_EVENT_CHANNEL = 'pi:event'
