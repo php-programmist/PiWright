@@ -149,6 +149,27 @@ export interface DeploySyncApplyResult {
   failures: string[]
 }
 
+/** Запись журнала передач (deploy:journal): одна передача файла — успех или ошибка.
+ *  source 'auto' — автозагрузка/автоудаление (save, auto+events, вотчер), 'manual' —
+ *  Upload Here / Download Here / Sync With Deployed. */
+export interface DeployJournalEntry {
+  /** Момент передачи, Date.now(). */
+  ts: number
+  /** Отображаемое имя проекта. */
+  project: string
+  /** Отображаемое имя цели деплоя. */
+  target: string
+  /** Род передачи: на хост, с хоста, удаление на хосте. */
+  op: 'upload' | 'download' | 'delete'
+  /** Локальный абсолютный путь (для delete — путь исходного файла). */
+  localPath: string
+  /** Удалённый абсолютный POSIX-путь. */
+  remotePath: string
+  ok: boolean
+  error: string | null
+  source: 'auto' | 'manual'
+}
+
 /** Стат файла/каталога на внешнем хосте (deploy:stat, для диалога прав). */
 export interface DeployStatResult {
   ok: boolean
@@ -210,7 +231,7 @@ export interface Settings {
   /** Язык интерфейса (дефолт English). */
   language: UiLanguage
   /** Состояние правых панелей — переживает перезапуск. */
-  panels: { git?: PanelPrefs; files?: PanelPrefs; terminal?: PanelPrefs; gitlog?: PanelPrefs; kanban?: PanelPrefs; db?: PanelPrefs; deploy?: PanelPrefs; sessions?: PanelPrefs; browser?: PanelPrefs }
+  panels: { git?: PanelPrefs; files?: PanelPrefs; terminal?: PanelPrefs; gitlog?: PanelPrefs; transferlog?: PanelPrefs; kanban?: PanelPrefs; db?: PanelPrefs; deploy?: PanelPrefs; sessions?: PanelPrefs; browser?: PanelPrefs }
   /** Развернутые проекты в панели слева (ключ projectKey) — переживает перезапуск. */
   expandedProjects: Record<string, boolean>
   /** Развернутые доски в панели канбана (ключ projectKey\0boardId). */
@@ -295,7 +316,7 @@ export interface PanelPrefs {
   groupByRepo?: boolean
 }
 
-export type PanelName = 'git' | 'files' | 'terminal' | 'gitlog' | 'kanban' | 'db' | 'deploy' | 'sessions' | 'browser'
+export type PanelName = 'git' | 'files' | 'terminal' | 'gitlog' | 'transferlog' | 'kanban' | 'db' | 'deploy' | 'sessions' | 'browser'
 
 /** Сохранённая вкладка сессии для восстановления после рестарта (эффект Herdr): при старте
  *  хост пересоздаётся; живой ребёнок демона аттачится, мёртвый — обычный респавн с --session. */
@@ -1761,6 +1782,7 @@ export interface PiWrightApi {
   onPiEvent(cb: (message: PiEventMessage) => void): () => void
   onPiStatus(cb: (status: PiStatus) => void): () => void
   onFilesChanged(cb: (message: FileChangedMessage) => void): () => void
+  onDeployJournal(cb: (entry: DeployJournalEntry) => void): () => void
   onTermData(cb: (message: TermDataMessage) => void): () => void
   onTermExit(cb: (message: TermExitMessage) => void): () => void
 }
@@ -1822,6 +1844,7 @@ export const DEPLOY_STAT_CHANNEL = 'deploy:stat'
 export const DEPLOY_COPY_CHANNEL = 'deploy:copy'
 export const DEPLOY_COMPARE_CHANNEL = 'deploy:compare'
 export const DEPLOY_SYNC_APPLY_CHANNEL = 'deploy:sync-apply'
+export const DEPLOY_JOURNAL_CHANNEL = 'deploy:journal'
 export const PROJECTS_REVEAL_CHANNEL = 'projects:reveal'
 export const SESSION_PROMPT_CHANNEL = 'session:prompt'
 export const SESSION_EDIT_PROMPT_CHANNEL = 'session:edit-prompt'

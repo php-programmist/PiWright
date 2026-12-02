@@ -14,7 +14,8 @@ import {
   SCHEDULED_CHANGED_CHANNEL,
   TERM_DATA_CHANNEL,
   TERM_EXIT_CHANNEL,
-  BROWSER_EVENT_CHANNEL
+  BROWSER_EVENT_CHANNEL,
+  DEPLOY_JOURNAL_CHANNEL
 } from '../shared/ipc-contracts'
 import type { DaemonSkewInfo, DaemonStatus, DaemonStopResult, PiStatus, ProjectEntry, Settings } from '../shared/ipc-contracts'
 import type { RpcPlatform } from '../shared/rpc-transport'
@@ -115,6 +116,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
   const kanbanThemes = new KanbanThemeService(join(host.userDataPath, 'kanban-themes.json'))
   const gitService = new GitService(() => settings.get())
   const deployService = new DeployService(() => settings.get(), getSshService(), gitService)
+  deployService.onJournal = (entry) => events.emit(DEPLOY_JOURNAL_CHANNEL, entry)
   gitService.onCheckoutSuccess = (project) => {
     void deployService.onCheckout(project).catch(() => {})
   }

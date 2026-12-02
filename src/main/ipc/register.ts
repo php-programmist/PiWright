@@ -674,7 +674,7 @@ export function registerIpc(
       if (raw['panels'] !== null && typeof raw['panels'] === 'object' && !Array.isArray(raw['panels'])) {
         const src = raw['panels'] as Record<string, unknown>
         const panels: Settings['panels'] = {}
-        for (const name of ['git', 'files', 'terminal', 'kanban', 'gitlog', 'db', 'deploy', 'sessions', 'browser'] as const) {
+        for (const name of ['git', 'files', 'terminal', 'kanban', 'gitlog', 'transferlog', 'db', 'deploy', 'sessions', 'browser'] as const) {
           const p = src[name]
           if (p === null || typeof p !== 'object' || Array.isArray(p)) continue
           const entry: PanelPrefs = {}

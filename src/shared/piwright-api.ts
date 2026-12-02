@@ -191,6 +191,7 @@ import {
   DEPLOY_COPY_CHANNEL,
   DEPLOY_COMPARE_CHANNEL,
   DEPLOY_SYNC_APPLY_CHANNEL,
+  DEPLOY_JOURNAL_CHANNEL,
   SSH_LIST_DIR_CHANNEL,
   SSH_SECRET_STATUS_CHANNEL,
   SSH_SET_SECRET_CHANNEL,
@@ -250,7 +251,7 @@ import type {
   TerminalProfileId,
   UpdateStatus
 } from './ipc-contracts'
-import type { FileChangedMessage, TermDataMessage, TermExitMessage } from './ipc-contracts'
+import type { DeployJournalEntry, FileChangedMessage, TermDataMessage, TermExitMessage } from './ipc-contracts'
 import type { RpcPlatform, RpcTransport } from './rpc-transport'
 
 function on<T>(transport: RpcTransport, channel: string): (cb: (value: T) => void) => () => void {
@@ -514,6 +515,7 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     onScheduledChanged: (cb) => on<void>(transport, SCHEDULED_CHANGED_CHANNEL)(cb),
     onPiStatus: (cb) => on<PiStatus>(transport, PI_STATUS_CHANNEL)(cb),
     onFilesChanged: (cb) => on<FileChangedMessage>(transport, FILES_CHANGED_CHANNEL)(cb),
+    onDeployJournal: (cb) => on<DeployJournalEntry>(transport, DEPLOY_JOURNAL_CHANNEL)(cb),
     onTermData: (cb) => on<TermDataMessage>(transport, TERM_DATA_CHANNEL)(cb),
     onTermExit: (cb) => on<TermExitMessage>(transport, TERM_EXIT_CHANNEL)(cb)
   }

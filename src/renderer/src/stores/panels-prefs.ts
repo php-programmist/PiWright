@@ -10,6 +10,7 @@ import { useGitStore } from './git'
 import { useFilesStore } from './files'
 import { useTerminalStore } from './terminal'
 import { useGitLogStore } from './gitlog'
+import { useTransferLogStore } from './transfer-log'
 import { useKanbanStore } from './kanban'
 import { useDbStore } from './db'
 import { useDeployStore } from './deploy'
@@ -31,7 +32,7 @@ export function persistPanel(panel: PanelName, patch: PanelPrefs): void {
 
 export function hydratePanels(settings: Settings): void {
   if (settings.leftRailPanel !== undefined) useLeftRailStore.setState({ active: settings.leftRailPanel })
-  const { git, files, terminal, gitlog, kanban, sessions, db, deploy, browser } = settings.panels
+  const { git, files, terminal, gitlog, transferlog, kanban, sessions, db, deploy, browser } = settings.panels
   if (git !== undefined) useGitStore.setState({ ...(git.open !== undefined ? { open: git.open } : {}), ...(git.width !== undefined ? { width: git.width } : {}), ...(git.groupByRepo !== undefined ? { groupByRepo: git.groupByRepo } : {}) })
   if (files !== undefined) useFilesStore.setState({ ...(files.open !== undefined ? { open: files.open } : {}), ...(files.width !== undefined ? { width: files.width } : {}) })
   if (terminal !== undefined)
@@ -43,6 +44,11 @@ export function hydratePanels(settings: Settings): void {
     useGitLogStore.setState({
       ...(gitlog.open !== undefined ? { open: gitlog.open } : {}),
       ...(gitlog.height !== undefined ? { height: gitlog.height } : {})
+    })
+  if (transferlog !== undefined)
+    useTransferLogStore.setState({
+      ...(transferlog.open !== undefined ? { open: transferlog.open } : {}),
+      ...(transferlog.height !== undefined ? { height: transferlog.height } : {})
     })
   if (kanban !== undefined)
     useKanbanStore.setState({
@@ -82,7 +88,11 @@ export function hydratePanels(settings: Settings): void {
     useFilesStore.setState({ open: false })
     persistPanel('files', { open: false })
   }
-  // Эксклюзивность терминал/gitlog: оба открыты → остаётся терминал.
+  // Эксклюзивность терминал/gitlog/transferlog: приоритет терминал > gitlog > transferlog.
+  if ((transferlog?.open ?? false) && ((terminal?.open ?? false) || (gitlog?.open ?? false))) {
+    useTransferLogStore.setState({ open: false })
+    persistPanel('transferlog', { open: false })
+  }
   if ((terminal?.open ?? false) && (gitlog?.open ?? false)) {
     useGitLogStore.setState({ open: false })
     persistPanel('gitlog', { open: false })

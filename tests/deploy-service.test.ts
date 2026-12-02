@@ -15,7 +15,7 @@ import { GitService } from '../src/main/git/git-service'
 import { DeployService, mapDeployPath } from '../src/main/deploy/deploy-service'
 import { reverseMapDeployPath, isDeployExcluded, withDefaultDeployExclusions } from '../src/shared/deploy-paths'
 import { mergeDeployTargets, mergeProjectDeployTargets, mergeDbConnections } from '../src/main/settings/settings-sanitize'
-import type { DeployTargetEntry, ProjectEntry, Settings, SshServerEntry } from '../src/shared/ipc-contracts'
+import type { DeployJournalEntry, DeployTargetEntry, ProjectEntry, Settings, SshServerEntry } from '../src/shared/ipc-contracts'
 
 const USER = 'deploy'
 const PASSWORD = 'deploy-pass'
@@ -746,6 +746,102 @@ describe('DeployService upload/delete', () => {
     expect(server.files.has('/var/www/fast.txt')).toBe(false)
     deploy.dispose()
   }, 30000)
+})
+
+describe('DeployService transfer journal', () => {
+  it('onLocalWrite journals a successful auto upload entry', async () => {
+    const projectDir = tempDir('piwright-deploy-')
+    writeFileSync(join(projectDir, 'a.txt'), 'v1')
+    const project: ProjectEntry = { kind: 'native', dir: projectDir }
+    const target: DeployTargetEntry = {
+      id: 'dep-1', name: 'prod', serverId: 'srv-1',
+      mappings: [{ local: '', remote: '/var/www' }],
+      deployMode: 'save', watchMode: 'watcher', deleteRemote: true
+    }
+    const { deploy } = makeDeployService({
+      projects: [project],
+      servers: [makeServerEntry('srv-1')],
+      targets: { [`native\u0000${projectDir.replace(/\\/g, '/')}`]: [target] },
+      secretsDir: tempDir('piwright-deploy-sec-')
+    })
+    const entries: DeployJournalEntry[] = []
+    deploy.onJournal = (entry) => entries.push(entry)
+    await deploy.onLocalWrite(project, 'a.txt')
+    expect(entries).toHaveLength(1)
+    expect(entries[0].op).toBe('upload')
+    expect(entries[0].ok).toBe(true)
+    expect(entries[0].error).toBeNull()
+    expect(entries[0].source).toBe('auto')
+    expect(entries[0].target).toBe('prod')
+    expect(entries[0].project).toBe(basename(projectDir))
+    expect(entries[0].remotePath).toBe('/var/www/a.txt')
+    expect(entries[0].localPath).toBe(join(projectDir, 'a.txt'))
+    expect(entries[0].ts).toBeLessThanOrEqual(Date.now())
+  })
+
+  it('failed upload journals an error entry with the message', async () => {
+    const projectDir = tempDir('piwright-deploy-')
+    const project: ProjectEntry = { kind: 'native', dir: projectDir }
+    const target: DeployTargetEntry = {
+      id: 'dep-1', name: 'prod', serverId: 'srv-1',
+      mappings: [{ local: '', remote: '/var/www' }],
+      deployMode: 'save', watchMode: 'watcher', deleteRemote: true
+    }
+    const { deploy } = makeDeployService({
+      projects: [project],
+      servers: [makeServerEntry('srv-1')],
+      targets: { [`native\u0000${projectDir.replace(/\\/g, '/')}`]: [target] },
+      secretsDir: tempDir('piwright-deploy-sec-')
+    })
+    const entries: DeployJournalEntry[] = []
+    deploy.onJournal = (entry) => entries.push(entry)
+    await deploy.onLocalWrite(project, 'missing.txt')
+    expect(entries).toHaveLength(1)
+    expect(entries[0].ok).toBe(false)
+    expect(entries[0].error).toContain('ENOENT')
+    expect(entries[0].source).toBe('auto')
+    expect(entries[0].remotePath).toBe('/var/www/missing.txt')
+  })
+
+  it('uploadHere/downloadHere journal manual entries, onLocalDelete journals delete', async () => {
+    const projectDir = tempDir('piwright-deploy-')
+    const project: ProjectEntry = { kind: 'native', dir: projectDir }
+    const target: DeployTargetEntry = {
+      id: 'dep-j', name: 'prod', serverId: 'srv-1',
+      mappings: [{ local: '', remote: '/var/www' }],
+      deployMode: 'save', watchMode: 'watcher', deleteRemote: true
+    }
+    const { deploy } = makeDeployService({
+      projects: [project],
+      servers: [makeServerEntry('srv-1')],
+      targets: { [`native\u0000${projectDir.replace(/\\/g, '/')}`]: [target] },
+      secretsDir: tempDir('piwright-deploy-sec-')
+    })
+    const entries: DeployJournalEntry[] = []
+    deploy.onJournal = (entry) => entries.push(entry)
+    writeFileSync(join(projectDir, 'u.txt'), 'up')
+    const up = await deploy.uploadHere(project, target, '/var/www/u.txt')
+    expect(up.ok).toBe(true)
+    expect(entries).toHaveLength(1)
+    expect(entries[0].op).toBe('upload')
+    expect(entries[0].source).toBe('manual')
+    expect(entries[0].ok).toBe(true)
+    server.dirs.add('/var/www')
+    server.files.set('/var/www/d.txt', { data: Buffer.from('from server'), mtime: 1 })
+    const down = await deploy.downloadHere(project, target, '/var/www/d.txt')
+    expect(down.ok).toBe(true)
+    expect(entries).toHaveLength(2)
+    expect(entries[1].op).toBe('download')
+    expect(entries[1].source).toBe('manual')
+    expect(entries[1].remotePath).toBe('/var/www/d.txt')
+    expect(entries[1].localPath).toBe(join(projectDir, 'd.txt'))
+    await deploy.onLocalDelete(project, 'u.txt')
+    expect(entries).toHaveLength(3)
+    expect(entries[2].op).toBe('delete')
+    expect(entries[2].source).toBe('auto')
+    expect(entries[2].ok).toBe(true)
+    expect(entries[2].remotePath).toBe('/var/www/u.txt')
+  })
 })
 
 describe('DeployService remote tree (listDir/rename/remove)', () => {

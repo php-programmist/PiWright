@@ -23,6 +23,7 @@ import { DeploySettingsTab } from './views/deploy/DeploySettingsTab'
 import { RemoteFileViewer } from './views/deploy/RemoteFileViewer'
 import { RemoteDiffTab } from './views/deploy/RemoteDiffTab'
 import { DeploySyncTab } from './views/deploy/DeploySyncTab'
+import { TransferLogPanel } from './views/deploy/TransferLogPanel'
 import { termWrite, termWriteExit } from './views/terminal/term-registry'
 import { ChatView } from './views/chat/ChatView'
 import { TranscriptView } from './views/chat/TranscriptView'
@@ -43,6 +44,7 @@ import { useSessionsStore, projectKey } from './stores/sessions'
 import { parentTabKey, tabId, useTabsStore, useCenterProject } from './stores/tabs'
 import { useTerminalStore } from './stores/terminal'
 import { useGitLogStore } from './stores/gitlog'
+import { useTransferLogStore } from './stores/transfer-log'
 import { useKanbanStore } from './stores/kanban'
 import { useDbStore } from './stores/db'
 import { useDeployStore } from './stores/deploy'
@@ -72,6 +74,7 @@ export function App(): React.JSX.Element {
   const filesOpen = useFilesStore((s) => s.open)
   const termOpen = useTerminalStore((s) => s.open)
   const gitLogOpen = useGitLogStore((s) => s.open)
+  const transferLogOpen = useTransferLogStore((s) => s.open)
   const kanbanOpen = useKanbanStore((s) => s.open)
   const dbOpen = useDbStore((s) => s.open)
   const deployOpen = useDeployStore((s) => s.open)
@@ -326,10 +329,14 @@ export function App(): React.JSX.Element {
   }
   const toggleTerm = (): void => {
     useTerminalStore.getState().toggleOpen()
-    // История Git и терминал делят нижний док: открытие одного сворачивает другое.
+    // История Git, журнал передач и терминал делят нижний док: открытие одного сворачивает другие.
     if (useTerminalStore.getState().open && useGitLogStore.getState().open) {
       useGitLogStore.getState().toggleOpen()
       persistPanel('gitlog', { open: false })
+    }
+    if (useTerminalStore.getState().open && useTransferLogStore.getState().open) {
+      useTransferLogStore.getState().toggleOpen()
+      persistPanel('transferlog', { open: false })
     }
     persistPanel('terminal', { open: useTerminalStore.getState().open })
     // Первое открытие терминала на проекте: сохранённые вкладки (фича 37) или дефолтная (фича 36).
@@ -343,6 +350,10 @@ export function App(): React.JSX.Element {
     if (useGitLogStore.getState().open && useTerminalStore.getState().open) {
       useTerminalStore.getState().toggleOpen()
       persistPanel('terminal', { open: false })
+    }
+    if (useGitLogStore.getState().open && useTransferLogStore.getState().open) {
+      useTransferLogStore.getState().toggleOpen()
+      persistPanel('transferlog', { open: false })
     }
     persistPanel('gitlog', { open: useGitLogStore.getState().open })
     if (!useGitLogStore.getState().open) return
@@ -414,6 +425,9 @@ export function App(): React.JSX.Element {
     const offFilesChanged = window.piwright.onFilesChanged((message) => {
       void useFilesStore.getState().applyFileChanged(message.project, message.path)
     })
+    const offDeployJournal = window.piwright.onDeployJournal((entry) => {
+      useTransferLogStore.getState().addEntry(entry)
+    })
     const offTermData = window.piwright.onTermData((message) => termWrite(message.id, message.data))
     const offTermExit = window.piwright.onTermExit((message) => {
       termWriteExit(message.id, message.code)
@@ -449,6 +463,7 @@ export function App(): React.JSX.Element {
       offEvent()
       offStatus()
       offFilesChanged()
+      offDeployJournal()
       offTermData()
       offTermExit()
       offMenuSettings()
@@ -555,6 +570,7 @@ export function App(): React.JSX.Element {
             </div>
             {termOpen && <TerminalPanel />}
             {gitLogOpen && <GitLogPanel />}
+            {transferLogOpen && <TransferLogPanel />}
           </div>
           <div className="right-bar">
             <button className={gitOpen ? 'active' : ''} title={t('Git')} onClick={toggleGit}>
@@ -642,6 +658,17 @@ export function App(): React.JSX.Element {
                 <circle cx="11.5" cy="12.5" r="2" fill="none" stroke="currentColor" strokeWidth="1.3" />
                 <path d="M5 5.5v3.5a3.5 3.5 0 0 0 3.5 3.5h1" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
                 <line x1="5" y1="9" x2="5" y2="14.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+              </svg>
+            </button>
+            <button
+              className={`tlog-toggle${transferLogOpen ? ' active' : ''}`}
+              title={t('File Transfer')}
+              onClick={() => useTransferLogStore.getState().toggleOpen()}
+              data-testid="tlog-toggle"
+            >
+              <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M5.5 13.5v-11M3 5 5.5 2.5 8 5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M10.5 2.5v11M8 11l2.5 2.5L13 11" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </button>
             <button className={`term-toggle${termOpen ? ' active' : ''}`} title={t('Terminal')} onClick={toggleTerm}>

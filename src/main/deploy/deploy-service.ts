@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto'
 import { join as joinPath, dirname as dirnamePath, posix, win32 } from 'node:path'
 import * as chokidar from 'chokidar'
 import type { SFTPWrapper } from 'ssh2'
-import type { DeployCompareResult, DeployCompareRow, DeployOpResult, DeployStatResult, DeploySyncApplyItem, DeploySyncApplyResult, DeployTargetEntry, FileReadResult, ProjectEntry, Settings, SshListDirResult, SshOpResult, SshServerEntry } from '../../shared/ipc-contracts'
+import type { DeployCompareResult, DeployCompareRow, DeployJournalEntry, DeployOpResult, DeployStatResult, DeploySyncApplyItem, DeploySyncApplyResult, DeployTargetEntry, FileReadResult, ProjectEntry, Settings, SshListDirResult, SshOpResult, SshServerEntry } from '../../shared/ipc-contracts'
 import { errorMessage } from '../../shared/errors'
 import { isDeployExcluded, mapDeployPath, reverseMapDeployPath } from '../../shared/deploy-paths'
 import { parseWslUnc } from '../pi/backends/shell'
@@ -66,12 +66,21 @@ interface ProjectState {
   busy: boolean
 }
 
+/** Контекст передачи для журнала: ручные операции (Upload/Download Here, Sync) знают проект и цель. */
+interface JournalCtx {
+  project: ProjectEntry
+  target: DeployTargetEntry
+}
+
 function sameRoots(a: Set<string>, b: Set<string>): boolean {
   return a.size === b.size && [...a].every((v) => b.has(v))
 }
 
 export class DeployService {
   private readonly states = new Map<string, ProjectState>()
+
+  /** Запись журнала передач (панель «Журнал передачи файлов» в renderer); null — подписчика нет. */
+  onJournal: ((entry: DeployJournalEntry) => void) | null = null
 
   constructor(
     private readonly getSettings: () => Settings,
@@ -81,6 +90,14 @@ export class DeployService {
 
   private key(project: ProjectEntry): string {
     return projectKeyOf(project)
+  }
+
+  /** Запись в журнал передач (если подписчик подключён). */
+  private journal(ctx: JournalCtx, op: DeployJournalEntry['op'], localPath: string, remotePath: string, ok: boolean, error: string | null, source: DeployJournalEntry['source']): void {
+    if (this.onJournal === null) return
+    const dir = ctx.project.dir.replace(/[\\/]+$/, '')
+    const name = ctx.project.name !== undefined && ctx.project.name.length > 0 ? ctx.project.name : dir.split(/[\\/]/).pop() ?? dir
+    this.onJournal({ ts: Date.now(), project: name, target: ctx.target.name, op, localPath, remotePath, ok, error, source })
   }
 
   private state(project: ProjectEntry): ProjectState {
@@ -232,7 +249,8 @@ export class DeployService {
     try {
       const st = await fs.stat(abs)
       const sftp = await this.ssh.sftp(resolved.server)
-      const uploaded = st.isFile() ? await this.putFile(sftp, abs, remotePath) : await this.putDir(sftp, abs, remotePath, rel, target.exclusions)
+      const ctx = { project, target }
+      const uploaded = st.isFile() ? await this.putFile(sftp, abs, remotePath, ctx) : await this.putDir(sftp, abs, remotePath, rel, target.exclusions, ctx)
       return { ok: true, error: null, uploaded, deleted: 0 }
     } catch (err) {
       return { ok: false, error: errorMessage(err), uploaded: 0, deleted: 0 }
@@ -253,7 +271,8 @@ export class DeployService {
       const st = await new Promise<{ isDirectory(): boolean }>((resolve, reject) =>
         sftp.stat(remotePath, (err, s) => (err ? reject(err) : resolve(s)))
       )
-      const downloaded = st.isDirectory() ? await this.getDir(sftp, remotePath, abs, rel, target.exclusions) : await this.getFile(sftp, remotePath, abs)
+      const ctx = { project, target }
+      const downloaded = st.isDirectory() ? await this.getDir(sftp, remotePath, abs, rel, target.exclusions, ctx) : await this.getFile(sftp, remotePath, abs, ctx)
       return { ok: true, error: null, uploaded: downloaded, deleted: 0 }
     } catch (err) {
       return { ok: false, error: errorMessage(err), uploaded: 0, deleted: 0 }
@@ -275,13 +294,19 @@ export class DeployService {
     }
   }
 
-  private async putFile(sftp: SFTPWrapper, localPath: string, remotePath: string): Promise<number> {
-    await this.mkdirp(sftp, posix.dirname(remotePath))
-    await this.sftpWriteFile(sftp, localPath, remotePath)
-    return 1
+  private async putFile(sftp: SFTPWrapper, localPath: string, remotePath: string, ctx: JournalCtx): Promise<number> {
+    try {
+      await this.mkdirp(sftp, posix.dirname(remotePath))
+      await this.sftpWriteFile(sftp, localPath, remotePath)
+      this.journal(ctx, 'upload', localPath, remotePath, true, null, 'manual')
+      return 1
+    } catch (err) {
+      this.journal(ctx, 'upload', localPath, remotePath, false, errorMessage(err), 'manual')
+      throw err
+    }
   }
 
-  private async putDir(sftp: SFTPWrapper, localDir: string, remoteDir: string, relBase: string, exclusions: string[] | undefined): Promise<number> {
+  private async putDir(sftp: SFTPWrapper, localDir: string, remoteDir: string, relBase: string, exclusions: string[] | undefined, ctx: JournalCtx): Promise<number> {
     let count = 0
     await this.mkdirp(sftp, remoteDir)
     for (const item of await fs.readdir(localDir, { withFileTypes: true })) {
@@ -289,18 +314,24 @@ export class DeployService {
       if (isDeployExcluded(exclusions, rel)) continue
       const local = joinPath(localDir, item.name)
       const remote = `${remoteDir}/${item.name}`
-      count += item.isDirectory() ? await this.putDir(sftp, local, remote, rel, exclusions) : await this.putFile(sftp, local, remote)
+      count += item.isDirectory() ? await this.putDir(sftp, local, remote, rel, exclusions, ctx) : await this.putFile(sftp, local, remote, ctx)
     }
     return count
   }
 
-  private async getFile(sftp: SFTPWrapper, remotePath: string, localPath: string): Promise<number> {
-    await fs.mkdir(dirnamePath(localPath), { recursive: true })
-    await new Promise<void>((resolve, reject) => sftp.fastGet(remotePath, localPath, (err) => (err ? reject(err) : resolve())))
-    return 1
+  private async getFile(sftp: SFTPWrapper, remotePath: string, localPath: string, ctx: JournalCtx): Promise<number> {
+    try {
+      await fs.mkdir(dirnamePath(localPath), { recursive: true })
+      await new Promise<void>((resolve, reject) => sftp.fastGet(remotePath, localPath, (err) => (err ? reject(err) : resolve())))
+      this.journal(ctx, 'download', localPath, remotePath, true, null, 'manual')
+      return 1
+    } catch (err) {
+      this.journal(ctx, 'download', localPath, remotePath, false, errorMessage(err), 'manual')
+      throw err
+    }
   }
 
-  private async getDir(sftp: SFTPWrapper, remoteDir: string, localDir: string, relBase: string, exclusions: string[] | undefined): Promise<number> {
+  private async getDir(sftp: SFTPWrapper, remoteDir: string, localDir: string, relBase: string, exclusions: string[] | undefined, ctx: JournalCtx): Promise<number> {
     let count = 0
     await fs.mkdir(localDir, { recursive: true })
     const items = await new Promise<{ filename: string; attrs: { isDirectory(): boolean } }[]>((resolve, reject) =>
@@ -311,7 +342,7 @@ export class DeployService {
       if (isDeployExcluded(exclusions, rel)) continue
       const remote = `${remoteDir}/${item.filename}`
       const local = joinPath(localDir, item.filename)
-      count += item.attrs.isDirectory() ? await this.getDir(sftp, remote, local, rel, exclusions) : await this.getFile(sftp, remote, local)
+      count += item.attrs.isDirectory() ? await this.getDir(sftp, remote, local, rel, exclusions, ctx) : await this.getFile(sftp, remote, local, ctx)
     }
     return count
   }
@@ -409,8 +440,8 @@ export class DeployService {
     switch (item.op) {
       case 'upload': {
         const st = await fs.stat(abs)
-        if (st.isFile()) await this.putFile(sftp, abs, remote)
-        else await this.putDir(sftp, abs, remote, item.path, target.exclusions)
+        if (st.isFile()) await this.putFile(sftp, abs, remote, { project, target })
+        else await this.putDir(sftp, abs, remote, item.path, target.exclusions, { project, target })
         result.uploaded++
         break
       }
@@ -418,13 +449,19 @@ export class DeployService {
         const st = await new Promise<{ isDirectory(): boolean }>((resolve, reject) =>
           sftp.stat(remote, (err, s) => (err ? reject(err) : resolve(s)))
         )
-        if (st.isDirectory()) await this.getDir(sftp, remote, abs, item.path, target.exclusions)
-        else await this.getFile(sftp, remote, abs)
+        if (st.isDirectory()) await this.getDir(sftp, remote, abs, item.path, target.exclusions, { project, target })
+        else await this.getFile(sftp, remote, abs, { project, target })
         result.downloaded++
         break
       }
       case 'delete-remote':
-        await pfs.rm(remote)
+        try {
+          await pfs.rm(remote)
+          this.journal({ project, target }, 'delete', abs, remote, true, null, 'manual')
+        } catch (err) {
+          this.journal({ project, target }, 'delete', abs, remote, false, errorMessage(err), 'manual')
+          throw err
+        }
         result.deletedRemote++
         break
       case 'delete-local':
@@ -579,7 +616,7 @@ export class DeployService {
     )
     for (const target of targets) {
       if (mapDeployPath(target.mappings, relPath) === null || isDeployExcluded(target.exclusions, relPath)) continue
-      await this.deleteRemote(target, relPath)
+      await this.deleteRemote(project, target, relPath)
     }
   }
 
@@ -599,7 +636,7 @@ export class DeployService {
           if (!target.deleteRemote) continue
           for (const rel of [entry.path, entry.origPath ?? '']) {
             if (rel.length === 0 || mapDeployPath(target.mappings, rel) === null || isDeployExcluded(target.exclusions, rel)) continue
-            if (await this.deleteRemote(target, rel)) deleted++
+            if (await this.deleteRemote(project, target, rel)) deleted++
           }
         } else {
           if (mapDeployPath(target.mappings, entry.path) === null || isDeployExcluded(target.exclusions, entry.path)) continue
@@ -623,7 +660,7 @@ export class DeployService {
         if (mapDeployPath(target.mappings, rel) === null || isDeployExcluded(target.exclusions, rel)) continue
         if (deletedLocally) {
           if (!target.deleteRemote) continue
-          if (await this.deleteRemote(target, rel)) deleted++
+          if (await this.deleteRemote(project, target, rel)) deleted++
         } else {
           if (await this.uploadOne(project, target, rel)) uploaded++
           else firstError ??= `Upload failed: ${rel}`
@@ -898,7 +935,7 @@ export class DeployService {
           for (const target of targets) {
             if (mapDeployPath(target.mappings, rel) === null || isDeployExcluded(target.exclusions, rel)) continue
             if (action === 'up') await this.uploadOne(project, target, rel)
-            else if (target.deleteRemote) await this.deleteRemote(target, rel)
+            else if (target.deleteRemote) await this.deleteRemote(project, target, rel)
           }
         }
       }
@@ -925,21 +962,26 @@ export class DeployService {
       const sftp = await this.ssh.sftp(server)
       await this.mkdirp(sftp, posix.dirname(remote))
       await this.sftpWriteFile(sftp, abs, remote)
+      this.journal({ project, target }, 'upload', abs, remote, true, null, 'auto')
       return true
-    } catch {
+    } catch (err) {
+      this.journal({ project, target }, 'upload', abs, remote, false, errorMessage(err), 'auto')
       return false
     }
   }
 
-  private async deleteRemote(target: DeployTargetEntry, relPath: string): Promise<boolean> {
+  private async deleteRemote(project: ProjectEntry, target: DeployTargetEntry, relPath: string): Promise<boolean> {
     const remote = mapDeployPath(target.mappings, relPath)
     const resolved = remote === null ? null : this.pfsFor(target)
     if (remote === null || resolved === null) return false
+    const abs = resolveWithinRootHost(project.dir, relPath) ?? ''
     try {
       // pfs.rm: файл — unlink, каталог — рекурсивно (unlinkDir из вотчера, удаление папок).
       await resolved.pfs.rm(remote)
+      this.journal({ project, target }, 'delete', abs, remote, true, null, 'auto')
       return true
-    } catch {
+    } catch (err) {
+      this.journal({ project, target }, 'delete', abs, remote, false, errorMessage(err), 'auto')
       return false
     }
   }
