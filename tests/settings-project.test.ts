@@ -150,6 +150,27 @@ describe('ProjectSettingsStore + мигратор', () => {
     rmSync(settingsDir, { recursive: true, force: true })
   })
 
+  it('дефолтный профиль браузера роутится в файл проекта и обратно', () => {
+    const settingsDir = tempSettingsDir()
+    const projDir = tempProject()
+    const file = join(settingsDir, 'settings.json')
+    const service = new SettingsService(file)
+    service.set({ projects: [{ kind: 'native', dir: projDir }] })
+    const pk = projectKeyOf({ kind: 'native', dir: projDir })
+
+    service.set({ projectBrowserProfiles: { [pk]: 'work-profile' } })
+    expect(readJson(projectSettingsPath(projDir))['browserProfile']).toBe('work-profile')
+    expect(readJson(file)['projectBrowserProfiles']).toEqual({})
+    expect(service.get().projectBrowserProfiles[pk]).toBe('work-profile')
+
+    service.set({ projectBrowserProfiles: {} })
+    expect(readJson(projectSettingsPath(projDir))['browserProfile']).toBeUndefined()
+    expect(service.get().projectBrowserProfiles).toEqual({})
+
+    rmSync(projDir, { recursive: true, force: true })
+    rmSync(settingsDir, { recursive: true, force: true })
+  })
+
   it('.bak проекта создаётся, exclude получает строку .piwright/', () => {
     const settingsDir = tempSettingsDir()
     const projDir = tempProject()

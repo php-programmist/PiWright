@@ -250,6 +250,8 @@ export interface Settings {
   projectDbConnections: Record<string, DbConnectionEntry[]>
   /** Подключения внешних хостов (деплой) на проект (ключ projectKey). */
   projectDeployTargets: Record<string, DeployTargetEntry[]>
+  /** Дефолтный профиль браузера на проект (ключ projectKey → profileId). */
+  projectBrowserProfiles: Record<string, string>
   /** Превью SQL перед применением правок таблицы БД (зелёная стрелка). */
   dbSqlPreview: boolean
 }
@@ -972,6 +974,39 @@ export interface BrowserSuggestResult extends BrowserOpResult {
   suggestions: BrowserSuggestion[]
 }
 
+/** Именованный профиль браузера (партиция persist:browser-<id>); 'default' встроен и не удаляется. */
+export interface BrowserProfileInfo {
+  id: string
+  name: string
+}
+
+export interface BrowserProfilesResult extends BrowserOpResult {
+  profiles: BrowserProfileInfo[]
+}
+
+export interface BrowserProfileResult extends BrowserOpResult {
+  profile: BrowserProfileInfo | null
+}
+
+/** Источник импорта cookies: профиль Chrome/Edge на этой машине (Windows). */
+export interface BrowserImportSource {
+  browser: 'chrome' | 'edge'
+  /** Каталог профиля (<User Data>\Default и т.п.). */
+  dir: string
+  /** Отображаемое имя (из Local State info_cache, иначе имя каталога). */
+  name: string
+}
+
+export interface BrowserImportSourcesResult extends BrowserOpResult {
+  sources: BrowserImportSource[]
+}
+
+export interface BrowserImportResult extends BrowserOpResult {
+  imported: number
+  skipped: number
+  warnings: string[]
+}
+
 export type TerminalProfileId = 'powershell' | 'cmd' | 'gitbash' | 'wsl' | 'ssh' | 'bash' | 'zsh' | 'fish'
 
 export const TERMINAL_PROFILE_IDS: readonly TerminalProfileId[] = [
@@ -1688,7 +1723,7 @@ export interface PiWrightApi {
   termInput(id: string, data: string): void
   termResize(id: string, cols: number, rows: number): void
   /** Создать таб браузера (в фоне, без активации); null/ошибка — окно недоступно (веб-режим). */
-  browserCreate(url: string): Promise<BrowserTabResult>
+  browserCreate(url: string, profileId?: string): Promise<BrowserTabResult>
   browserClose(id: string): Promise<BrowserOpResult>
   /** Активировать таб (view привязывается к окну); null — открепить активный (панель закрыта). */
   browserActivate(id: string | null): Promise<BrowserOpResult>
@@ -1706,6 +1741,17 @@ export interface PiWrightApi {
   browserSuggest(profileId: string, query: string, limit?: number): Promise<BrowserSuggestResult>
   /** Переоткрыть последний закрытый таб (стек в main, в рамках запуска приложения). */
   browserReopen(): Promise<BrowserTabResult>
+  /** Профили браузера (партиции сессий); 'default' всегда первый. */
+  browserProfilesList(): Promise<BrowserProfilesResult>
+  browserProfilesCreate(name: string): Promise<BrowserProfileResult>
+  /** Удалить профиль: закрыть его табы, вычистить партицию и журнал истории. */
+  browserProfilesDelete(id: string): Promise<BrowserOpResult>
+  /** Импорт cookies в профиль из файла (Netscape/JSON); без filePath — нативный диалог выбора. */
+  browserImportFile(profileId: string, filePath?: string): Promise<BrowserImportResult>
+  /** Профили Chrome/Edge на этой машине (Windows), доступные для импорта cookies. */
+  browserImportSources(): Promise<BrowserImportSourcesResult>
+  /** Импорт cookies из профиля Chrome/Edge (DPAPI-расшифровка; v20 app-bound пропускается с предупреждением). */
+  browserImportChrome(profileId: string, sourceDir: string): Promise<BrowserImportResult>
   onBrowserEvent(cb: (message: BrowserEventMessage) => void): () => void
   onPiEvent(cb: (message: PiEventMessage) => void): () => void
   onPiStatus(cb: (status: PiStatus) => void): () => void
@@ -1929,6 +1975,12 @@ export const BROWSER_HISTORY_SEARCH_CHANNEL = 'browser:history-search'
 export const BROWSER_SUGGEST_CHANNEL = 'browser:suggest'
 export const BROWSER_REOPEN_CHANNEL = 'browser:reopen'
 export const BROWSER_EVENT_CHANNEL = 'browser:event'
+export const BROWSER_PROFILES_LIST_CHANNEL = 'browser:profiles-list'
+export const BROWSER_PROFILES_CREATE_CHANNEL = 'browser:profiles-create'
+export const BROWSER_PROFILES_DELETE_CHANNEL = 'browser:profiles-delete'
+export const BROWSER_IMPORT_FILE_CHANNEL = 'browser:import-file'
+export const BROWSER_IMPORT_SOURCES_CHANNEL = 'browser:import-sources'
+export const BROWSER_IMPORT_CHROME_CHANNEL = 'browser:import-chrome'
 export const TERM_DATA_CHANNEL = 'term:data'
 export const TERM_EXIT_CHANNEL = 'term:exit'
 export const PI_EVENT_CHANNEL = 'pi:event'

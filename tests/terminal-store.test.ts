@@ -54,7 +54,7 @@ const baseSettings: Settings = {
     remote: { enabled: false, port: 7690, staticPin: '' },
     backgroundGraceMinutes: 10
   },
-  projects: [], piPathSsh: '', sshServers: [], projectDbConnections: {}, projectDeployTargets: {}
+  projects: [], piPathSsh: '', sshServers: [], projectDbConnections: {}, projectDeployTargets: {}, projectBrowserProfiles: {}
 }
 
 function seedState(settings: Settings | null): void {

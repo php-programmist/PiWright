@@ -2,7 +2,7 @@
  *  hydrate в panels-prefs.ts) и табы. Табы приходят push-каналом browser:event; снапшот
  *  после перезагрузки renderer'а — browserList() в BrowserPanel при монтировании. */
 import { create } from 'zustand'
-import type { BrowserTabEvent, BrowserTabInfo } from '../../../shared/ipc-contracts'
+import type { BrowserProfileInfo, BrowserTabEvent, BrowserTabInfo } from '../../../shared/ipc-contracts'
 
 /** Ошибка загрузки активного таба (показывается в статусной строке панели). */
 interface BrowserError {
@@ -20,12 +20,19 @@ interface BrowserState {
   error: BrowserError | null
   /** Размер стека закрытых табов в main (кнопка переоткрытия, Ctrl+Shift+T). */
   closedCount: number
+  /** Профили (партиции); снапшот при монтировании панели. */
+  profiles: BrowserProfileInfo[]
+  /** Выбранный профиль для новых табов; снапшот + выбор юзера. */
+  selectedProfileId: string
   toggleOpen: () => void
   setWidth: (width: number) => void
   /** Снапшот списка табов (browserList при монтировании панели). */
   setTabs: (tabs: BrowserTabInfo[]) => void
   /** Снапшот стека закрытых табов (browserList при монтировании панели). */
   setClosedCount: (count: number) => void
+  setProfiles: (profiles: BrowserProfileInfo[]) => void
+  /** Выбор профиля для новых табов (только существующий id). */
+  selectProfile: (id: string) => void
   setActive: (id: string | null) => void
   setError: (error: BrowserError | null) => void
   /** Применить push-событие таба из main (browser:event). */
@@ -43,10 +50,20 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
   activeId: null,
   error: null,
   closedCount: 0,
+  profiles: [{ id: 'default', name: 'Default' }],
+  selectedProfileId: 'default',
   toggleOpen: () => set((state) => ({ open: !state.open })),
   setWidth: (width) => set({ width: Math.min(Math.max(width, 280), window.innerWidth - 560) }),
   setTabs: (tabs) => set({ tabs }),
   setClosedCount: (closedCount) => set({ closedCount }),
+  setProfiles: (profiles) =>
+    set((state) => ({
+      profiles,
+      selectedProfileId: profiles.some((profile) => profile.id === state.selectedProfileId)
+        ? state.selectedProfileId
+        : 'default'
+    })),
+  selectProfile: (selectedProfileId) => set({ selectedProfileId }),
   setActive: (activeId) => set({ activeId }),
   setError: (error) => set({ error }),
   applyEvent: (tabId, event) => {

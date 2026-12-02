@@ -505,6 +505,18 @@ const RU: Record<string, string> = {
   'Reopen closed tab': 'Переоткрыть закрытую вкладку',
   'Search history': 'Поиск по истории',
   'No history yet': 'История пуста',
+  'Profile for new tabs': 'Профиль для новых вкладок',
+  'Manage profiles': 'Управление профилями',
+  'Profile': 'Профиль',
+  'Profile name': 'Имя профиля',
+  'Add': 'Добавить',
+  'Delete profile': 'Удалить профиль',
+  'Delete profile and its cookies, storage and history?': 'Удалить профиль вместе с куками, хранилищем и историей?',
+  'Import cookies from file': 'Импортировать куки из файла',
+  'Import cookies from Chrome/Edge': 'Импортировать куки из Chrome/Edge',
+  'No Chrome/Edge profiles found': 'Профили Chrome/Edge не найдены',
+  'Cookies imported': 'Куков импортировано',
+  'skipped': 'пропущено',
   'Enable the browser panel (embedded Chromium in an isolated session)':
     'Включить панель браузера (встроенный Chromium в изолированной сессии)',
   'The panel embeds a real Chromium (WebContentsView) with its own session partition — cookies, cache and storage are isolated from the system browser. While the panel is open, the agent connects to the same tabs over CDP (Playwright).':

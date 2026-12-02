@@ -7,7 +7,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useBrowserStore } from '../../stores/browser'
 import { persistPanel } from '../../stores/panels-prefs'
 import { useT } from '../../lib/i18n'
-import type { BrowserHistoryEntry, BrowserSuggestion } from '../../../../shared/ipc-contracts'
+import { confirmDialog } from '../../components/ConfirmDialog'
+import { projectKey, useSessionsStore } from '../../stores/sessions'
+import { useCenterProject } from '../../stores/tabs'
+import type { BrowserHistoryEntry, BrowserImportSource, BrowserProfileInfo, BrowserSuggestion } from '../../../../shared/ipc-contracts'
 
 /** URL из адресной строки: без схемы — https://; about:blank, file:// и т.п. проходят как есть. */
 function normalizeUrl(raw: string): string {
@@ -39,6 +42,10 @@ export function BrowserPanel(): React.JSX.Element {
   const activeId = useBrowserStore((s) => s.activeId)
   const error = useBrowserStore((s) => s.error)
   const closedCount = useBrowserStore((s) => s.closedCount)
+  const profiles = useBrowserStore((s) => s.profiles)
+  const selectedProfileId = useBrowserStore((s) => s.selectedProfileId)
+  const selectProfile = useBrowserStore((s) => s.selectProfile)
+  const setProfiles = useBrowserStore((s) => s.setProfiles)
   const [urlDraft, setUrlDraft] = useState<string | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyQuery, setHistoryQuery] = useState('')
@@ -46,10 +53,24 @@ export function BrowserPanel(): React.JSX.Element {
   const [suggestOpen, setSuggestOpen] = useState(false)
   const [suggestions, setSuggestions] = useState<BrowserSuggestion[]>([])
   const [suggestIndex, setSuggestIndex] = useState(-1)
+  const [profilesOpen, setProfilesOpen] = useState(false)
+  const [newProfileName, setNewProfileName] = useState('')
+  const [importSources, setImportSources] = useState<BrowserImportSource[] | null>(null)
+  const [importStatus, setImportStatus] = useState<string | null>(null)
   const areaRef = useRef<HTMLDivElement>(null)
   const rafRef = useRef<number | null>(null)
 
   const active = tabs.find((tab) => tab.id === activeId) ?? null
+
+  // Дефолтный профиль проекта: выбирается при смене проекта (ручной выбор живёт,
+  // пока дефолт не изменится) — для новых табов.
+  const project = useCenterProject()
+  const settings = useSessionsStore((s) => s.settings)
+  const centerKey = project !== null ? projectKey(project) : null
+  const projectDefaultProfile = centerKey !== null ? settings?.projectBrowserProfiles[centerKey] ?? null : null
+  useEffect(() => {
+    if (projectDefaultProfile !== null && projectDefaultProfile !== '') selectProfile(projectDefaultProfile)
+  }, [projectDefaultProfile, selectProfile])
 
   const sendBounds = useCallback((tabId: string): void => {
     const area = areaRef.current
@@ -88,7 +109,7 @@ export function BrowserPanel(): React.JSX.Element {
   )
 
   const newTab = useCallback(async (): Promise<void> => {
-    const res = await window.piwright.browserCreate('about:blank')
+    const res = await window.piwright.browserCreate('about:blank', useBrowserStore.getState().selectedProfileId)
     if (!res.ok || res.tab === null) return
     useBrowserStore.getState().applyEvent(res.tab.id, { type: 'created', tab: res.tab })
     void activateTab(res.tab.id)
@@ -135,6 +156,8 @@ export function BrowserPanel(): React.JSX.Element {
       const store = useBrowserStore.getState()
       store.setTabs(res.tabs)
       store.setClosedCount(res.closedCount)
+      const profilesRes = await window.piwright.browserProfilesList()
+      if (!disposed && profilesRes.ok) store.setProfiles(profilesRes.profiles)
       const first = res.tabs[0] ?? null
       if (first === null) {
         await window.piwright.browserActivate(null)
@@ -206,6 +229,79 @@ export function BrowserPanel(): React.JSX.Element {
     return () => window.removeEventListener('keydown', onKey)
   }, [reopenTab])
 
+  const refreshProfiles = useCallback(async (): Promise<void> => {
+    const res = await window.piwright.browserProfilesList()
+    if (res.ok) setProfiles(res.profiles)
+  }, [setProfiles])
+
+  const openProfilesPopup = (): void => {
+    setProfilesOpen((open) => !open)
+    setHistoryOpen(false)
+    setSuggestOpen(false)
+    setImportSources(null)
+    setImportStatus(null)
+  }
+
+  const createProfile = async (): Promise<void> => {
+    const name = newProfileName.trim()
+    if (name === '') return
+    const res = await window.piwright.browserProfilesCreate(name)
+    if (!res.ok || res.profile === null) {
+      setImportStatus(res.error)
+      return
+    }
+    setNewProfileName('')
+    setImportStatus(null)
+    await refreshProfiles()
+    selectProfile(res.profile.id)
+  }
+
+  const deleteProfile = async (profile: BrowserProfileInfo): Promise<void> => {
+    const ok = await confirmDialog({
+      message: t('Delete profile and its cookies, storage and history?'),
+      danger: true,
+      confirmLabel: t('Delete')
+    })
+    if (!ok) return
+    const res = await window.piwright.browserProfilesDelete(profile.id)
+    if (!res.ok) {
+      setImportStatus(res.error)
+      return
+    }
+    await refreshProfiles()
+    const list = await window.piwright.browserList()
+    const store = useBrowserStore.getState()
+    if (list.ok && store.activeId === null && list.tabs.length > 0) void activateTab(list.tabs[0].id)
+  }
+
+  const formatImport = (res: { imported: number; skipped: number; warnings: string[] }): string =>
+    [`${t('Cookies imported')}: ${res.imported}`, ...(res.skipped > 0 ? [`${t('skipped')}: ${res.skipped}`] : []), ...res.warnings].join('. ')
+
+  const importFromFile = async (): Promise<void> => {
+    setImportStatus(null)
+    const res = await window.piwright.browserImportFile(selectedProfileId)
+    if (res.ok) setImportStatus(formatImport(res))
+    else if (res.error !== 'Canceled') setImportStatus(res.error)
+  }
+
+  const loadImportSources = async (): Promise<void> => {
+    setImportStatus(null)
+    const res = await window.piwright.browserImportSources()
+    if (!res.ok) {
+      setImportSources([])
+      setImportStatus(res.error)
+      return
+    }
+    setImportSources(res.sources)
+    if (res.sources.length === 0) setImportStatus(t('No Chrome/Edge profiles found'))
+  }
+
+  const importFromSource = async (source: BrowserImportSource): Promise<void> => {
+    setImportStatus(null)
+    const res = await window.piwright.browserImportChrome(selectedProfileId, source.dir)
+    setImportStatus(res.ok ? formatImport(res) : res.error)
+  }
+
   const openVisit = (url: string): void => {
     setHistoryOpen(false)
     setSuggestOpen(false)
@@ -215,7 +311,7 @@ export function BrowserPanel(): React.JSX.Element {
       return
     }
     void (async () => {
-      const res = await window.piwright.browserCreate(url)
+      const res = await window.piwright.browserCreate(url, useBrowserStore.getState().selectedProfileId)
       if (!res.ok || res.tab === null) return
       useBrowserStore.getState().applyEvent(res.tab.id, { type: 'created', tab: res.tab })
       void activateTab(res.tab.id)
@@ -399,6 +495,37 @@ export function BrowserPanel(): React.JSX.Element {
             <path d="M8 4.75V8l2.25 1.5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </button>
+        <select
+          className="browser-profile"
+          data-testid="browser-profile"
+          title={t('Profile for new tabs')}
+          value={profiles.some((profile) => profile.id === selectedProfileId) ? selectedProfileId : 'default'}
+          onChange={(e) => selectProfile(e.target.value)}
+        >
+          {profiles.map((profile) => (
+            <option key={profile.id} value={profile.id}>
+              {profile.name}
+            </option>
+          ))}
+        </select>
+        <button
+          className="icon browser-nav"
+          title={t('Manage profiles')}
+          data-testid="browser-profiles-btn"
+          aria-expanded={profilesOpen}
+          onClick={openProfilesPopup}
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="8" cy="5.25" r="2.6" fill="none" stroke="currentColor" strokeWidth="1.3" />
+            <path
+              d="M2.75 13.5c0-2.6 2.3-4.1 5.25-4.1s5.25 1.5 5.25 4.1"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.3"
+              strokeLinecap="round"
+            />
+          </svg>
+        </button>
         <input
           className="browser-url"
           data-testid="browser-url"
@@ -507,6 +634,81 @@ export function BrowserPanel(): React.JSX.Element {
               ))}
             </div>
           )}
+        </div>
+      )}
+      {profilesOpen && (
+        <div className="browser-profiles" data-testid="browser-profiles">
+          <div className="browser-profiles-new">
+            <input
+              className="browser-history-search"
+              data-testid="browser-profile-name"
+              placeholder={t('Profile name')}
+              value={newProfileName}
+              spellCheck={false}
+              onChange={(e) => setNewProfileName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void createProfile()
+                if (e.key === 'Escape') setProfilesOpen(false)
+              }}
+            />
+            <button
+              data-testid="browser-profile-create"
+              disabled={newProfileName.trim() === ''}
+              onClick={() => void createProfile()}
+            >
+              {t('Add')}
+            </button>
+          </div>
+          <div className="browser-profiles-list" data-testid="browser-profiles-list">
+            {profiles.map((profile) => (
+              <div key={profile.id} className="browser-profiles-item">
+                <span className="browser-profiles-name">{profile.name}</span>
+                {profile.id !== 'default' && (
+                  <button
+                    className="icon browser-profiles-delete"
+                    title={t('Delete profile')}
+                    data-testid="browser-profile-delete"
+                    onClick={() => void deleteProfile(profile)}
+                  >
+                    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                    </svg>
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="browser-profiles-import">
+            <button
+              data-testid="browser-import-file"
+              title={`${t('Profile')}: ${profiles.find((profile) => profile.id === selectedProfileId)?.name ?? 'Default'}`}
+              onClick={() => void importFromFile()}
+            >
+              {t('Import cookies from file')}
+            </button>
+            <button
+              data-testid="browser-import-chrome"
+              title={`${t('Profile')}: ${profiles.find((profile) => profile.id === selectedProfileId)?.name ?? 'Default'}`}
+              onClick={() => void loadImportSources()}
+            >
+              {t('Import cookies from Chrome/Edge')}
+            </button>
+          </div>
+          {importSources !== null && importSources.length > 0 && (
+            <div className="browser-profiles-sources" data-testid="browser-import-sources">
+              {importSources.map((source) => (
+                <button
+                  key={source.dir}
+                  className="browser-profiles-source"
+                  title={source.dir}
+                  onClick={() => void importFromSource(source)}
+                >
+                  {source.name}
+                </button>
+              ))}
+            </div>
+          )}
+          {importStatus !== null && <div className="browser-profiles-status" data-testid="browser-import-status">{importStatus}</div>}
         </div>
       )}
       {active !== null && active.loading && <div className="browser-progress" data-testid="browser-progress" />}

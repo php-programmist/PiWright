@@ -13,12 +13,12 @@ import { mergeProjectTabs } from '../../shared/project-tabs'
 import { mergePinnedBranches } from '../../shared/pinned-branches'
 import { isValidStaticPin } from '../remote/auth'
 import { defaultSoundPaths } from '../sounds/defaults'
-import { SSH_AUTH_TYPES, SSH_ID_RE, mergeDbConnections, mergeExpandedProjects, mergeProjectDeployTargets, mergeStatusGroupOrder, mergeTerminalTabs, sanitizeSshString } from './settings-sanitize'
+import { SSH_AUTH_TYPES, SSH_ID_RE, mergeDbConnections, mergeExpandedProjects, mergeProjectBrowserProfiles, mergeProjectDeployTargets, mergeStatusGroupOrder, mergeTerminalTabs, sanitizeSshString } from './settings-sanitize'
 import { ProjectSettingsStore, projectKeyOf, supportsProjectFile, type ProjectSettingsFile } from './project-settings'
 import { KanbanStateStore, type KanbanStateFile } from './kanban-state'
 
 // Санитайзеры, общие с файлами проектов, доступны по старому пути (register.ts, тесты).
-export { DB_CONNECTIONS_MAX, TERMINAL_TABS_MAX, DEPLOY_TARGETS_MAX, mergeDbConnections, mergeDeployTargets, mergeExpandedProjects, mergeProjectDeployTargets, mergeStatusGroupOrder, mergeTerminalTabs } from './settings-sanitize'
+export { DB_CONNECTIONS_MAX, TERMINAL_TABS_MAX, DEPLOY_TARGETS_MAX, mergeDbConnections, mergeDeployTargets, mergeExpandedProjects, mergeProjectBrowserProfiles, mergeProjectDeployTargets, mergeStatusGroupOrder, mergeTerminalTabs } from './settings-sanitize'
 
 /** Дефолтные звуки: системные wav Windows или свои wav из ресурсов (см. sounds/defaults.ts);
  *  пустая строка = выключено. */
@@ -72,7 +72,8 @@ export const DEFAULT_SETTINGS: Settings = {
   projects: [],
   sshServers: [],
   projectDbConnections: {},
-  projectDeployTargets: {}
+  projectDeployTargets: {},
+  projectBrowserProfiles: {}
 }
 
 /** Границы размера шрифта чата (санитайзер settings:set). */
@@ -305,7 +306,8 @@ const PROJECT_SETTING_SPECS = [
   { settings: 'projectTabs', flat: 'projectTabs', prefixed: false },
   { settings: 'pinnedBranches', flat: 'pinnedBranches', prefixed: false },
   { settings: 'projectDbConnections', flat: 'dbConnections', prefixed: false },
-  { settings: 'projectDeployTargets', flat: 'deployTargets', prefixed: false }
+  { settings: 'projectDeployTargets', flat: 'deployTargets', prefixed: false },
+  { settings: 'projectBrowserProfiles', flat: 'browserProfile', prefixed: false }
 ] as const
 
 const KANBAN_SETTING_SPECS = [
@@ -368,6 +370,7 @@ export class SettingsService {
       merged.sshServers = mergeSshServers((raw as Partial<Settings>)['sshServers'])
       merged.projectDbConnections = mergeProjectDbConnections((raw as Partial<Settings>)['projectDbConnections'])
       merged.projectDeployTargets = mergeProjectDeployTargets((raw as Partial<Settings>)['projectDeployTargets'])
+      merged.projectBrowserProfiles = mergeProjectBrowserProfiles((raw as Partial<Settings>)['projectBrowserProfiles'])
       // Глобальные dbConnections (до per-project) больше не поддерживаются — выбрасываем.
       delete (merged as Record<string, unknown>)['dbConnections']
       if (typeof merged.lastModel !== 'string') merged.lastModel = null
@@ -488,6 +491,7 @@ export class SettingsService {
     merged.pinnedBranches = { ...this.global.pinnedBranches }
     merged.projectDbConnections = { ...this.global.projectDbConnections }
     merged.projectDeployTargets = { ...this.global.projectDeployTargets }
+    merged.projectBrowserProfiles = { ...this.global.projectBrowserProfiles }
     for (const { key, project } of fileProjectsOf(this.global.projects)) {
       const ps = this.projectStore.read(key, project.dir)
       if (ps.expanded !== undefined) merged.expandedProjects[key] = ps.expanded
@@ -504,6 +508,7 @@ export class SettingsService {
       if (ps.pinnedBranches !== undefined) merged.pinnedBranches[key] = ps.pinnedBranches
       if (ps.dbConnections !== undefined) merged.projectDbConnections[key] = ps.dbConnections
       if (ps.deployTargets !== undefined) merged.projectDeployTargets[key] = ps.deployTargets
+      if (ps.browserProfile !== undefined) merged.projectBrowserProfiles[key] = ps.browserProfile
     }
     return merged
   }

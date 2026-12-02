@@ -220,6 +220,12 @@ import {
   BROWSER_SUGGEST_CHANNEL,
   BROWSER_REOPEN_CHANNEL,
   BROWSER_EVENT_CHANNEL,
+  BROWSER_PROFILES_LIST_CHANNEL,
+  BROWSER_PROFILES_CREATE_CHANNEL,
+  BROWSER_PROFILES_DELETE_CHANNEL,
+  BROWSER_IMPORT_FILE_CHANNEL,
+  BROWSER_IMPORT_SOURCES_CHANNEL,
+  BROWSER_IMPORT_CHROME_CHANNEL,
   WORKTREE_CREATE_CHANNEL,
   WORKTREE_REMOVE_CHANNEL
 } from './ipc-contracts'
@@ -478,7 +484,7 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     termResize: (id: string, cols: number, rows: number) => {
       void invoke(TERM_RESIZE_CHANNEL, id, cols, rows).catch(() => {})
     },
-    browserCreate: (url: string) => invoke(BROWSER_CREATE_CHANNEL, url),
+    browserCreate: (url: string, profileId?: string) => invoke(BROWSER_CREATE_CHANNEL, url, profileId),
     browserClose: (id: string) => invoke(BROWSER_CLOSE_CHANNEL, id),
     browserActivate: (id: string | null) => invoke(BROWSER_ACTIVATE_CHANNEL, id),
     browserNavigate: (id: string, url: string) => invoke(BROWSER_NAVIGATE_CHANNEL, id, url),
@@ -494,6 +500,12 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     browserSuggest: (profileId: string, query: string, limit?: number) =>
       invoke(BROWSER_SUGGEST_CHANNEL, profileId, query, limit),
     browserReopen: () => invoke(BROWSER_REOPEN_CHANNEL),
+    browserProfilesList: () => invoke(BROWSER_PROFILES_LIST_CHANNEL),
+    browserProfilesCreate: (name: string) => invoke(BROWSER_PROFILES_CREATE_CHANNEL, name),
+    browserProfilesDelete: (id: string) => invoke(BROWSER_PROFILES_DELETE_CHANNEL, id),
+    browserImportFile: (profileId: string, filePath?: string) => invoke(BROWSER_IMPORT_FILE_CHANNEL, profileId, filePath),
+    browserImportSources: () => invoke(BROWSER_IMPORT_SOURCES_CHANNEL),
+    browserImportChrome: (profileId: string, sourceDir: string) => invoke(BROWSER_IMPORT_CHROME_CHANNEL, profileId, sourceDir),
     onBrowserEvent: (cb) => on<BrowserEventMessage>(transport, BROWSER_EVENT_CHANNEL)(cb),
     onPiEvent: (cb) => on<PiEventMessage>(transport, PI_EVENT_CHANNEL)(cb),
     onMenuSettings: (cb) => on<void>(transport, APP_MENU_SETTINGS_CHANNEL)(cb),

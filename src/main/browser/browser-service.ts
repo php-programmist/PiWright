@@ -237,6 +237,19 @@ export class BrowserService {
     for (const id of Array.from(this.tabs.keys())) this.close(id)
   }
 
+  /** Закрыть все табы профиля (удаление профиля); из стека переоткрытия записи профиля
+   *  тоже извлекаются — удалённый профиль не должен воскресать через reopen. */
+  closeTabsOfProfile(profileId: string): void {
+    const ids = Array.from(this.tabs.values())
+      .filter((entry) => entry.profileId === profileId)
+      .map((entry) => entry.info.id)
+    for (const id of ids) this.close(id)
+    for (let i = this.closed.length - 1; i >= 0; i--) {
+      if (this.closed[i].profileId === profileId) this.closed.splice(i, 1)
+    }
+    this.events.onTabEvent('', { type: 'closed-changed', count: this.closed.length })
+  }
+
   private detachActive(win: BrowserWindowLike | null): void {
     if (win === null || this.activeId === null) return
     const entry = this.tabs.get(this.activeId)

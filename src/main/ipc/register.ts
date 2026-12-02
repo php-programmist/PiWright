@@ -2,6 +2,7 @@
  *  проекты, сессии (список/история/новая/открыть/закрыть/переименовать), prompt/abort/модель/thinking,
  *  диалоги расширений. */
 import { homedir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { win32, join } from 'node:path'
 import type { RpcRouter } from './router'
 import { errorMessage } from '../../shared/errors'
@@ -210,6 +211,12 @@ import {
   BROWSER_HISTORY_SEARCH_CHANNEL,
   BROWSER_SUGGEST_CHANNEL,
   BROWSER_REOPEN_CHANNEL,
+  BROWSER_PROFILES_LIST_CHANNEL,
+  BROWSER_PROFILES_CREATE_CHANNEL,
+  BROWSER_PROFILES_DELETE_CHANNEL,
+  BROWSER_IMPORT_FILE_CHANNEL,
+  BROWSER_IMPORT_SOURCES_CHANNEL,
+  BROWSER_IMPORT_CHROME_CHANNEL,
   WORKTREE_CREATE_CHANNEL,
   WORKTREE_REMOVE_CHANNEL
 } from '../../shared/ipc-contracts'
@@ -228,6 +235,9 @@ import type { TerminalService } from '../terminal/terminal-service'
 import type { BrowserService } from '../browser/browser-service'
 import type { BrowserHistoryStore } from '../browser/browser-history'
 import { rankSuggestions } from '../browser/suggest'
+import { BrowserProfileStore } from '../browser/browser-profiles'
+import { clearBrowserPartition, importCookiesToSession, listBrowserImportSources, parseCookieFile, readChromeCookies } from '../browser/cookies'
+import { optionalElectron } from '../electron-optional'
 import { profileAvailability } from '../terminal/profiles'
 import type { PiHost } from '../pi/pi-host'
 import type { LoopController } from '../pi/loop-controller'
@@ -235,7 +245,7 @@ import type { SessionHost } from '../pi/session-host'
 import type { ScheduleService } from '../schedule/schedule-service'
 import type { TokenStatsService } from '../stats/stats-service'
 import type { SettingsService } from '../settings/settings'
-import { CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, mergeDbConnections, mergeExpandedProjects, mergeLoops, mergeNotifications, mergeOpenSessionTabs, mergeProjectDbConnections, mergeProjectDeployTargets, mergeSessionToggles, mergeSshServers, mergeStatusGroupOrder, mergeTerminalTabs, SESSION_TOGGLES_MAX } from '../settings/settings'
+import { CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, mergeDbConnections, mergeExpandedProjects, mergeLoops, mergeNotifications, mergeOpenSessionTabs, mergeProjectBrowserProfiles, mergeProjectDbConnections, mergeProjectDeployTargets, mergeSessionToggles, mergeSshServers, mergeStatusGroupOrder, mergeTerminalTabs, SESSION_TOGGLES_MAX } from '../settings/settings'
 import type { DeployService } from '../deploy/deploy-service'
 import { mergeProjectTabs } from '../../shared/project-tabs'
 import { mergePinnedBranches } from '../../shared/pinned-branches'
@@ -555,6 +565,7 @@ export function registerIpc(
   terminals: TerminalService,
   browser: BrowserService,
   browserHistory: BrowserHistoryStore,
+  browserProfiles: BrowserProfileStore,
   loops: LoopController,
   kanban: KanbanService,
   kanbanThemes: KanbanThemeService,
@@ -689,6 +700,9 @@ export function registerIpc(
       }
       if (raw['projectDeployTargets'] !== null && typeof raw['projectDeployTargets'] === 'object' && !Array.isArray(raw['projectDeployTargets'])) {
         safe.projectDeployTargets = mergeProjectDeployTargets(raw['projectDeployTargets'])
+      }
+      if (raw['projectBrowserProfiles'] !== null && typeof raw['projectBrowserProfiles'] === 'object' && !Array.isArray(raw['projectBrowserProfiles'])) {
+        safe.projectBrowserProfiles = mergeProjectBrowserProfiles(raw['projectBrowserProfiles'])
       }
       if (raw['notifications'] !== null && typeof raw['notifications'] === 'object' && !Array.isArray(raw['notifications'])) {
         safe.notifications = mergeNotifications(raw['notifications'])
@@ -2101,9 +2115,12 @@ export function registerIpc(
     terminals.resize(id, cols, rows)
   })
 
-  router.handle(BROWSER_CREATE_CHANNEL, (url: unknown) => {
+  router.handle(BROWSER_CREATE_CHANNEL, (url: unknown, profileId: unknown) => {
     if (typeof url !== 'string' || url.trim().length === 0) return { ok: false, error: 'Invalid request', tab: null }
-    const tab = browser.create(url.trim())
+    if (profileId !== undefined && (typeof profileId !== 'string' || profileId.length === 0 || !browserProfiles.exists(profileId))) {
+      return { ok: false, error: 'Unknown profile', tab: null }
+    }
+    const tab = browser.create(url.trim(), typeof profileId === 'string' ? profileId : 'default')
     return tab === null ? { ok: false, error: 'Browser is not available', tab: null } : { ok: true, error: null, tab }
   })
 
@@ -2170,6 +2187,79 @@ export function registerIpc(
   router.handle(BROWSER_REOPEN_CHANNEL, () => {
     const tab = browser.reopenLast()
     return tab === null ? { ok: false, error: 'No closed tabs', tab: null } : { ok: true, error: null, tab }
+  })
+
+  router.handle(BROWSER_PROFILES_LIST_CHANNEL, () => ({ ok: true, error: null, profiles: browserProfiles.list() }))
+
+  router.handle(BROWSER_PROFILES_CREATE_CHANNEL, (name: unknown) => {
+    if (typeof name !== 'string') return { ok: false, error: 'Invalid request', profile: null }
+    const profile = browserProfiles.create(name)
+    return profile === null
+      ? { ok: false, error: 'Profile name is empty', profile: null }
+      : { ok: true, error: null, profile }
+  })
+
+  router.handle(BROWSER_PROFILES_DELETE_CHANNEL, (id: unknown) => {
+    if (typeof id !== 'string' || id.length === 0) return { ok: false, error: 'Invalid request' }
+    if (!browserProfiles.exists(id)) return { ok: false, error: 'Unknown profile' }
+    browser.closeTabsOfProfile(id)
+    clearBrowserPartition(id)
+    browserHistory.remove(id)
+    return browserProfiles.delete(id)
+      ? { ok: true, error: null }
+      : { ok: false, error: 'The default profile cannot be deleted' }
+  })
+
+  router.handle(BROWSER_IMPORT_FILE_CHANNEL, async (profileId: unknown, filePath: unknown) => {
+    if (typeof profileId !== 'string' || profileId.length === 0 || !browserProfiles.exists(profileId)) {
+      return { ok: false, error: 'Unknown profile', imported: 0, skipped: 0, warnings: [] }
+    }
+    let path = typeof filePath === 'string' ? filePath.trim() : ''
+    if (path === '') {
+      const picked = await optionalElectron()?.dialog.showOpenDialog({
+        properties: ['openFile'],
+        filters: [
+          { name: 'Cookies (Netscape, JSON)', extensions: ['txt', 'json', 'cookies'] },
+          { name: 'All files', extensions: ['*'] }
+        ]
+      })
+      if (picked === undefined || picked.canceled || picked.filePaths.length === 0) {
+        return { ok: false, error: 'Canceled', imported: 0, skipped: 0, warnings: [] }
+      }
+      path = picked.filePaths[0] ?? ''
+    }
+    try {
+      const text = readFileSync(path, 'utf8')
+      const { cookies } = parseCookieFile(text)
+      const { imported, skipped } = await importCookiesToSession(profileId, cookies)
+      return { ok: true, error: null, imported, skipped, warnings: [] }
+    } catch (error) {
+      return { ok: false, error: errorMessage(error), imported: 0, skipped: 0, warnings: [] }
+    }
+  })
+
+  router.handle(BROWSER_IMPORT_SOURCES_CHANNEL, () => {
+    try {
+      return { ok: true, error: null, sources: listBrowserImportSources() }
+    } catch (error) {
+      return { ok: false, error: errorMessage(error), sources: [] }
+    }
+  })
+
+  router.handle(BROWSER_IMPORT_CHROME_CHANNEL, async (profileId: unknown, sourceDir: unknown) => {
+    if (typeof profileId !== 'string' || profileId.length === 0 || !browserProfiles.exists(profileId)) {
+      return { ok: false, error: 'Unknown profile', imported: 0, skipped: 0, warnings: [] }
+    }
+    if (typeof sourceDir !== 'string' || sourceDir.trim().length === 0) {
+      return { ok: false, error: 'Invalid request', imported: 0, skipped: 0, warnings: [] }
+    }
+    try {
+      const { cookies, warnings } = await readChromeCookies(sourceDir.trim())
+      const { imported, skipped } = await importCookiesToSession(profileId, cookies)
+      return { ok: true, error: null, imported, skipped, warnings }
+    } catch (error) {
+      return { ok: false, error: errorMessage(error), imported: 0, skipped: 0, warnings: [] }
+    }
   })
 }
 

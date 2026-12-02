@@ -2,7 +2,7 @@
  *  (<baseDir>/<profileId>.json), запись при did-navigate, кап записей, поиск по подстроке
  *  (url+title). Хранилище синхронное и best-effort: сбой диска не должен ломать навигацию.
  *  Атомарная запись — tmp + rename (паттерн project-settings). */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BrowserHistoryEntry } from '../../shared/ipc-contracts'
 
@@ -58,6 +58,15 @@ export class BrowserHistoryStore {
       }
     }
     return hits
+  }
+
+  /** Удалить журнал профиля (удаление профиля). */
+  remove(profileId: string): void {
+    try {
+      rmSync(this.path(profileId), { force: true })
+    } catch {
+      // History is best-effort.
+    }
   }
 
   private path(profileId: string): string {

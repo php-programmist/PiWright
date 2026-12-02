@@ -24,6 +24,8 @@ export interface ProjectSettingsFile {
   pinnedBranches?: string[]
   dbConnections?: DbConnectionEntry[]
   deployTargets?: DeployTargetEntry[]
+  /** Дефолтный профиль браузера проекта (profileId). */
+  browserProfile?: string
 }
 
 const PROJECT_DIR_NAME = '.piwright'
@@ -68,6 +70,10 @@ export function mergeProjectSettingsFile(raw: unknown): ProjectSettingsFile {
   if (db.length > 0) out.dbConnections = db
   const deploy = mergeDeployTargets(value['deployTargets'])
   if (deploy.length > 0) out.deployTargets = deploy
+  const browserProfile = value['browserProfile']
+  if (typeof browserProfile === 'string' && browserProfile.trim().length > 0 && browserProfile.length <= 64) {
+    out.browserProfile = browserProfile
+  }
   return out
 }
 

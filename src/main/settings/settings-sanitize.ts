@@ -156,6 +156,18 @@ export function mergeProjectDeployTargets(value: unknown): Record<string, Deploy
   return out
 }
 
+/** projectBrowserProfiles из файла/settings:set: непустые строковые ключи и значения (profileId). */
+export function mergeProjectBrowserProfiles(value: unknown): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return out
+  for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
+    if (key.length === 0 || key.length > 512) continue
+    if (typeof raw !== 'string' || raw.trim().length === 0 || raw.length > 64) continue
+    out[key] = raw
+  }
+  return out
+}
+
 export const SSH_ID_RE = /^[A-Za-z0-9._-]{1,64}$/
 export const SSH_AUTH_TYPES: SshAuthType[] = ['password', 'key', 'agent']
 

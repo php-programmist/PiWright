@@ -416,4 +416,22 @@ describe('BrowserService', () => {
     expect(service.closedCount()).toBe(25)
     expect(service.reopenLast()?.url).toBe('https://example.com/29')
   })
+
+  it('closeTabsOfProfile closes profile tabs and purges them from the reopen stack', () => {
+    const { service, events } = harness()
+    const work1 = service.create('https://w.example/1', 'work')!
+    const work2 = service.create('https://w.example/2', 'work')!
+    const keep = service.create('https://k.example')!
+    service.close(work1.id)
+    service.close(keep.id)
+    expect(service.closedCount()).toBe(2)
+    service.closeTabsOfProfile('work')
+    // оба таба профиля work закрыты (включая открытый work2), keep уже был закрыт раньше
+    expect(service.list()).toEqual([])
+    // запись work1 исчезла из стека, keep остался
+    expect(service.closedCount()).toBe(1)
+    expect(service.reopenLast()?.url).toBe('https://k.example')
+    expect(events.some((e) => e.id === work2.id && e.event.type === 'closed')).toBe(true)
+    expect(events.at(-1)?.event).toEqual({ type: 'closed-changed', count: 0 })
+  })
 })

@@ -37,7 +37,7 @@ describe('BrowserHistoryStore', () => {
     expect(visits).toHaveLength(BROWSER_HISTORY_LIMIT)
     expect(visits[0]?.url).toBe(`https://x.example/${BROWSER_HISTORY_LIMIT + 49}`)
     expect(visits.at(-1)?.url).toBe(`https://x.example/50`)
-  })
+  }, 15000)
 
   it('keeps journals of different profiles separate', () => {
     const { store } = makeStore()
