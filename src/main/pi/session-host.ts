@@ -26,6 +26,7 @@ import { ensureBrowserExtension } from './browser-extension'
 import { ensureSubagentBridgeExtension } from './subagent-bridge-extension'
 import { readAttachmentImages } from '../attachments/attachments'
 import { runHandshake, decodeSessionTokens, decodeCommands, decodeModel, dataObject } from './handshake'
+import { usagePromptFor } from './usage-probes'
 import { fallbackTitle, generateSessionTitle } from './session-title'
 import { sessionStatus } from './session-status'
 import { piArgs, splitArgs } from './pi-args'
@@ -172,6 +173,8 @@ export class SessionHost {
   private desiredThinkingLevel: string | null = null
   private desiredSessionName: string | null = null
   private desiredModel: string | null = null
+  /** Provider already probed for a usage command in this pi process. Cleared in start(). */
+  private usageProbedProvider: string | null = null
   /** Форк/клон родительской сессии при старте (см. SessionHostOptions.forkSpec). */
   private readonly forkSpec: { userText: string | null; occurrence: number } | undefined
   /** Handoff: файл сессии-родителя для lineage (см. SessionHostOptions.parentSessionFile). */
@@ -362,6 +365,7 @@ export class SessionHost {
   }
 
   private async start(): Promise<void> {
+    this.usageProbedProvider = null
     const settings = this.getSettings()
     const projectDir = this.project.dir.trim()
     if (projectDir.length === 0) {
@@ -519,6 +523,7 @@ export class SessionHost {
         }
       }
       await this.syncPromptSlot(conn)
+      await this.probeUsage(conn)
       // Аттач к ребёнку демона посреди хода: ход продолжается — статус streaming (turnEndHandled
       // гасит гонку «ход кончился во время хендшейка/реплея» — тогда останется ready).
       // Renderer не видел agent_start хода (начался до аттача) — синтетический turn_start
@@ -1018,9 +1023,25 @@ export class SessionHost {
       ) {
         await this.setThinkingLevel(remembered)
       }
+      await this.probeUsage(conn)
       return { ok: true, error: null }
     } catch (err) {
       return { ok: false, error: errorMessage(err) }
+    }
+  }
+
+  /** Fire the extension usage command only for its provider, and only when get_commands lists it.
+   *  An unknown `/command` would be sent to the model as a normal prompt. */
+  private async probeUsage(conn: PiConnection): Promise<void> {
+    const provider = this.handshake?.model?.provider ?? null
+    if (provider === null || provider === this.usageProbedProvider) return
+    const message = usagePromptFor(provider, this.handshake?.commands ?? [])
+    this.usageProbedProvider = provider
+    if (message === null) return
+    try {
+      await conn.request('prompt', { message })
+    } catch {
+      // Cosmetic: a failed probe must not take down the session.
     }
   }
 

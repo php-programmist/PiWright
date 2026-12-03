@@ -1018,6 +1018,69 @@ it('resume from history keeps the persisted session name, not the first prompt',
     host.dispose()
   })
 
+  it('probes xai usage only for that extension provider, once per visit, and never when the command is absent', async () => {
+    const models = [
+      { provider: 'p', id: 'm', name: 'm', contextWindow: 1000, reasoning: true, input: ['text'] },
+      { provider: 'xai', id: 'grok-4.7', name: 'Grok 4.7', contextWindow: 1000, reasoning: true, input: ['text'] },
+      { provider: 'xai-auth', id: 'grok-4.7', name: 'Grok 4.7', contextWindow: 1000, reasoning: true, input: ['text'] }
+    ]
+    const usagePrompts = (child: ScriptedChild): unknown[] =>
+      child.sent.filter((c) => c['type'] === 'prompt' && c['message'] === '/xai-usage status on')
+    const withCommand = new ScriptedChild((type) => {
+      if (type === 'get_state') return handshakeData('C:\\proj\\.pi\\sessions\\a.jsonl')
+      if (type === 'get_available_models') return { models }
+      if (type === 'get_commands') return { commands: [{ name: 'xai-usage', source: 'extension' }] }
+      if (type === 'get_available_thinking_levels') return { levels: ['off', 'low'] }
+      return null
+    })
+    currentChild = withCommand
+    const armed = makeHost([withCommand])
+    await armed.host.prompt('go')
+    expect(usagePrompts(withCommand)).toHaveLength(0)
+    expect((await armed.host.setModel('xai/grok-4.7')).ok).toBe(true)
+    expect(usagePrompts(withCommand)).toHaveLength(1)
+    expect((await armed.host.setModel('xai/grok-4.7')).ok).toBe(true)
+    expect(usagePrompts(withCommand)).toHaveLength(1)
+    expect((await armed.host.setModel('p/m')).ok).toBe(true)
+    expect(usagePrompts(withCommand)).toHaveLength(1)
+    expect((await armed.host.setModel('xai-auth/grok-4.7')).ok).toBe(true)
+    expect(usagePrompts(withCommand)).toHaveLength(2)
+    armed.host.dispose()
+
+    const withoutCommand = new ScriptedChild((type) => {
+      if (type === 'get_state') return handshakeData('C:\\proj\\.pi\\sessions\\b.jsonl')
+      if (type === 'get_available_models') return { models }
+      if (type === 'get_commands') return { commands: [] }
+      if (type === 'get_available_thinking_levels') return { levels: ['off'] }
+      return null
+    })
+    currentChild = withoutCommand
+    const quiet = makeHost([withoutCommand])
+    await quiet.host.prompt('go')
+    expect((await quiet.host.setModel('xai/grok-4.7')).ok).toBe(true)
+    expect(usagePrompts(withoutCommand)).toHaveLength(0)
+    expect(withoutCommand.sent.some((c) => c['type'] === 'prompt' && String(c['message']).startsWith('/'))).toBe(false)
+    quiet.host.dispose()
+
+    const alreadyXai = new ScriptedChild((type) => {
+      if (type === 'get_state') {
+        return {
+          ...handshakeData('C:\\proj\\.pi\\sessions\\c.jsonl'),
+          model: { provider: 'xai', id: 'grok-4.7', name: 'Grok 4.7', contextWindow: 1000, reasoning: true, input: ['text'] }
+        }
+      }
+      if (type === 'get_available_models') return { models }
+      if (type === 'get_commands') return { commands: [{ name: 'xai-usage', source: 'extension' }] }
+      if (type === 'get_available_thinking_levels') return { levels: ['off'] }
+      return null
+    })
+    currentChild = alreadyXai
+    const opened = makeHost([alreadyXai])
+    await opened.host.prompt('go')
+    expect(usagePrompts(alreadyXai)).toHaveLength(1)
+    opened.host.dispose()
+  })
+
   it('setThinkingLevel before start updates desired level and pushes status without spawning pi', async () => {
     const child = new ScriptedChild(() => null)
     currentChild = child
