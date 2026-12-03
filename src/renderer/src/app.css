@@ -3179,7 +3179,15 @@ pre.code-block {
   font: inherit;
 }
 
-/* Высота задана перетаскиванием: поля делят блок 2:1 (промпт : условие выхода). */
+/* Высота задана перетаскиванием: поля делят блок 2:1 (промпт : условие выхода).
+   Prompt sits in .token-field: the wrapper is the flex item, the textarea fills it. */
+.composer-fields.sized > .token-field {
+  display: flex;
+  flex-direction: column;
+  flex: 2 1 0;
+  min-height: 0;
+}
+
 .composer-fields.sized textarea {
   flex: 2 1 0;
   min-height: 0;

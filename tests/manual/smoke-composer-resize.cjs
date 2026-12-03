@@ -7,10 +7,22 @@ const CDP = process.env.SMOKE_CDP ?? 'http://localhost:9223'
 async function main() {
   const browser = await chromium.connectOverCDP(CDP)
   const page = browser.contexts()[0].pages()[0]
-  // Композер виден только в открытой сессии — при пустом старте открываем историю
+  await page.waitForSelector('.right-bar', { timeout: 30000 })
+  // Композер виден только в открытой сессии — история, иначе новая сессия в этом репо
   if ((await page.locator('.composer').count()) === 0) {
-    await page.waitForSelector('.history-item', { timeout: 30000 })
-    await page.locator('.history-item').first().click()
+    const history = await page.locator('.history-item').count()
+    if (history > 0) {
+      await page.locator('.history-item').first().click()
+    } else {
+      const boot = await page.evaluate(async () => {
+        const dir = 'D:\\Projects\\piwright'
+        const s = await window.piwright.getSettings()
+        const project = (s.projects ?? []).find((p) => p.dir === dir)
+        return await window.piwright.newSession(project ?? { kind: 'native', dir })
+      })
+      console.log('session created:', boot.hostId)
+      await page.locator('.session-row').first().click({ timeout: 30000 })
+    }
   }
   await page.waitForSelector('.composer', { timeout: 90000 })
 
@@ -28,7 +40,7 @@ async function main() {
     await page.waitForSelector('.composer textarea', { timeout: 90000 })
   }
 
-  const prompt = page.locator('.composer-fields > textarea').first()
+  const prompt = page.locator('.composer-fields .token-field > textarea').first()
   await prompt.waitFor({ timeout: 30000 })
 
   // Сброс состояния прошлых прогонов: авто-режим, пустые поля
@@ -91,7 +103,7 @@ async function main() {
   await page.waitForTimeout(150)
   const sized = await page.evaluate(() => {
     const fields = document.querySelector('.composer-fields')
-    const ta = document.querySelector('.composer-fields > textarea')
+    const ta = document.querySelector('.composer-fields .token-field > textarea')
     const loop = document.querySelector('.composer textarea.loop-exit')
     return {
       fields: fields.getBoundingClientRect().height,
