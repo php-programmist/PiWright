@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.9.1 (2026-12-03)
+
+### Added
+- Browser: per-tab mute with audible and muted indicators; per-origin zoom on the Chrome 11-step ladder, persisted per profile, with a zoom popup and a View menu so Ctrl+/-/0 zoom the browser tab instead of the app window; docked DevTools at the bottom of the browser panel with a draggable resizer that follows the active tab (cf4e216, d49217f)
+- Usage limits: when an xAI provider (`xai` or `xai-auth`) is active, the app sends `/xai-usage status on` so subscription limits show in the existing extension status line — only if that provider's extension lists the command (3d74521)
+
 ## v0.9.0 (2026-12-02)
 
 ### Added
