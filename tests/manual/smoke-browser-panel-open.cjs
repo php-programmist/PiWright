@@ -35,9 +35,12 @@ async function main() {
   if (env['PIWRIGHT_BROWSER_PANEL'] !== '1') throw new Error('FAIL: PIWRIGHT_BROWSER_PANEL missing')
 
   // 2. Proxy answers with zero tabs
-  const port = env['PIWRIGHT_BROWSER_CDP'].split(':')[1]
-  const ver = await (await fetch(`http://localhost:${port}/json/version`)).json()
-  const list = await (await fetch(`http://localhost:${port}/json/list`)).json()
+  const endpoint = env['PIWRIGHT_BROWSER_CDP']
+  if (!/^[^/]+:\d+\/[0-9a-f]{64}$/.test(endpoint)) throw new Error(`FAIL: CDP endpoint has no token: ${endpoint}`)
+  const mcp = env['PLAYWRIGHT_MCP_CDP_ENDPOINT']
+  if (mcp !== `http://${endpoint}`) throw new Error(`FAIL: PLAYWRIGHT_MCP_CDP_ENDPOINT=${mcp}`)
+  const ver = await (await fetch(`http://${endpoint}/json/version`)).json()
+  const list = await (await fetch(`http://${endpoint}/json/list`)).json()
   console.log('proxy version Browser =', ver.Browser, '| tabs =', list.length)
   if (list.length !== 0) throw new Error('FAIL: expected zero tabs')
 

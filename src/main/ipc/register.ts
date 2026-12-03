@@ -209,6 +209,7 @@ import {
   BROWSER_RELOAD_CHANNEL,
   BROWSER_SET_BOUNDS_CHANNEL,
   BROWSER_LIST_CHANNEL,
+  BROWSER_CDP_ENDPOINT_CHANNEL,
   BROWSER_HISTORY_SEARCH_CHANNEL,
   BROWSER_SUGGEST_CHANNEL,
   BROWSER_REOPEN_CHANNEL,
@@ -598,7 +599,8 @@ export function registerIpc(
   notifications?: NotificationServices,
   scheduled?: ScheduleService,
   stats?: TokenStatsService,
-  updateInfo: UpdateInfo = { updatedFrom: null }
+  updateInfo: UpdateInfo = { updatedFrom: null },
+  browserCdp: { endpoint(): string | null } | null = null
 ): void {
   router.handle(SETTINGS_GET_CHANNEL, () => settings.get())
 
@@ -2259,6 +2261,8 @@ export function registerIpc(
   })
 
   router.handle(BROWSER_LIST_CHANNEL, () => ({ ok: true, error: null, tabs: browser.list(), closedCount: browser.closedCount() }))
+
+  router.handle(BROWSER_CDP_ENDPOINT_CHANNEL, () => browserCdp?.endpoint() ?? null)
 
   router.handle(BROWSER_HISTORY_SEARCH_CHANNEL, (profileId: unknown, query: unknown, limit: unknown) => {
     if (typeof profileId !== 'string' || profileId.length === 0 || typeof query !== 'string') {

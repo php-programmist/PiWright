@@ -57,7 +57,7 @@ export interface BrowserCdp {
   sendCommand(tabId: string, method: string, params?: Record<string, unknown>): Promise<unknown>
   onMessage(cb: (tabId: string, method: string, params: unknown) => void): () => void
   onAgentCommand(cb: (tabId: string, method: string) => void): () => void
-  /** `localhost:PORT`; null — прокси не поднят (флаг выключен). Табов может не быть —
+  /** `localhost:PORT/<token>`; null — прокси не поднят (флаг выключен). Табов может не быть —
    *  агент создаёт их сам через /json/new (Target.createTarget), env сессии не должен
    *  зависеть от того, открыл ли пользователь вкладку до спавна. */
   endpoint(): string | null

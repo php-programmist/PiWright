@@ -346,7 +346,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
       browserCdp.applyEnabled(next.browserEnabled)
       host.onSettingsChanged?.(next)
     }
-  }, scheduledService, statsService, host.updateInfo)
+  }, scheduledService, statsService, host.updateInfo, browserCdp)
   // Каналы демона: статус (индикатор «N в фоне»), остановка фоновых, решение version-skew.
   router.handle(DAEMON_STATUS_CHANNEL, async (): Promise<DaemonStatus> => {
     // Настройка «Фоновые сессии» выключена — индикатор фона скрыт, даже если старый демон ещё жив.

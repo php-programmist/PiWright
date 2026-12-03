@@ -14,7 +14,7 @@ const REPO = join(__dirname, '..', '..')
 const PORT = Number(process.env.SMOKE_CDP_PORT || 9363)
 const BROWSER_CDP_PORT = process.env.PIWRIGHT_BROWSER_CDP_PORT || '9364'
 const CDP = `http://localhost:${PORT}`
-const BROWSER_CDP = `localhost:${BROWSER_CDP_PORT}`
+let BROWSER_CDP = `localhost:${BROWSER_CDP_PORT}`
 const userData = mkdtempSync(join(tmpdir(), 'piwright-tab-smoke-'))
 
 const ACTIVE_HTML = '<title>ACTIVE</title><p>stay</p>'
@@ -176,6 +176,10 @@ async function uiState(page) {
     }
     await page.locator('[data-testid="browser-tab-add"]').click()
     await page.waitForFunction(() => document.querySelectorAll('[data-testid="browser-tab"]').length >= 1, null, { timeout: 10000 })
+    BROWSER_CDP = await page.evaluate(() => window.piwright.browserCdpEndpoint())
+    if (typeof BROWSER_CDP !== 'string' || !BROWSER_CDP.includes(`:${BROWSER_CDP_PORT}/`)) {
+      throw new Error(`browser CDP endpoint missing: ${JSON.stringify(BROWSER_CDP)}`)
+    }
 
     let list = []
     for (let i = 0; i < 20; i++) {

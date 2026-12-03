@@ -1,5 +1,5 @@
 /** Фабрика типизированного API renderer'а поверх транспорта RPC. Единственная реализация
- *  маппинга «метод → канал» (144 канала ipc-contracts.ts): preload подставляет IPC-транспорт,
+ *  маппинга «метод → канал» (145 каналов ipc-contracts.ts): preload подставляет IPC-транспорт,
  *  веб-режим — WS-клиент. Контракт каналов не меняется. */
 import type { DialogAnswer } from './agent-events'
 import {
@@ -218,6 +218,7 @@ import {
   BROWSER_RELOAD_CHANNEL,
   BROWSER_SET_BOUNDS_CHANNEL,
   BROWSER_LIST_CHANNEL,
+  BROWSER_CDP_ENDPOINT_CHANNEL,
   BROWSER_HISTORY_SEARCH_CHANNEL,
   BROWSER_SUGGEST_CHANNEL,
   BROWSER_REOPEN_CHANNEL,
@@ -529,6 +530,7 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
       void invoke(BROWSER_SET_DEVTOOLS_BOUNDS_CHANNEL, rect).catch(() => {})
     },
     browserList: () => invoke(BROWSER_LIST_CHANNEL),
+    browserCdpEndpoint: () => invoke(BROWSER_CDP_ENDPOINT_CHANNEL),
     browserHistorySearch: (profileId: string, query: string, limit?: number) =>
       invoke(BROWSER_HISTORY_SEARCH_CHANNEL, profileId, query, limit),
     browserSuggest: (profileId: string, query: string, limit?: number) =>

@@ -1887,6 +1887,8 @@ export interface PiWrightApi {
   browserSetDevToolsBounds(rect: BrowserRect): void
   /** Список живых табов (после перезагрузки renderer'а табы в main остаются). */
   browserList(): Promise<BrowserListResult>
+  /** `localhost:PORT/<token>` of the live CDP proxy; null when the proxy is down. */
+  browserCdpEndpoint(): Promise<string | null>
   /** Поиск по журналу визитов профиля: подстрока в url/title, пустой запрос — недавние. */
   browserHistorySearch(profileId: string, query: string, limit?: number): Promise<BrowserHistoryResult>
   /** Подсказки адресной строки: ранжирование истории (префикс > подстрока, частота, свежесть). */
@@ -2133,6 +2135,7 @@ export const BROWSER_FORWARD_CHANNEL = 'browser:forward'
 export const BROWSER_RELOAD_CHANNEL = 'browser:reload'
 export const BROWSER_SET_BOUNDS_CHANNEL = 'browser:set-bounds'
 export const BROWSER_LIST_CHANNEL = 'browser:list'
+export const BROWSER_CDP_ENDPOINT_CHANNEL = 'browser:cdp-endpoint'
 export const BROWSER_HISTORY_SEARCH_CHANNEL = 'browser:history-search'
 export const BROWSER_SUGGEST_CHANNEL = 'browser:suggest'
 export const BROWSER_REOPEN_CHANNEL = 'browser:reopen'

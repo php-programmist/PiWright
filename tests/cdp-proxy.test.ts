@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import http from 'node:http'
+import net from 'node:net'
 import { chromium } from 'playwright-core'
 import { CdpConnection } from '../resources/browser/lib/cdp'
 import { CdpProxyService, type CdpDebugger, type CdpProxyTarget } from '../src/main/browser/cdp-proxy'
@@ -128,30 +129,73 @@ function harness(initialUrls: string[] = ['https://example.com/start']) {
   return { proxy, tabs }
 }
 
-async function startProxy(initialUrls?: string[]): Promise<{ proxy: CdpProxyService; tabs: FakeTab[]; port: number }> {
+async function startProxy(initialUrls?: string[]): Promise<{ proxy: CdpProxyService; tabs: FakeTab[]; port: number; endpoint: string }> {
   const { proxy, tabs } = harness(initialUrls)
   const started = await proxy.start()
   expect(started).toBe(true)
   const endpoint = proxy.endpoint()
   expect(endpoint).not.toBeNull()
-  return { proxy, tabs, port: Number(endpoint!.split(':')[1]) }
+  return { proxy, tabs, port: Number(new URL(`http://${endpoint}`).port), endpoint: endpoint! }
+}
+
+function tokenOf(endpoint: string): string {
+  return new URL(`http://${endpoint}`).pathname.replace(/^\//, '')
+}
+
+function rawStatus(port: number, path: string, headers: Record<string, string>): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path, headers }, (res) => {
+      res.resume()
+      resolve(res.statusCode ?? 0)
+    })
+    req.on('error', reject)
+    req.end()
+  })
+}
+
+function upgradeStatus(port: number, path: string, host = `localhost:${port}`): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1', () => {
+      socket.write(
+        `GET ${path} HTTP/1.1\r\nHost: ${host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`
+      )
+    })
+    let data = ''
+    let settled = false
+    const finish = (line: string): void => {
+      if (settled) return
+      settled = true
+      socket.destroy()
+      resolve(line)
+    }
+    socket.setTimeout(2000, () => finish(data.split('\r\n')[0] ?? ''))
+    socket.on('data', (chunk: Buffer) => {
+      data += chunk.toString('latin1')
+      if (data.includes('\r\n')) finish(data.split('\r\n')[0] ?? '')
+    })
+    socket.on('error', (err: Error) => {
+      if (data.length > 0) finish(data.split('\r\n')[0] ?? '')
+      else reject(err)
+    })
+    socket.on('close', () => finish(data.split('\r\n')[0] ?? ''))
+  })
 }
 
 describe('CdpProxyService HTTP endpoints', () => {
   it('serves /json/version with a webSocketDebuggerUrl', async () => {
-    const { proxy, port } = await startProxy()
-    const res = await fetch(`http://localhost:${port}/json/version`)
+    const { proxy, port, endpoint } = await startProxy()
+    const res = await fetch(`http://${endpoint}/json/version`)
     expect(res.status).toBe(200)
     const body = (await res.json()) as Record<string, unknown>
     expect(body['Browser']).toBe('PiWright/0.8.1')
     expect(body['Protocol-Version']).toBe('1.3')
-    expect(String(body['webSocketDebuggerUrl']).startsWith(`ws://localhost:${port}/devtools/browser/`)).toBe(true)
+    expect(body['webSocketDebuggerUrl']).toBe(`ws://localhost:${port}/devtools/browser/${tokenOf(endpoint)}`)
     proxy.dispose()
   })
 
   it('serves /json/list with page targets', async () => {
-    const { proxy, port } = await startProxy(['https://a.example/', 'https://b.example/'])
-    const res = await fetch(`http://localhost:${port}/json/list`)
+    const { proxy, endpoint } = await startProxy(['https://a.example/', 'https://b.example/'])
+    const res = await fetch(`http://${endpoint}/json/list`)
     const list = (await res.json()) as Array<Record<string, unknown>>
     expect(list).toHaveLength(2)
     expect(list[0]['type']).toBe('page')
@@ -162,29 +206,52 @@ describe('CdpProxyService HTTP endpoints', () => {
   })
 
   it('rejects non-loopback Host headers (DNS rebinding guard)', async () => {
-    const { proxy, port } = await startProxy()
-    // undici fetch перезаписывает Host — проверяем raw-запросом.
-    const status = await new Promise<number>((resolve, reject) => {
-      const req = http.request({ host: 'localhost', port, path: '/json/version', headers: { Host: 'evil.example:1337' } }, (res) => {
-        res.resume()
-        resolve(res.statusCode ?? 0)
-      })
-      req.on('error', reject)
-      req.end()
-    })
+    const { proxy, port, endpoint } = await startProxy()
+    // undici fetch перезаписывает Host — проверяем raw-запросом. Токен в пути верный:
+    // 403 здесь от Host, не от token-guard.
+    const status = await rawStatus(port, `${new URL(`http://${endpoint}`).pathname}/json/version`, { Host: 'evil.example:1337' })
     expect(status).toBe(403)
     proxy.dispose()
   })
 
-  it('creates and closes tabs over /json/new and /json/close', async () => {
+  it('rejects /json endpoints without the token', async () => {
     const { proxy, tabs, port } = await startProxy()
-    const res = await fetch(`http://localhost:${port}/json/new?url=https://new.example/`)
+    expect(await rawStatus(port, '/json/version', { Host: `localhost:${port}` })).toBe(403)
+    expect(await rawStatus(port, '/json/list', { Host: `localhost:${port}` })).toBe(403)
+    expect(await rawStatus(port, '/json/new?url=https://new.example/', { Host: `localhost:${port}` })).toBe(403)
+    expect(await rawStatus(port, '/json/close/target-0', { Host: `localhost:${port}` })).toBe(403)
+    expect(await rawStatus(port, `/${'ab'.repeat(32)}/json/version`, { Host: `localhost:${port}` })).toBe(403)
+    expect(tabs).toHaveLength(1)
+    proxy.dispose()
+  })
+
+  it('rejects a websocket upgrade without the token and accepts it with the token', async () => {
+    const { proxy, port, endpoint } = await startProxy()
+    expect(await upgradeStatus(port, '/devtools/browser/nope')).toBe('HTTP/1.1 403 Forbidden')
+    expect(await upgradeStatus(port, '/devtools/browser/')).toBe('HTTP/1.1 403 Forbidden')
+    expect(await upgradeStatus(port, `/devtools/browser/${tokenOf(endpoint)}`)).toBe('HTTP/1.1 101 Switching Protocols')
+    proxy.dispose()
+  })
+
+  it('mints a different token for each proxy', async () => {
+    const first = await startProxy()
+    const second = await startProxy()
+    expect(tokenOf(first.endpoint)).toMatch(/^[0-9a-f]{64}$/)
+    expect(tokenOf(second.endpoint)).toMatch(/^[0-9a-f]{64}$/)
+    expect(tokenOf(first.endpoint)).not.toBe(tokenOf(second.endpoint))
+    first.proxy.dispose()
+    second.proxy.dispose()
+  })
+
+  it('creates and closes tabs over /json/new and /json/close', async () => {
+    const { proxy, tabs, endpoint } = await startProxy()
+    const res = await fetch(`http://${endpoint}/json/new?url=https://new.example/`)
     expect(res.status).toBe(200)
     const entry = (await res.json()) as Record<string, unknown>
     expect(tabs).toHaveLength(2)
     expect(entry['id']).toBe(tabs[1].id)
     expect(tabs[1].debugger.url).toBe('https://new.example/')
-    const close = await fetch(`http://localhost:${port}/json/close/${tabs[1].id}`)
+    const close = await fetch(`http://${endpoint}/json/close/${tabs[1].id}`)
     expect(close.status).toBe(200)
     expect(tabs).toHaveLength(1)
     proxy.dispose()
@@ -193,8 +260,8 @@ describe('CdpProxyService HTTP endpoints', () => {
 
 describe('CdpProxyService over playwright-core connectOverCDP', () => {
   it('connects, sees the existing page and navigates it', { timeout: 30_000 }, async () => {
-    const { proxy, tabs, port } = await startProxy()
-    const browser = await chromium.connectOverCDP(`http://localhost:${port}`)
+    const { proxy, tabs, endpoint } = await startProxy()
+    const browser = await chromium.connectOverCDP(`http://${endpoint}`)
     const context = browser.contexts()[0]
     expect(context).toBeDefined()
     const pages = context.pages()
@@ -213,8 +280,8 @@ describe('CdpProxyService over playwright-core connectOverCDP', () => {
   })
 
   it('creates a page through Target.createTarget and navigates it', { timeout: 30_000 }, async () => {
-    const { proxy, tabs, port } = await startProxy()
-    const browser = await chromium.connectOverCDP(`http://localhost:${port}`)
+    const { proxy, tabs, endpoint } = await startProxy()
+    const browser = await chromium.connectOverCDP(`http://${endpoint}`)
     const context = browser.contexts()[0]
     const page = await context.newPage()
     expect(tabs).toHaveLength(2)
@@ -225,8 +292,8 @@ describe('CdpProxyService over playwright-core connectOverCDP', () => {
   })
 
   it('forwards debugger events to the client session', { timeout: 30_000 }, async () => {
-    const { proxy, tabs, port } = await startProxy()
-    const browser = await chromium.connectOverCDP(`http://localhost:${port}`)
+    const { proxy, tabs, endpoint } = await startProxy()
+    const browser = await chromium.connectOverCDP(`http://${endpoint}`)
     const page = browser.contexts()[0].pages()[0]
     const messages: string[] = []
     page.on('console', (message) => messages.push(message.text()))
@@ -244,8 +311,8 @@ describe('CdpProxyService over playwright-core connectOverCDP', () => {
   })
 
   it('notifies the client when a tab closes and detaches its debugger', { timeout: 30_000 }, async () => {
-    const { proxy, tabs, port } = await startProxy(['https://a.example/', 'https://b.example/'])
-    const browser = await chromium.connectOverCDP(`http://localhost:${port}`)
+    const { proxy, tabs, endpoint } = await startProxy(['https://a.example/', 'https://b.example/'])
+    const browser = await chromium.connectOverCDP(`http://${endpoint}`)
     const context = browser.contexts()[0]
     expect(context.pages()).toHaveLength(2)
     const closed = new Promise<string>((resolve) => context.pages()[1].on('close', () => resolve('closed')))
@@ -278,7 +345,7 @@ describe('CdpProxyService over playwright-core connectOverCDP', () => {
   })
 
   it('notifies agent page commands without delaying sendCommand', async () => {
-    const { proxy, tabs, port } = await startProxy(['https://example.com/', 'https://other.test/'])
+    const { proxy, tabs, endpoint } = await startProxy(['https://example.com/', 'https://other.test/'])
     await expect.poll(() => tabs[1]!.debugger.commands.some((c) => c.method === 'Target.getTargetInfo')).toBe(true)
     const seen: Array<[string, string]> = []
     const gaps: number[] = []
@@ -293,7 +360,7 @@ describe('CdpProxyService over playwright-core connectOverCDP', () => {
       if (method === 'Input.dispatchMouseEvent') gaps.push(performance.now() - tapAt)
       return orig(method, params)
     }
-    const conn = await CdpConnection.connect(`localhost:${port}`)
+    const conn = await CdpConnection.connect(endpoint)
     const attached = await conn.send('Target.attachToTarget', { targetId: 'target-0', flatten: true })
     const sessionId = String(attached['sessionId'])
     const mouse = { type: 'mousePressed', x: 1, y: 1, button: 'left', clickCount: 1 }
@@ -316,12 +383,12 @@ describe('CdpProxyService over playwright-core connectOverCDP', () => {
   })
 
   it('keeps the CDP command when the agent-activity listener throws', async () => {
-    const { proxy, tabs, port } = await startProxy(['https://example.com/'])
+    const { proxy, tabs, endpoint } = await startProxy(['https://example.com/'])
     await expect.poll(() => tabs[0]!.debugger.commands.some((c) => c.method === 'Target.getTargetInfo')).toBe(true)
     proxy.onAgentCommand(() => {
       throw new Error('badge failed')
     })
-    const conn = await CdpConnection.connect(`localhost:${port}`)
+    const conn = await CdpConnection.connect(endpoint)
     const attached = await conn.send('Target.attachToTarget', { targetId: 'target-0', flatten: true })
     await expect(
       conn.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 1, y: 1, button: 'left', clickCount: 1 }, String(attached['sessionId']))

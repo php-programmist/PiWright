@@ -3,13 +3,13 @@
  * Запуск: node tests/manual/smoke-browser-extension.cjs
  * Файлы расширения (.ts) копируются во tmp с расширениями-импортами — node 24 сам снимает типы. */
 const { chromium } = require('playwright-core')
+const { browserCdpEndpoint } = require('./browser-cdp-endpoint.cjs')
 const { mkdtempSync, copyFileSync, readFileSync, writeFileSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const { pathToFileURL } = require('node:url')
 
 const APP_CDP = process.env.SMOKE_CDP || 'http://localhost:9223'
-const BROWSER_CDP = process.env.SMOKE_BROWSER_CDP || 'localhost:9225'
 
 const log = (name, ok, extra = '') => console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${extra ? ' — ' + extra : ''}`)
 let failed = false
@@ -48,10 +48,11 @@ const check = (name, ok, extra) => {
   await p.waitForFunction(() => document.querySelectorAll('[data-testid="browser-tab"]').length >= 1, null, { timeout: 5000 })
   check('panel open with a fresh tab', (await p.locator('[data-testid="browser-tab"].active').count()) === 1)
 
-  // 2. Прокси поднялся на закреплённом порту
+  // 2. Прокси поднялся на закреплённом порту; токен — в пути, не в SMOKE_BROWSER_CDP.
+  const browserCdp = await browserCdpEndpoint(p)
   let list = []
   for (let i = 0; i < 20; i++) {
-    list = await fetch(`http://${BROWSER_CDP}/json/list`).then((r) => r.json()).catch(() => [])
+    list = await fetch(`http://${browserCdp}/json/list`).then((r) => r.json()).catch(() => [])
     if (list.length > 0) break
     await p.waitForTimeout(500)
   }
@@ -62,7 +63,7 @@ const check = (name, ok, extra) => {
   copyFileSync('resources/browser/lib/cdp.ts', join(tmp, 'cdp.ts'))
   const toolsSrc = readFileSync('resources/browser/lib/tools.ts', 'utf8').replace("from './cdp'", "from './cdp.ts'")
   writeFileSync(join(tmp, 'tools.ts'), toolsSrc)
-  process.env.PIWRIGHT_BROWSER_CDP = BROWSER_CDP
+  process.env.PIWRIGHT_BROWSER_CDP = browserCdp
   const tools = await import(pathToFileURL(join(tmp, 'tools.ts')).href)
 
   // 4. navigate: агент открывает example.com — видно в адресной строке UI

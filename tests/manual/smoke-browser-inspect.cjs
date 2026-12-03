@@ -154,7 +154,11 @@ async function composerValue(page) {
     await page.waitForFunction(() => document.querySelector('[data-testid="browser-url"]')?.value.includes('example.com'), null, { timeout: 20000 })
     await page.waitForTimeout(800)
 
-    agent = await chromium.connectOverCDP(`http://localhost:${BROWSER_CDP_PORT}`)
+    const browserCdp = await page.evaluate(() => window.piwright.browserCdpEndpoint())
+    if (typeof browserCdp !== 'string' || !browserCdp.includes(`:${BROWSER_CDP_PORT}/`)) {
+      throw new Error(`browser CDP endpoint missing: ${JSON.stringify(browserCdp)}`)
+    }
+    agent = await chromium.connectOverCDP(`http://${browserCdp}`)
     let target
     const foundBy = Date.now() + 15000
     while (Date.now() < foundBy) {

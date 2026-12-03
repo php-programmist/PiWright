@@ -1,4 +1,5 @@
 const { chromium } = require('playwright-core')
+const { browserCdpEndpoint } = require('./browser-cdp-endpoint.cjs')
 
 const CDP_PORT = process.env.SMOKE_CDP_PORT || '9229'
 
@@ -45,8 +46,13 @@ const CDP_PORT = process.env.SMOKE_CDP_PORT || '9229'
   log('UI navigate works', true)
   await p.waitForTimeout(1500)
 
-  // 4. Агент подключается по CDP и видит ту же страницу
-  const agent = await chromium.connectOverCDP(`http://localhost:${CDP_PORT}`)
+  // 4. Агент подключается по CDP и видит ту же страницу. Порт по-прежнему SMOKE_CDP_PORT;
+  // токен берём у приложения — голый порт больше не пускает.
+  const browserCdp = await browserCdpEndpoint(p)
+  if (!browserCdp.endsWith(CDP_PORT) && !browserCdp.includes(`:${CDP_PORT}/`)) {
+    throw new Error(`browser CDP port mismatch: ${browserCdp} (expected ${CDP_PORT})`)
+  }
+  const agent = await chromium.connectOverCDP(`http://${browserCdp}`)
   const ctx = agent.contexts()[0]
   const pages = ctx.pages()
   log('agent sees the panel page', pages.length === 1 && pages[0].url().includes('example.com'), JSON.stringify(pages.map((x) => x.url())))

@@ -5,13 +5,15 @@
  *  сервис тестируется на чистом node. Один порт на все табы (target-роутинг); протокольные
  *  домены Target/Browser/Storage синтезируются, сессионные команды уходят в debugger той
  *  страницы, чей sessionId. Слушает только 127.0.0.1, Host-заголовок проверяется
- *  (DNS-rebinding). Browser.close игнорируется — агент не должен гасить окно приложения.
+ *  (DNS-rebinding). Поверх этого — токен на запуск: HTTP только с префиксом
+ *  `/<token>/`, WS только `/devtools/browser/<token>`. Browser.close игнорируется —
+ *  агент не должен гасить окно приложения.
  *
  *  targetId целей — НАСТОЯЩИЙ id цели Chromium (резолвится через Target.getTargetInfo при
  *  регистрации): playwright требует инвариант «id главного фрейма == targetId», а frame id
  *  внутри ответов debugger — Chromium'овский, чужой id ломает _sessionForFrame. */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { AddressInfo, Socket } from 'node:net'
 import { WsConnection, wsAcceptKey } from '../remote/ws'
 
@@ -86,7 +88,7 @@ export class CdpProxyService {
   private server: Server | null = null
   private starting = false
   private port = 0
-  private readonly browserUuid = randomUUID()
+  private readonly accessToken = randomBytes(32).toString('hex')
   private nextSeq = 1
 
   constructor(options: CdpProxyOptions) {
@@ -104,9 +106,25 @@ export class CdpProxyService {
     return this.server !== null
   }
 
-  /** `localhost:PORT` для env-инъекции; null — прокси не поднят. */
+  /** `localhost:PORT/<token>` для env-инъекции; null — прокси не поднят. */
   endpoint(): string | null {
-    return this.server !== null ? `localhost:${this.port}` : null
+    return this.server !== null ? `localhost:${this.port}/${this.accessToken}` : null
+  }
+
+  private sameToken(presented: string): boolean {
+    const got = Buffer.from(presented)
+    const want = Buffer.from(this.accessToken)
+    if (got.length !== want.length) return false
+    return timingSafeEqual(got, want)
+  }
+
+  /** `/<token>/json/version` → `/json/version`; чужой или пустой токен — null. */
+  private pathAfterToken(pathname: string): string | null {
+    const path = pathname.replace(/\/+$/, '') || '/'
+    const slash = path.indexOf('/', 1)
+    const segment = slash === -1 ? path.slice(1) : path.slice(1, slash)
+    if (!this.sameToken(segment)) return null
+    return slash === -1 ? '/' : path.slice(slash)
   }
 
   start(preferredPort = 0): Promise<boolean> {
@@ -403,8 +421,15 @@ export class CdpProxyService {
       socket.destroy()
       return
     }
-    const url = req.url ?? ''
-    if (!url.startsWith(`/devtools/browser/${this.browserUuid}`) || head.length > 0) {
+    const path = (req.url ?? '').split('?')[0].replace(/\/+$/, '') || '/'
+    const prefix = '/devtools/browser/'
+    const segment = path.startsWith(prefix) ? path.slice(prefix.length) : ''
+    if (!this.sameToken(segment)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n')
+      socket.destroy()
+      return
+    }
+    if (head.length > 0) {
       socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
       socket.destroy()
       return
@@ -621,8 +646,12 @@ export class CdpProxyService {
       return
     }
     const url = new URL(req.url ?? '/', 'http://localhost')
-    // playwright (urlToWSEndpoint) добавляет хвостовой слэш к /json/version — нормализуем.
-    const path = url.pathname.replace(/\/+$/, '') || '/'
+    // playwright (urlToWSEndpoint) дописывает `/json/version/` к пути эндпоинта — токен живёт префиксом.
+    const path = this.pathAfterToken(url.pathname)
+    if (path === null) {
+      res.writeHead(403).end()
+      return
+    }
     const json = (payload: unknown, status = 200): void => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
       res.end(JSON.stringify(payload))
@@ -634,7 +663,7 @@ export class CdpProxyService {
         'User-Agent': this.options.userAgent,
         'V8-Version': this.options.jsVersion,
         'WebKit-Version': '537.36',
-        webSocketDebuggerUrl: `ws://localhost:${this.port}/devtools/browser/${this.browserUuid}`
+        webSocketDebuggerUrl: `ws://localhost:${this.port}/devtools/browser/${this.accessToken}`
       })
       return
     }

@@ -191,19 +191,18 @@ describe('createBrowserCdp', () => {
     const tab = service.create('https://example.com')!
     await vi.waitFor(() => expect(cdp.endpoint()).not.toBeNull())
     const endpoint = cdp.endpoint()!
-    const port = Number(endpoint.split(':')[1])
-    const res = await fetch(`http://localhost:${port}/json/list`)
+    const res = await fetch(`http://${endpoint}/json/list`)
     const list = (await res.json()) as Array<Record<string, unknown>>
     expect(list).toHaveLength(1)
     expect(list[0]['id']).toBe(tab.id)
     expect(list[0]['url']).toBe('https://example.com')
     expect(list[0]['piwrightActive']).toBe(false)
     expect(service.activate(tab.id)).toBe(true)
-    const shown = (await (await fetch(`http://localhost:${port}/json/list`)).json()) as Array<Record<string, unknown>>
+    const shown = (await (await fetch(`http://${endpoint}/json/list`)).json()) as Array<Record<string, unknown>>
     expect(shown[0]['piwrightActive']).toBe(true)
     views[0].webContents.url = 'https://example.com/other'
     views[0].webContents.title = 'Other'
-    const res2 = await fetch(`http://localhost:${port}/json/list`)
+    const res2 = await fetch(`http://${endpoint}/json/list`)
     const list2 = (await res2.json()) as Array<Record<string, unknown>>
     expect(list2[0]['url']).toBe('https://example.com/other')
     expect(list2[0]['title']).toBe('Other')
@@ -217,8 +216,7 @@ describe('createBrowserCdp', () => {
     await vi.waitFor(() => expect(cdp.endpoint()).not.toBeNull())
     service.close(tab.id)
     expect(cdp.endpoint()).not.toBeNull()
-    const port = Number(cdp.endpoint()!.split(':')[1])
-    const list = (await (await fetch(`http://localhost:${port}/json/list`)).json()) as unknown[]
+    const list = (await (await fetch(`http://${cdp.endpoint()}/json/list`)).json()) as unknown[]
     expect(list).toHaveLength(0)
     cdp.dispose()
   })
@@ -228,8 +226,7 @@ describe('createBrowserCdp', () => {
     await cdp.applyEnabled(true)
     service.create('https://example.com')
     await vi.waitFor(() => expect(cdp.endpoint()).not.toBeNull())
-    const port = Number(cdp.endpoint()!.split(':')[1])
-    const res = await fetch(`http://localhost:${port}/json/new?url=https://created.example/`)
+    const res = await fetch(`http://${cdp.endpoint()}/json/new?url=https://created.example/`)
     expect(res.status).toBe(200)
     expect(views).toHaveLength(2)
     expect(views[1].webContents.url).toBe('https://created.example/')

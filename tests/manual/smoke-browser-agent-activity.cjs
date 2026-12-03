@@ -16,7 +16,7 @@ const REPO = join(__dirname, '..', '..')
 const PORT = Number(process.env.SMOKE_CDP_PORT || 9375)
 const BROWSER_CDP_PORT = process.env.PIWRIGHT_BROWSER_CDP_PORT || '9376'
 const CDP = `http://localhost:${PORT}`
-const BROWSER_CDP = `localhost:${BROWSER_CDP_PORT}`
+let BROWSER_CDP = `localhost:${BROWSER_CDP_PORT}`
 const userData = mkdtempSync(join(tmpdir(), 'piwright-agent-activity-'))
 
 const PAGE_HTML =
@@ -287,6 +287,10 @@ async function loadTools() {
       { timeout: 5000 }
     )
 
+    BROWSER_CDP = await page.evaluate(() => window.piwright.browserCdpEndpoint())
+    if (typeof BROWSER_CDP !== 'string' || !BROWSER_CDP.includes(`:${BROWSER_CDP_PORT}/`)) {
+      throw new Error(`browser CDP endpoint missing: ${JSON.stringify(BROWSER_CDP)}`)
+    }
     let list = []
     for (let i = 0; i < 20; i++) {
       list = await jsonList().catch(() => [])
