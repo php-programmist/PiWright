@@ -34,6 +34,7 @@ interface BrowserState {
   shown: boolean
   refs: Map<string, RefEntry>
   domEnabled: boolean
+  overlayEnabled: boolean
 }
 
 interface AxNode {
@@ -50,6 +51,12 @@ interface AxNode {
 
 const SNAPSHOT_MAX_CHARS = 30000
 const LOAD_TIMEOUT_MS = 10000
+const CLICK_HIGHLIGHT_MS = 1500
+const CLICK_HIGHLIGHT = {
+  contentColor: { r: 255, g: 180, b: 40, a: 0.55 },
+  showInfo: false
+}
+const highlightTimers = new Map<string, ReturnType<typeof setTimeout>>()
 /** Строчные фрагменты a11y-дерева: шум, дублирующий текст StaticText. */
 const SKIP_ROLES = new Set(['InlineTextBox', 'LineBreak'])
 
@@ -67,6 +74,8 @@ function readEndpoint(): string {
 }
 
 function invalidate(): void {
+  for (const timer of highlightTimers.values()) clearTimeout(timer)
+  highlightTimers.clear()
   const current = connection
   connection = null
   targets.clear()
@@ -151,7 +160,8 @@ async function acquire(tab?: string): Promise<{ state: BrowserState; pages: CdpP
       index: pageIndex + 1,
       shown: page.active !== false,
       refs: new Map(),
-      domEnabled: false
+      domEnabled: false,
+      overlayEnabled: false
     }
     targets.set(page.id, state)
   } else {
@@ -342,6 +352,43 @@ async function ensureDomEnabled(s: BrowserState): Promise<void> {
   s.domEnabled = true
 }
 
+async function ensureOverlayEnabled(s: BrowserState): Promise<void> {
+  if (s.overlayEnabled) return
+  await ensureDomEnabled(s)
+  await s.conn.send('Overlay.enable', {}, s.sessionId)
+  s.overlayEnabled = true
+}
+
+function armHighlightHide(s: BrowserState): void {
+  const pending = highlightTimers.get(s.targetId)
+  if (pending !== undefined) clearTimeout(pending)
+  const targetId = s.targetId
+  const sessionId = s.sessionId
+  const conn = s.conn
+  highlightTimers.set(
+    targetId,
+    setTimeout(() => {
+      highlightTimers.delete(targetId)
+      void conn.send('Overlay.hideHighlight', {}, sessionId).catch(() => {})
+    }, CLICK_HIGHLIGHT_MS)
+  )
+}
+
+async function highlightForClick(s: BrowserState, backendNodeId: number): Promise<void> {
+  if (!s.shown) return
+  try {
+    await ensureOverlayEnabled(s)
+    await s.conn.send(
+      'Overlay.highlightNode',
+      { backendNodeId, highlightConfig: CLICK_HIGHLIGHT },
+      s.sessionId
+    )
+  } catch {
+    return
+  }
+  armHighlightHide(s)
+}
+
 async function domClick(s: BrowserState, backendDOMNodeId: number): Promise<void> {
   await ensureDomEnabled(s)
   const resolved = await s.conn.send('DOM.resolveNode', { backendNodeId: backendDOMNodeId }, s.sessionId)
@@ -390,6 +437,7 @@ export async function browserClick(params: { ref: string; tab?: string }): Promi
         return { text: `Clicked ${params.ref} (${entry.role}${quoted(entry.name)}) on tab [${s.index}] id=${s.targetId}` }
       }
       const center = await elementCenter(s, entry.backendDOMNodeId)
+      await highlightForClick(s, entry.backendDOMNodeId)
       await s.conn.send(
         'Input.dispatchMouseEvent',
         { type: 'mousePressed', x: center.x, y: center.y, button: 'left', clickCount: 1 },

@@ -63,6 +63,10 @@ interface TargetEntry {
 const DEFAULT_CONTEXT_ID = 'piwright-default-context'
 const PROTOCOL_VERSION = '1.3'
 
+function isAgentPageCommand(method: string): boolean {
+  return method === 'Input.dispatchMouseEvent' || method === 'Runtime.callFunctionOn' || method === 'Page.navigate'
+}
+
 function isLoopbackHost(host: string | undefined): boolean {
   if (host === undefined) return false
   const bare = host.replace(/:\d+$/, '').replace(/^\[|\]$/g, '')
@@ -77,6 +81,7 @@ export class CdpProxyService {
   private readonly realToTab = new Map<string, string>()
   private readonly clients = new Set<ProxyClient>()
   private readonly taps = new Set<(tabId: string, method: string, params: unknown) => void>()
+  private readonly agentTaps = new Set<(tabId: string, method: string) => void>()
   private readonly contexts = new Set<string>()
   private server: Server | null = null
   private starting = false
@@ -349,6 +354,24 @@ export class CdpProxyService {
     }
   }
 
+  onAgentCommand(cb: (tabId: string, method: string) => void): () => void {
+    this.agentTaps.add(cb)
+    return () => {
+      this.agentTaps.delete(cb)
+    }
+  }
+
+  private notifyAgentCommand(tabId: string, method: string): void {
+    if (!isAgentPageCommand(method)) return
+    for (const tap of this.agentTaps) {
+      try {
+        tap(tabId, method)
+      } catch {
+        // Badge listener must not fail the agent's CDP command.
+      }
+    }
+  }
+
   private onDebuggerMessage(tabId: string, method: string, params: unknown): void {
     for (const tap of this.taps) tap(tabId, method, params)
     for (const client of this.clients) {
@@ -445,6 +468,7 @@ export class CdpProxyService {
       this.respondError(client, id, -32001, 'Target is not attached', sessionId)
       return
     }
+    this.notifyAgentCommand(tabId, method)
     debuggerImpl
       .sendCommand(method, params)
       .then((result) => this.respond(client, id, result ?? {}, sessionId))

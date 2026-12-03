@@ -506,6 +506,7 @@ const RU: Record<string, string> = {
   'Reload': 'Обновить',
   'Search or type a URL': 'Введите адрес или запрос',
   'Tab is playing audio': 'Вкладка воспроизводит звук',
+  'Agent is using this tab': 'Агент использует эту вкладку',
   'Mute tab': 'Заглушить вкладку',
   'Unmute tab': 'Включить звук вкладки',
   'Zoom': 'Масштаб',

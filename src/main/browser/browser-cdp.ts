@@ -56,6 +56,7 @@ export interface BrowserCdp {
   release(tabId: string): void
   sendCommand(tabId: string, method: string, params?: Record<string, unknown>): Promise<unknown>
   onMessage(cb: (tabId: string, method: string, params: unknown) => void): () => void
+  onAgentCommand(cb: (tabId: string, method: string) => void): () => void
   /** `localhost:PORT`; null — прокси не поднят (флаг выключен). Табов может не быть —
    *  агент создаёт их сам через /json/new (Target.createTarget), env сессии не должен
    *  зависеть от того, открыл ли пользователь вкладку до спавна. */
@@ -113,6 +114,7 @@ export function createBrowserCdp(browser: BrowserService, options: CdpProxyOptio
     release: (tabId) => proxy.release(tabId),
     sendCommand: (tabId, method, params) => proxy.sendCommand(tabId, method, params),
     onMessage: (cb) => proxy.onTargetMessage(cb),
+    onAgentCommand: (cb) => proxy.onAgentCommand(cb),
     dispose: () => proxy.dispose()
   }
 }

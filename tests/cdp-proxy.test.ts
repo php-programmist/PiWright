@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import http from 'node:http'
 import { chromium } from 'playwright-core'
+import { CdpConnection } from '../resources/browser/lib/cdp'
 import { CdpProxyService, type CdpDebugger, type CdpProxyTarget } from '../src/main/browser/cdp-proxy'
 
 class FakePageDebugger implements CdpDebugger {
@@ -273,6 +274,60 @@ describe('CdpProxyService over playwright-core connectOverCDP', () => {
     expect(tabs[0]!.debugger.detached).toBe(detached + 1)
     await expect(proxy.sendCommand('target-0', 'DOM.enable', {})).rejects.toThrow('Target is not attached')
     off()
+    proxy.dispose()
+  })
+
+  it('notifies agent page commands without delaying sendCommand', async () => {
+    const { proxy, tabs, port } = await startProxy(['https://example.com/', 'https://other.test/'])
+    await expect.poll(() => tabs[1]!.debugger.commands.some((c) => c.method === 'Target.getTargetInfo')).toBe(true)
+    const seen: Array<[string, string]> = []
+    const gaps: number[] = []
+    let tapAt = 0
+    proxy.onAgentCommand((tabId, method) => {
+      tapAt = performance.now()
+      seen.push([tabId, method])
+    })
+    const dbg = tabs[0]!.debugger
+    const orig = dbg.sendCommand.bind(dbg)
+    dbg.sendCommand = (method, params) => {
+      if (method === 'Input.dispatchMouseEvent') gaps.push(performance.now() - tapAt)
+      return orig(method, params)
+    }
+    const conn = await CdpConnection.connect(`localhost:${port}`)
+    const attached = await conn.send('Target.attachToTarget', { targetId: 'target-0', flatten: true })
+    const sessionId = String(attached['sessionId'])
+    const mouse = { type: 'mousePressed', x: 1, y: 1, button: 'left', clickCount: 1 }
+    for (let i = 0; i < 30; i++) await conn.send('Input.dispatchMouseEvent', mouse, sessionId)
+    await conn.send('Runtime.callFunctionOn', { objectId: 'obj-1', functionDeclaration: 'function () { return true }' }, sessionId)
+    await conn.send('Page.navigate', { url: 'https://example.com/next' }, sessionId)
+    await conn.send('DOM.getContentQuads', { backendNodeId: 1 }, sessionId)
+    const background = await conn.send('Target.attachToTarget', { targetId: 'target-1', flatten: true })
+    await conn.send('Runtime.callFunctionOn', { objectId: 'obj-2', functionDeclaration: 'function () { return true }' }, String(background['sessionId']))
+    expect(seen.filter(([, method]) => method === 'Input.dispatchMouseEvent')).toHaveLength(30)
+    expect(seen).toContainEqual(['target-0', 'Runtime.callFunctionOn'])
+    expect(seen).toContainEqual(['target-0', 'Page.navigate'])
+    expect(seen).toContainEqual(['target-1', 'Runtime.callFunctionOn'])
+    expect(seen.some(([, method]) => method === 'DOM.getContentQuads')).toBe(false)
+    const avg = gaps.reduce((sum, gap) => sum + gap, 0) / gaps.length
+    expect(avg).toBeLessThan(1)
+    expect(Math.max(...gaps)).toBeLessThan(5)
+    conn.close()
+    proxy.dispose()
+  })
+
+  it('keeps the CDP command when the agent-activity listener throws', async () => {
+    const { proxy, tabs, port } = await startProxy(['https://example.com/'])
+    await expect.poll(() => tabs[0]!.debugger.commands.some((c) => c.method === 'Target.getTargetInfo')).toBe(true)
+    proxy.onAgentCommand(() => {
+      throw new Error('badge failed')
+    })
+    const conn = await CdpConnection.connect(`localhost:${port}`)
+    const attached = await conn.send('Target.attachToTarget', { targetId: 'target-0', flatten: true })
+    await expect(
+      conn.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: 1, y: 1, button: 'left', clickCount: 1 }, String(attached['sessionId']))
+    ).resolves.toEqual({})
+    expect(tabs[0]!.debugger.commands.some((c) => c.method === 'Input.dispatchMouseEvent')).toBe(true)
+    conn.close()
     proxy.dispose()
   })
 

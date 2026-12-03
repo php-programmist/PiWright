@@ -43,10 +43,22 @@ interface BrowserState {
   setDevToolsHeight: (height: number) => void
   /** Применить push-событие таба из main (browser:event). */
   applyEvent: (tabId: string, event: BrowserTabEvent) => void
+  /** Agent badge; clears 20s after the last command on this tab. */
+  markAgentActive: (tabId: string) => void
 }
 
 function patchTab(tabs: BrowserTabInfo[], tabId: string, partial: Partial<BrowserTabInfo>): BrowserTabInfo[] {
   return tabs.map((tab) => (tab.id === tabId ? { ...tab, ...partial } : tab))
+}
+
+export const AGENT_ACTIVE_MS = 20_000
+const agentTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
+function clearAgentTimer(tabId: string): void {
+  const pending = agentTimers.get(tabId)
+  if (pending === undefined) return
+  clearTimeout(pending)
+  agentTimers.delete(tabId)
 }
 
 export const useBrowserStore = create<BrowserState>((set, get) => ({
@@ -84,6 +96,7 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
         if (!tabs.some((tab) => tab.id === tabId)) set({ tabs: [...tabs, event.tab] })
         break
       case 'closed': {
+        clearAgentTimer(tabId)
         const remaining = tabs.filter((tab) => tab.id !== tabId)
         set({ tabs: remaining, activeId: activeId === tabId ? null : activeId, error: null })
         break
@@ -125,5 +138,16 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
         if (activeId === tabId) set({ error: { tabId, description: event.description } })
         break
     }
+  },
+  markAgentActive: (tabId) => {
+    clearAgentTimer(tabId)
+    set({ tabs: patchTab(get().tabs, tabId, { agentActive: true }) })
+    agentTimers.set(
+      tabId,
+      setTimeout(() => {
+        agentTimers.delete(tabId)
+        set({ tabs: patchTab(get().tabs, tabId, { agentActive: false }) })
+      }, AGENT_ACTIVE_MS)
+    )
   }
 }))

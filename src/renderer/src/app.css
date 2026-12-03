@@ -4461,6 +4461,12 @@ pre.code-block {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12px;
+  min-width: 0;
+}
+
+.browser-tab-agent {
+  flex: none;
+  color: var(--accent, var(--text));
 }
 
 .browser-tab-audio {

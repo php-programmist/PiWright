@@ -221,6 +221,7 @@ import {
   BROWSER_HISTORY_SEARCH_CHANNEL,
   BROWSER_SUGGEST_CHANNEL,
   BROWSER_REOPEN_CHANNEL,
+  BROWSER_AGENT_ACTIVITY_CHANNEL,
   BROWSER_EVENT_CHANNEL,
   BROWSER_PROFILES_LIST_CHANNEL,
   BROWSER_PROFILES_CREATE_CHANNEL,
@@ -243,6 +244,7 @@ import {
 } from './ipc-contracts'
 import type {
   BackendMode,
+  BrowserAgentActivityMessage,
   BrowserEventMessage,
   BrowserInspectPick,
   BrowserRect,
@@ -536,6 +538,7 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     browserImportSources: () => invoke(BROWSER_IMPORT_SOURCES_CHANNEL),
     browserImportChrome: (profileId: string, sourceDir: string) => invoke(BROWSER_IMPORT_CHROME_CHANNEL, profileId, sourceDir),
     onBrowserEvent: (cb) => on<BrowserEventMessage>(transport, BROWSER_EVENT_CHANNEL)(cb),
+    onBrowserAgentActivity: (cb) => on<BrowserAgentActivityMessage>(transport, BROWSER_AGENT_ACTIVITY_CHANNEL)(cb),
     onMenuBrowserZoom: (cb) => on<BrowserZoomAction>(transport, APP_MENU_BROWSER_ZOOM_CHANNEL)(cb),
     onMenuBrowserDevTools: (cb) => on<void>(transport, APP_MENU_BROWSER_DEVTOOLS_CHANNEL)(cb),
     onPiEvent: (cb) => on<PiEventMessage>(transport, PI_EVENT_CHANNEL)(cb),

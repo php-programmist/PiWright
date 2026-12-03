@@ -214,6 +214,11 @@ export function BrowserPanel(): React.JSX.Element {
     []
   )
 
+  useEffect(
+    () => window.piwright.onBrowserAgentActivity((message) => useBrowserStore.getState().markAgentActive(message.tabId)),
+    []
+  )
+
   // Подсказки адресной строки: ранжированная история профиля активного таба
   // (пустой запрос — топ-сайты по частоте/свежести).
   useEffect(() => {
@@ -486,6 +491,19 @@ export function BrowserPanel(): React.JSX.Element {
               />
             )}
             <span className="browser-tab-title">{tab.title !== '' ? tab.title : tab.url}</span>
+            {tab.agentActive === true && (
+              <svg
+                className="browser-tab-agent"
+                width="14"
+                height="14"
+                viewBox="0 0 16 16"
+                data-testid="browser-tab-agent"
+                role="img"
+                aria-label={t('Agent is using this tab')}
+              >
+                <path d="M3 1.5l1.2 10.2 2.5-2.6 3.6 4.4 1.6-1.3-3.5-4.3 4.1-.6z" fill="currentColor" />
+              </svg>
+            )}
             <button
               className={`icon browser-tab-mute${tab.muted ? ' muted' : ''}`}
               title={tab.muted ? t('Unmute tab') : t('Mute tab')}

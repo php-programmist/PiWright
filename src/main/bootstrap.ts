@@ -14,6 +14,7 @@ import {
   SCHEDULED_CHANGED_CHANNEL,
   TERM_DATA_CHANNEL,
   TERM_EXIT_CHANNEL,
+  BROWSER_AGENT_ACTIVITY_CHANNEL,
   BROWSER_EVENT_CHANNEL,
   BROWSER_INSPECT_PICK_CHANNEL,
   DEPLOY_JOURNAL_CHANNEL
@@ -326,6 +327,9 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     cdp: browserCdp,
     browser: browserService,
     emitPick: (pick) => events.emit(BROWSER_INSPECT_PICK_CHANNEL, pick)
+  })
+  browserCdp.onAgentCommand((tabId) => {
+    events.emit(BROWSER_AGENT_ACTIVITY_CHANNEL, { tabId })
   })
   browserCdp.applyEnabled(settings.get().browserEnabled)
   const httpService = new HttpService(() => settings.get(), (url) => host.ipc.openExternal(url))

@@ -968,6 +968,8 @@ export interface BrowserTabInfo {
   devToolsOpen: boolean
   /** Element-pick mode is on (Overlay searchForNode). */
   inspecting: boolean
+  /** Renderer-only: agent sent a page command on this tab within the last 20s. */
+  agentActive?: boolean
 }
 
 /** Событие таба браузера: renderer обновляет стор табов из этих сообщений. */
@@ -989,6 +991,10 @@ export type BrowserTabEvent =
 export interface BrowserEventMessage {
   tabId: string
   event: BrowserTabEvent
+}
+
+export interface BrowserAgentActivityMessage {
+  tabId: string
 }
 
 export interface BrowserOpResult {
@@ -1878,6 +1884,7 @@ export interface PiWrightApi {
   /** Импорт cookies из профиля Chrome/Edge (DPAPI-расшифровка; v20 app-bound пропускается с предупреждением). */
   browserImportChrome(profileId: string, sourceDir: string): Promise<BrowserImportResult>
   onBrowserEvent(cb: (message: BrowserEventMessage) => void): () => void
+  onBrowserAgentActivity(cb: (message: BrowserAgentActivityMessage) => void): () => void
   /** Пункт меню «Zoom In/Out/Reset (browser tab)» — действие к активному табу панели браузера. */
   onMenuBrowserZoom(cb: (action: BrowserZoomAction) => void): () => void
   /** Пункт меню «Toggle Browser DevTools». */
@@ -2109,6 +2116,7 @@ export const BROWSER_HISTORY_SEARCH_CHANNEL = 'browser:history-search'
 export const BROWSER_SUGGEST_CHANNEL = 'browser:suggest'
 export const BROWSER_REOPEN_CHANNEL = 'browser:reopen'
 export const BROWSER_EVENT_CHANNEL = 'browser:event'
+export const BROWSER_AGENT_ACTIVITY_CHANNEL = 'browser:agentActivity'
 export const BROWSER_PROFILES_LIST_CHANNEL = 'browser:profiles-list'
 export const BROWSER_PROFILES_CREATE_CHANNEL = 'browser:profiles-create'
 export const BROWSER_PROFILES_DELETE_CHANNEL = 'browser:profiles-delete'

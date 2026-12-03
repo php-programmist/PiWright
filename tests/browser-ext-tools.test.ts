@@ -160,6 +160,9 @@ function startFakeCdp(options?: { empty?: boolean; pages?: FakePage[] }): Promis
           return
         case 'DOM.enable':
         case 'Accessibility.enable':
+        case 'Overlay.enable':
+        case 'Overlay.highlightNode':
+        case 'Overlay.hideHighlight':
         case 'DOM.scrollIntoViewIfNeeded':
         case 'Runtime.callFunctionOn':
         case 'Input.insertText':
@@ -242,6 +245,18 @@ describe('browser tools against fake CDP', () => {
     expect(pressed).toHaveLength(2)
     expect(pressed[0].params).toMatchObject({ type: 'mousePressed', x: 5, y: 5, button: 'left', clickCount: 1 })
     expect(pressed[1].params['type']).toBe('mouseReleased')
+    const highlightAt = fake.commands.findIndex((c) => c.method === 'Overlay.highlightNode')
+    const pressAt = fake.commands.findIndex((c) => c.method === 'Input.dispatchMouseEvent')
+    expect(highlightAt).toBeGreaterThan(-1)
+    expect(highlightAt).toBeLessThan(pressAt)
+    expect(fake.commands[highlightAt]?.params['backendNodeId']).toBe(102)
+    expect(fake.commands[highlightAt]?.params['highlightConfig']).toMatchObject({
+      contentColor: { r: 255, g: 180, b: 40, a: 0.55 },
+      showInfo: false
+    })
+    await expect.poll(() => fake.commands.some((c) => c.method === 'Overlay.hideHighlight'), { timeout: 3000 }).toBe(true)
+    const hideAt = fake.commands.findIndex((c) => c.method === 'Overlay.hideHighlight')
+    expect(hideAt).toBeGreaterThan(pressAt)
   })
 
   it('browser_click fails for an unknown ref without touching CDP', async () => {
@@ -336,6 +351,7 @@ describe('browser tools against fake CDP', () => {
     expect(result.text).toContain('Clicked e3 (link "More")')
     expect(result.text).toContain('id=target-2')
     expect(fake.commands.some((c) => c.method === 'Input.dispatchMouseEvent')).toBe(false)
+    expect(fake.commands.some((c) => c.method === 'Overlay.highlightNode')).toBe(false)
     const call = fake.commands.find((c) => c.method === 'Runtime.callFunctionOn')
     expect(call?.sessionId).toBe('s-target-2')
     expect(String(call?.params['functionDeclaration'])).toContain('this.click')
