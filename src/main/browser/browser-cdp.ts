@@ -67,6 +67,7 @@ export function createBrowserCdp(browser: BrowserService, options: CdpProxyOptio
   const proxy = new CdpProxyService(options)
   proxy.createTab = (url) => browser.create(url)?.id ?? null
   proxy.closeTab = (id) => browser.close(id)
+  proxy.tabIsShown = (id) => browser.shownTabId() === id
   const adapters = new WeakMap<object, CdpDebugger>()
   let enabled = false
   const preferredPort = Number(process.env['PIWRIGHT_BROWSER_CDP_PORT'] ?? '') || 0

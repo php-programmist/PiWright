@@ -6,7 +6,13 @@ import { browserClick, browserFill, browserNavigate, browserScreenshot, browserS
  *  (spec/browser-plan.md, задача 4). Endpoint — env PIWRIGHT_BROWSER_CDP (инжектит bootstrap,
  *  когда browserEnabled и прокси поднят). Логика — lib/ (cdp/tools), тесты — против фейк-CDP. */
 
-const REF_PARAM = Type.String({ description: 'Element ref from the last browser_snapshot, e.g. "e12".' })
+const REF_PARAM = Type.String({ description: 'Element ref from the last browser_snapshot of the same tab, e.g. "e12".' })
+const TAB_PARAM = Type.Optional(
+  Type.String({
+    description:
+      'Tab to use: id or 1-based index from the browser_snapshot tab list (e.g. "2" or the id= value). Omit to use the first tab.'
+  })
+)
 
 function run(result: Promise<BrowserToolResult>) {
   return result.then((resolved) => ({
@@ -47,10 +53,11 @@ export default function (pi: ExtensionAPI): void {
     name: 'browser_navigate',
     label: 'Browser: navigate',
     description:
-      'Navigate the first tab of the built-in browser to a URL, wait for load, return the page title. Run browser_snapshot afterwards to see interactive elements.',
-    promptSnippet: 'browser_navigate: open a URL in the built-in browser tab',
+      'Navigate a built-in browser tab to a URL, wait for load, return the page title. Omit tab to use the first tab. Run browser_snapshot afterwards to see interactive elements.',
+    promptSnippet: 'browser_navigate: open a URL in a built-in browser tab',
     parameters: Type.Object({
-      url: Type.String({ description: 'Absolute URL to open, e.g. "https://example.com".' })
+      url: Type.String({ description: 'Absolute URL to open, e.g. "https://example.com".' }),
+      tab: TAB_PARAM
     }),
     async execute(_toolCallId, params) {
       return run(browserNavigate(params))
@@ -61,24 +68,28 @@ export default function (pi: ExtensionAPI): void {
     name: 'browser_snapshot',
     label: 'Browser: snapshot',
     description:
-      'Accessibility snapshot of the first browser tab: compact element tree with refs (e.g. [ref=e12]). Refs are used by browser_click/browser_fill. Take a new snapshot after navigation — old refs go stale.',
-    promptSnippet: 'browser_snapshot: a11y tree of the browser tab with element refs',
+      'Accessibility snapshot of a built-in browser tab: lists open tabs (index, title, url, id) and a compact element tree with refs (e.g. [ref=e12]). Refs belong to the snapshotted tab only. Omit tab to snapshot the first tab. Take a new snapshot after navigation — old refs go stale.',
+    promptSnippet: 'browser_snapshot: tab list plus a11y tree with element refs',
     promptGuidelines: [
-      'Take browser_snapshot before browser_click/browser_fill — refs are only valid for the last snapshot. After navigation or clicks that change the page, snapshot again.'
+      'Take browser_snapshot before browser_click/browser_fill — refs are only valid for the last snapshot of that same tab. Pass the same tab id or index to click, fill, navigate, and screenshot. After navigation or clicks that change the page, snapshot again.'
     ],
-    parameters: Type.Object({}),
-    async execute() {
-      return run(browserSnapshot())
+    parameters: Type.Object({
+      tab: TAB_PARAM
+    }),
+    async execute(_toolCallId, params) {
+      return run(browserSnapshot(params))
     }
   })
 
   pi.registerTool({
     name: 'browser_click',
     label: 'Browser: click',
-    description: 'Click an element of the first browser tab by ref from the last browser_snapshot.',
+    description:
+      'Click an element by ref from the last browser_snapshot of the same tab. Pass tab when the ref came from a tab other than the first.',
     promptSnippet: 'browser_click: click a browser element by snapshot ref',
     parameters: Type.Object({
-      ref: REF_PARAM
+      ref: REF_PARAM,
+      tab: TAB_PARAM
     }),
     async execute(_toolCallId, params) {
       return run(browserClick(params))
@@ -89,11 +100,12 @@ export default function (pi: ExtensionAPI): void {
     name: 'browser_fill',
     label: 'Browser: fill',
     description:
-      'Fill an element of the first browser tab by ref from the last browser_snapshot: focuses the element, selects its content and inserts the text (replacing it).',
+      'Fill an element by ref from the last browser_snapshot of the same tab: focuses the element, selects its content and inserts the text (replacing it). Pass tab when the ref came from a tab other than the first.',
     promptSnippet: 'browser_fill: fill a browser input by snapshot ref',
     parameters: Type.Object({
       ref: REF_PARAM,
-      text: Type.String({ description: 'Text to insert into the element.' })
+      text: Type.String({ description: 'Text to insert into the element.' }),
+      tab: TAB_PARAM
     }),
     async execute(_toolCallId, params) {
       return run(browserFill(params))
@@ -103,11 +115,13 @@ export default function (pi: ExtensionAPI): void {
   pi.registerTool({
     name: 'browser_screenshot',
     label: 'Browser: screenshot',
-    description: 'PNG screenshot of the first browser tab, returned as an image block.',
-    promptSnippet: 'browser_screenshot: PNG screenshot of the browser tab',
-    parameters: Type.Object({}),
-    async execute() {
-      return run(browserScreenshot())
+    description: 'PNG screenshot of a built-in browser tab, returned as an image block. Omit tab to capture the first tab.',
+    promptSnippet: 'browser_screenshot: PNG screenshot of a browser tab',
+    parameters: Type.Object({
+      tab: TAB_PARAM
+    }),
+    async execute(_toolCallId, params) {
+      return run(browserScreenshot(params))
     }
   })
 }

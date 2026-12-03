@@ -197,6 +197,10 @@ describe('createBrowserCdp', () => {
     expect(list).toHaveLength(1)
     expect(list[0]['id']).toBe(tab.id)
     expect(list[0]['url']).toBe('https://example.com')
+    expect(list[0]['piwrightActive']).toBe(false)
+    expect(service.activate(tab.id)).toBe(true)
+    const shown = (await (await fetch(`http://localhost:${port}/json/list`)).json()) as Array<Record<string, unknown>>
+    expect(shown[0]['piwrightActive']).toBe(true)
     views[0].webContents.url = 'https://example.com/other'
     views[0].webContents.title = 'Other'
     const res2 = await fetch(`http://localhost:${port}/json/list`)

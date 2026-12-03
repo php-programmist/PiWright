@@ -198,6 +198,10 @@ export class BrowserService {
     return true
   }
 
+  shownTabId(): string | null {
+    return this.activeId
+  }
+
   /** Активировать таб (view привязывается к окну и получает сохранённые границы);
    *  null — открепить активный (панель закрыта). */
   activate(id: string | null): boolean {

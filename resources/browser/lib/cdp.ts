@@ -206,6 +206,8 @@ export interface CdpPageInfo {
   id: string
   title: string
   url: string
+  /** false — tab view is not attached to the window. Absent when the proxy has no such flag. */
+  active?: boolean
 }
 
 /** CDP-соединение с browser-endpoint прокси: JSON-RPC + события, сессии flatten. */
@@ -303,7 +305,8 @@ export async function listPages(endpoint: string): Promise<CdpPageInfo[]> {
     .map((entry) => ({
       id: String(entry['id'] ?? ''),
       title: String(entry['title'] ?? ''),
-      url: String(entry['url'] ?? '')
+      url: String(entry['url'] ?? ''),
+      ...(typeof entry['piwrightActive'] === 'boolean' ? { active: entry['piwrightActive'] === true } : {})
     }))
     .filter((entry) => entry.id.length > 0)
 }

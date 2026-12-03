@@ -92,6 +92,8 @@ export class CdpProxyService {
   createTab: ((url: string) => string | null) | null = null
   /** Закрыть таб из агента (Target.closeTarget), id — tabId. */
   closeTab: ((id: string) => void) | null = null
+  /** Tab view is attached to the window. id is the PiWright tab id. */
+  tabIsShown: ((tabId: string) => boolean) | null = null
 
   get running(): boolean {
     return this.server !== null
@@ -650,7 +652,8 @@ export class CdpProxyService {
       title: entry.target.getTitle(),
       type: 'page',
       url: entry.target.getUrl(),
-      webSocketDebuggerUrl: `ws://localhost:${this.port}/devtools/page/${id}`
+      webSocketDebuggerUrl: `ws://localhost:${this.port}/devtools/page/${id}`,
+      piwrightActive: this.tabIsShown?.(entry.target.id) === true
     }
   }
 }

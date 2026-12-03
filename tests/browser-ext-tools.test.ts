@@ -17,6 +17,14 @@ import {
 interface Command {
   method: string
   params: Record<string, unknown>
+  sessionId?: string
+}
+
+interface FakePage {
+  id: string
+  title: string
+  url: string
+  active?: boolean
 }
 
 const PNG_1PX = Buffer.from(
@@ -59,12 +67,19 @@ interface FakeCdp {
 
 const servers: http.Server[] = []
 
-function startFakeCdp(options?: { empty?: boolean }): Promise<FakeCdp> {
+function startFakeCdp(options?: { empty?: boolean; pages?: FakePage[] }): Promise<FakeCdp> {
   const commands: Command[] = []
   let ws: WsConnection | null = null
   const pages: Array<Record<string, unknown>> = options?.empty
     ? []
-    : [{ id: 'target-1', type: 'page', title: 'Example', url: 'https://example.com/' }]
+    : (options?.pages ?? [{ id: 'target-1', title: 'Example', url: 'https://example.com/' }]).map((page) => ({
+        type: 'page',
+        id: page.id,
+        title: page.title,
+        url: page.url,
+        ...(page.active === undefined ? {} : { piwrightActive: page.active })
+      }))
+  const sessions = new Map<string, { title: string; url: string }>()
   const emit = (method: string, params: Record<string, unknown>, sessionId?: string): void => {
     ws?.send(JSON.stringify(sessionId === undefined ? { method, params } : { method, params, sessionId }))
   }
@@ -105,23 +120,41 @@ function startFakeCdp(options?: { empty?: boolean }): Promise<FakeCdp> {
       socket as Socket,
       (text) => {
       const message = JSON.parse(text) as { id: number; method: string; params?: Record<string, unknown>; sessionId?: string }
-      commands.push({ method: message.method, params: message.params ?? {} })
+      commands.push({ method: message.method, params: message.params ?? {}, sessionId: message.sessionId })
       const sessionId = message.sessionId
       const respond = (result: unknown): void => {
         ws?.send(JSON.stringify(sessionId === undefined ? { id: message.id, result } : { id: message.id, result, sessionId }))
       }
       switch (message.method) {
-        case 'Target.attachToTarget':
-          respond({ sessionId: 's1' })
-          return
-        case 'Page.navigate': {
-          respond({ frameId: 'f1' })
-          setTimeout(() => emit('Page.loadEventFired', { frameId: 'f1' }, 's1'), 0)
+        case 'Target.attachToTarget': {
+          const targetId = String(message.params?.['targetId'] ?? '')
+          const attached = targetId === 'target-1' || targetId.length === 0 ? 's1' : `s-${targetId}`
+          const page = pages.find((entry) => entry['id'] === targetId)
+          sessions.set(attached, {
+            title: typeof page?.['title'] === 'string' ? page['title'] : '',
+            url: typeof page?.['url'] === 'string' ? page['url'] : ''
+          })
+          respond({ sessionId: attached })
           return
         }
-        case 'Runtime.evaluate':
-          respond({ result: { value: JSON.stringify({ title: 'Example', url: 'https://example.com/' }) } })
+        case 'Page.navigate': {
+          respond({ frameId: 'f1' })
+          setTimeout(() => emit('Page.loadEventFired', { frameId: 'f1' }, sessionId ?? 's1'), 0)
           return
+        }
+        case 'Runtime.evaluate': {
+          const info = sessions.get(sessionId ?? 's1')
+          const titled = info !== undefined && info.title.length > 0
+          respond({
+            result: {
+              value: JSON.stringify({
+                title: titled ? info.title : 'Example',
+                url: titled ? info.url : 'https://example.com/'
+              })
+            }
+          })
+          return
+        }
         case 'Accessibility.getFullAXTree':
           respond({ nodes: AX_NODES })
           return
@@ -161,7 +194,7 @@ function startFakeCdp(options?: { empty?: boolean }): Promise<FakeCdp> {
   })
 }
 
-async function withFakeCdp(options?: { empty?: boolean }): Promise<FakeCdp> {
+async function withFakeCdp(options?: { empty?: boolean; pages?: FakePage[] }): Promise<FakeCdp> {
   const fake = await startFakeCdp(options)
   servers.push(fake.server)
   process.env['PIWRIGHT_BROWSER_CDP'] = `localhost:${fake.port}`
@@ -251,5 +284,81 @@ describe('browser tools against fake CDP', () => {
     const result = await browserNavigate({ url: 'https://example.com/late' })
     expect(result.text).toContain('Title: Example')
     expect(fake.commands.find((c) => c.method === 'Page.navigate')?.params['url']).toBe('https://example.com/late')
+  })
+
+  const twoPages: FakePage[] = [
+    { id: 'target-1', title: 'Example', url: 'https://example.com/' },
+    { id: 'target-2', title: 'Other', url: 'https://other.test/' }
+  ]
+
+  it('browser_snapshot lists tabs and snapshots the requested one', async () => {
+    const fake = await withFakeCdp({ pages: twoPages })
+    const result = await browserSnapshot({ tab: '2' })
+    expect(result.text).toContain('Tab: Other — https://other.test/')
+    expect(result.text).toContain('[1] Example — https://example.com/ id=target-1')
+    expect(result.text).toContain('[2] Other — https://other.test/ id=target-2 ← this snapshot')
+    expect(result.details?.['tabId']).toBe('target-2')
+    expect(result.details?.['tabIndex']).toBe(2)
+    const tree = fake.commands.find((c) => c.method === 'Accessibility.getFullAXTree')
+    expect(tree?.sessionId).toBe('s-target-2')
+  })
+
+  it('browser tools honor tab id and leave the omitted-tab call on the first page', async () => {
+    const fake = await withFakeCdp({ pages: twoPages })
+    await browserNavigate({ url: 'https://example.com/first' })
+    await browserNavigate({ url: 'https://other.test/second', tab: 'target-2' })
+    await browserSnapshot({ tab: 'target-2' })
+    const click = await browserClick({ ref: 'e3', tab: 'target-2' })
+    const fill = await browserFill({ ref: 'e4', text: 'q', tab: '2' })
+    const shot = await browserScreenshot({ tab: 'target-2' })
+    const navigates = fake.commands.filter((c) => c.method === 'Page.navigate')
+    expect(navigates[0]?.sessionId).toBe('s1')
+    expect(navigates[0]?.params['url']).toBe('https://example.com/first')
+    expect(navigates[1]?.sessionId).toBe('s-target-2')
+    expect(navigates[1]?.params['url']).toBe('https://other.test/second')
+    expect(click.text).toContain('id=target-2')
+    expect(fake.commands.filter((c) => c.method === 'Input.dispatchMouseEvent').every((c) => c.sessionId === 's-target-2')).toBe(true)
+    expect(fill.text).toContain('id=target-2')
+    expect(fake.commands.find((c) => c.method === 'DOM.resolveNode')?.sessionId).toBe('s-target-2')
+    expect(shot.text).toContain('Screenshot of "Other"')
+    expect(fake.commands.find((c) => c.method === 'Page.captureScreenshot')?.sessionId).toBe('s-target-2')
+  })
+
+  it('browser_click on a background tab uses element.click and skips mouse input', async () => {
+    const fake = await withFakeCdp({
+      pages: [
+        { id: 'target-1', title: 'Example', url: 'https://example.com/', active: true },
+        { id: 'target-2', title: 'Other', url: 'https://other.test/', active: false }
+      ]
+    })
+    await browserSnapshot({ tab: '2' })
+    const result = await browserClick({ ref: 'e3', tab: '2' })
+    expect(result.text).toContain('Clicked e3 (link "More")')
+    expect(result.text).toContain('id=target-2')
+    expect(fake.commands.some((c) => c.method === 'Input.dispatchMouseEvent')).toBe(false)
+    const call = fake.commands.find((c) => c.method === 'Runtime.callFunctionOn')
+    expect(call?.sessionId).toBe('s-target-2')
+    expect(String(call?.params['functionDeclaration'])).toContain('this.click')
+    await browserSnapshot()
+    const shown = await browserClick({ ref: 'e3' })
+    expect(shown.text).toContain('id=target-1')
+    expect(fake.commands.some((c) => c.method === 'Input.dispatchMouseEvent' && c.sessionId === 's1')).toBe(true)
+  })
+
+  it('browser_click rejects a ref snapshotted on another tab without DOM or input CDP', async () => {
+    const fake = await withFakeCdp({ pages: twoPages })
+    await browserSnapshot()
+    const result = await browserClick({ ref: 'e3', tab: '2' })
+    expect(result.text).toContain('Ref e3 belongs to tab [1] id=target-1')
+    expect(result.text).toContain('not tab [2] id=target-2')
+    expect(fake.commands.some((c) => c.method === 'DOM.getContentQuads' || c.method === 'Input.dispatchMouseEvent' || c.method === 'DOM.resolveNode')).toBe(false)
+  })
+
+  it('browser_navigate reports an unknown tab before attaching', async () => {
+    const fake = await withFakeCdp({ pages: twoPages })
+    const result = await browserNavigate({ url: 'https://example.com/nope', tab: '9' })
+    expect(result.text).toContain('Unknown tab "9"')
+    expect(result.text).toContain('id=target-1')
+    expect(fake.commands.some((c) => c.method === 'Target.attachToTarget' || c.method === 'Page.navigate')).toBe(false)
   })
 })

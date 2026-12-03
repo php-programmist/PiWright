@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeEach, describe, expect, it } from 'vitest'
@@ -46,5 +46,17 @@ describe('installBrowserExtension', () => {
     await installBrowserExtension({ pfs: hostProjectFs, dir })
     expect(readFileSync(join(dir, 'index.ts'), 'utf8')).not.toBe('stale')
     expect(readFileSync(join(dir, '.version'), 'utf8').trim()).toBe(BROWSER_EXTENSION_VERSION)
+  })
+
+  it('recopies tools.ts when the marker is the previous browser version', async () => {
+    mkdirSync(join(dir, 'lib'))
+    writeFileSync(join(dir, '.version'), 'browser-3\n')
+    writeFileSync(join(dir, 'lib/tools.ts'), 'stale tools')
+    await installBrowserExtension({ pfs: hostProjectFs, dir })
+    const tools = readFileSync(join(dir, 'lib/tools.ts'), 'utf8')
+    expect(tools).toContain('belongs to tab')
+    expect(tools).not.toBe('stale tools')
+    expect(readFileSync(join(dir, '.version'), 'utf8').trim()).toBe(BROWSER_EXTENSION_VERSION)
+    expect(BROWSER_EXTENSION_VERSION).not.toBe('browser-3')
   })
 })

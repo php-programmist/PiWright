@@ -1,8 +1,8 @@
 /** Логика тулов встроенного браузера (spec/browser-plan.md, задача 4). Не зависит от pi —
- *  регистрация в index.ts, тесты гоняют функции против фейк-CDP-сервера. Все тулзы работают
- *  с первой открытой вкладкой прокси через browser-endpoint (Target.attachToTarget flatten):
- *  navigate/click/fill/snapshot/screenshot, refs элементов — из последнего snapshot. */
-import { CdpConnection, listPages, waitForEvent } from './cdp'
+ *  регистрация в index.ts, тесты гоняют функции против фейк-CDP-сервера. Тулзы ходят
+ *  в выбранную вкладку прокси (Target.attachToTarget flatten); без tab — первая.
+ *  refs снапшота живут отдельно на каждой вкладке. */
+import { CdpConnection, listPages, waitForEvent, type CdpPageInfo } from './cdp'
 
 /** Endpoint HTTP-вызова (listPages/createTab); WS-часть — CdpConnection. */
 async function createTab(endpoint: string, url: string): Promise<void> {
@@ -28,6 +28,10 @@ interface BrowserState {
   conn: CdpConnection
   sessionId: string
   targetId: string
+  /** 1-based index in the latest listPages order. */
+  index: number
+  /** false — view is detached, so mouse input is dropped and click uses element.click(). */
+  shown: boolean
   refs: Map<string, RefEntry>
   domEnabled: boolean
 }
@@ -49,7 +53,8 @@ const LOAD_TIMEOUT_MS = 10000
 /** Строчные фрагменты a11y-дерева: шум, дублирующий текст StaticText. */
 const SKIP_ROLES = new Set(['InlineTextBox', 'LineBreak'])
 
-let state: BrowserState | null = null
+let connection: CdpConnection | null = null
+const targets = new Map<string, BrowserState>()
 
 function readEndpoint(): string {
   const endpoint = process.env['PIWRIGHT_BROWSER_CDP']
@@ -62,9 +67,10 @@ function readEndpoint(): string {
 }
 
 function invalidate(): void {
-  if (state === null) return
-  state.conn.close()
-  state = null
+  const current = connection
+  connection = null
+  targets.clear()
+  current?.close()
 }
 
 /** Сброс кэша соединения — прокси перезапустился/endpoint сменился; также для тестов. */
@@ -84,41 +90,89 @@ function isConnectionError(err: unknown): boolean {
   )
 }
 
-async function acquire(): Promise<BrowserState> {
-  if (state !== null) return state
-  const endpoint = readEndpoint()
+function normalizeTab(tab: string | undefined): string | undefined {
+  if (tab === undefined) return undefined
+  const trimmed = tab.trim()
+  return trimmed.length === 0 ? undefined : trimmed
+}
+
+function resolveTab(pages: CdpPageInfo[], tab: string | undefined): { pageIndex: number } {
+  if (tab === undefined) return { pageIndex: 0 }
+  const byId = pages.findIndex((page) => page.id === tab)
+  if (byId >= 0) return { pageIndex: byId }
+  if (/^\d+$/.test(tab)) {
+    const index = Number(tab)
+    if (index >= 1 && index <= pages.length) return { pageIndex: index - 1 }
+  }
+  const listing = pages.map((page, i) => `[${i + 1}] ${page.title || '(untitled)'} id=${page.id}`).join('; ')
+  throw new Error(`Unknown tab ${JSON.stringify(tab)}. Tabs: ${listing}. Pass a tab id or a 1-based index from browser_snapshot.`)
+}
+
+async function loadPages(endpoint: string, tab: string | undefined): Promise<CdpPageInfo[]> {
   let pages = await listPages(endpoint)
+  if (pages.length > 0) return pages
+  if (tab !== undefined) {
+    throw new Error('No browser tabs are open. Open the browser panel and add a tab, or omit tab to create one.')
+  }
+  // Табов нет — создаём сами (прокси умеет /json/new): сессия может быть заспавнена
+  // до того, как пользователь открыл панель и добавил вкладку.
+  await createTab(endpoint, 'about:blank')
+  pages = await listPages(endpoint)
   if (pages.length === 0) {
-    // Табов нет — создаём сами (прокси умеет /json/new): сессия может быть заспавнена
-    // до того, как пользователь открыл панель и добавил вкладку.
-    await createTab(endpoint, 'about:blank')
-    pages = await listPages(endpoint)
-    if (pages.length === 0) {
-      throw new Error('No browser tabs are open and creating one failed — open the browser panel and add a tab first.')
+    throw new Error('No browser tabs are open and creating one failed — open the browser panel and add a tab first.')
+  }
+  return pages
+}
+
+async function acquire(tab?: string): Promise<{ state: BrowserState; pages: CdpPageInfo[] }> {
+  const wanted = normalizeTab(tab)
+  const endpoint = readEndpoint()
+  const pages = await loadPages(endpoint, wanted)
+  const { pageIndex } = resolveTab(pages, wanted)
+  const page = pages[pageIndex]
+  if (connection === null) connection = await CdpConnection.connect(endpoint)
+  const live = new Set(pages.map((entry) => entry.id))
+  for (const [id, cached] of targets) {
+    if (live.has(id)) {
+      const index = pages.findIndex((entry) => entry.id === id)
+      if (index >= 0) cached.index = index + 1
+      continue
     }
+    targets.delete(id)
+    await cached.conn.send('Target.detachFromTarget', { sessionId: cached.sessionId }).catch(() => {})
   }
-  const conn = await CdpConnection.connect(endpoint)
-  const attached = await conn.send('Target.attachToTarget', { targetId: pages[0].id, flatten: true })
-  state = {
-    conn,
-    sessionId: String(attached['sessionId'] ?? ''),
-    targetId: pages[0].id,
-    refs: new Map(),
-    domEnabled: false
+  let state = targets.get(page.id)
+  if (state === undefined) {
+    const attached = await connection.send('Target.attachToTarget', { targetId: page.id, flatten: true })
+    state = {
+      conn: connection,
+      sessionId: String(attached['sessionId'] ?? ''),
+      targetId: page.id,
+      index: pageIndex + 1,
+      shown: page.active !== false,
+      refs: new Map(),
+      domEnabled: false
+    }
+    targets.set(page.id, state)
+  } else {
+    state.shown = page.active !== false
   }
-  return state
+  return { state, pages }
 }
 
 /** Одна сессия на вызов; connection-ошибки → переподключение и один повтор. */
-async function runWithSession<T>(fn: (s: BrowserState) => Promise<T>): Promise<T> {
-  const first = await acquire()
+async function runWithSession<T>(
+  tab: string | undefined,
+  fn: (s: BrowserState, pages: CdpPageInfo[]) => Promise<T>
+): Promise<T> {
+  const first = await acquire(tab)
   try {
-    return await fn(first)
+    return await fn(first.state, first.pages)
   } catch (err) {
     if (!isConnectionError(err)) throw err
     invalidate()
-    const second = await acquire()
-    return await fn(second)
+    const second = await acquire(tab)
+    return await fn(second.state, second.pages)
   }
 }
 
@@ -183,10 +237,10 @@ function walkTree(nodes: AxNode[], refs: Map<string, RefEntry>): string[] {
   return lines
 }
 
-/** browser_navigate: открывает url в первой вкладке, ждёт load, возвращает title/url. */
-export async function browserNavigate(params: { url: string }): Promise<BrowserToolResult> {
+/** browser_navigate: открывает url во вкладке tab (id или 1-based индекс; без tab — первая), ждёт load. */
+export async function browserNavigate(params: { url: string; tab?: string }): Promise<BrowserToolResult> {
   try {
-    return await runWithSession(async (s) => {
+    return await runWithSession(params.tab, async (s) => {
       await s.conn.send('Page.navigate', { url: params.url }, s.sessionId)
       try {
         await waitForEvent(s.conn, 'Page.loadEventFired', s.sessionId, null, LOAD_TIMEOUT_MS)
@@ -212,8 +266,8 @@ export async function browserNavigate(params: { url: string }): Promise<BrowserT
         }
       }
       return {
-        text: `Navigated to ${finalUrl}${title.length > 0 ? `\nTitle: ${title}` : ''}\nRun browser_snapshot to see interactive elements.`,
-        details: { url: finalUrl, title }
+        text: `Navigated to ${finalUrl}${title.length > 0 ? `\nTitle: ${title}` : ''}\nTab [${s.index}] id=${s.targetId}\nRun browser_snapshot to see interactive elements.`,
+        details: { url: finalUrl, title, tabId: s.targetId, tabIndex: s.index }
       }
     })
   } catch (err) {
@@ -221,10 +275,10 @@ export async function browserNavigate(params: { url: string }): Promise<BrowserT
   }
 }
 
-/** browser_snapshot: компактное a11y-дерево первой вкладки с refs элементов. */
-export async function browserSnapshot(): Promise<BrowserToolResult> {
+/** browser_snapshot: компактное a11y-дерево вкладки с refs; список табов — в заголовке. */
+export async function browserSnapshot(params?: { tab?: string }): Promise<BrowserToolResult> {
   try {
-    return await runWithSession(async (s) => {
+    return await runWithSession(params?.tab, async (s, pages) => {
       // Без Accessibility.enable Electron-debugger отдаёт пустой nodes[].
       await s.conn.send('Accessibility.enable', {}, s.sessionId)
       const tree = await s.conn.send('Accessibility.getFullAXTree', {}, s.sessionId)
@@ -251,9 +305,15 @@ export async function browserSnapshot(): Promise<BrowserToolResult> {
       }
       let body = lines.join('\n')
       if (body.length > SNAPSHOT_MAX_CHARS) body = `${body.slice(0, SNAPSHOT_MAX_CHARS)}\n… (truncated)`
+      const tabs = pages
+        .map((page, i) => {
+          const mark = page.id === s.targetId ? ' ← this snapshot' : ''
+          return `  [${i + 1}] ${page.title || '(untitled)'} — ${page.url || '(no url)'} id=${page.id}${mark}`
+        })
+        .join('\n')
       return {
-        text: `Tab: ${title || '(untitled)'} — ${url || '(no url)'}\n\n${body}`,
-        details: { refCount: refs.size }
+        text: `Tab: ${title || '(untitled)'} — ${url || '(no url)'}\nTabs:\n${tabs}\n\n${body}`,
+        details: { refCount: refs.size, tabId: s.targetId, tabIndex: s.index }
       }
     })
   } catch (err) {
@@ -263,16 +323,45 @@ export async function browserSnapshot(): Promise<BrowserToolResult> {
 
 function requireRef(s: BrowserState, ref: string): RefEntry {
   const entry = s.refs.get(ref)
-  if (entry === undefined) {
-    throw new Error(`Unknown ref ${ref} — refs come from the last browser_snapshot; run it again.`)
+  if (entry !== undefined) return entry
+  const owners = [...targets.values()].filter((other) => other.targetId !== s.targetId && other.refs.has(ref))
+  if (owners.length > 0) {
+    const where = owners.map((other) => `[${other.index}] id=${other.targetId}`).join(', ')
+    throw new Error(
+      `Ref ${ref} belongs to tab ${where}, not tab [${s.index}] id=${s.targetId}. Pass tab=${JSON.stringify(owners[0].targetId)} or run browser_snapshot on this tab again.`
+    )
   }
-  return entry
+  throw new Error(
+    `Unknown ref ${ref} on tab [${s.index}] id=${s.targetId} — refs come from the last browser_snapshot of that tab; run it again.`
+  )
 }
 
 async function ensureDomEnabled(s: BrowserState): Promise<void> {
   if (s.domEnabled) return
   await s.conn.send('DOM.enable', {}, s.sessionId)
   s.domEnabled = true
+}
+
+async function domClick(s: BrowserState, backendDOMNodeId: number): Promise<void> {
+  await ensureDomEnabled(s)
+  const resolved = await s.conn.send('DOM.resolveNode', { backendNodeId: backendDOMNodeId }, s.sessionId)
+  const objectId = (resolved['object'] as { objectId?: unknown } | undefined)?.['objectId']
+  if (typeof objectId !== 'string') throw new Error('Ref cannot be resolved to a JS object.')
+  const clicked = await s.conn.send(
+    'Runtime.callFunctionOn',
+    {
+      objectId,
+      functionDeclaration: 'function () { if (typeof this.click !== "function") return false; this.click(); return true }',
+      returnByValue: true
+    },
+    s.sessionId
+  )
+  const exception = (clicked['result'] as { exceptionDetails?: unknown } | undefined)?.['exceptionDetails']
+  if (exception !== undefined && exception !== null) {
+    throw new Error(`Click failed: ${JSON.stringify(exception).slice(0, 200)}`)
+  }
+  const value = (clicked['result'] as { value?: unknown } | undefined)?.['value']
+  if (value === false) throw new Error('Element has no click() — it is not an HTML element.')
 }
 
 async function elementCenter(s: BrowserState, backendDOMNodeId: number): Promise<{ x: number; y: number }> {
@@ -288,13 +377,17 @@ async function elementCenter(s: BrowserState, backendDOMNodeId: number): Promise
   return { x: (quad[0] + quad[4]) / 2, y: (quad[1] + quad[5]) / 2 }
 }
 
-/** browser_click: клик по элементу из последнего snapshot (ref → координаты → Input). */
-export async function browserClick(params: { ref: string }): Promise<BrowserToolResult> {
+/** browser_click: клик по ref из snapshot той же вкладки (tab — id или 1-based индекс). */
+export async function browserClick(params: { ref: string; tab?: string }): Promise<BrowserToolResult> {
   try {
-    return await runWithSession(async (s) => {
+    return await runWithSession(params.tab, async (s) => {
       const entry = requireRef(s, params.ref)
       if (entry.backendDOMNodeId === undefined) {
         throw new Error(`Ref ${params.ref} has no DOM node — run browser_snapshot again.`)
+      }
+      if (!s.shown) {
+        await domClick(s, entry.backendDOMNodeId)
+        return { text: `Clicked ${params.ref} (${entry.role}${quoted(entry.name)}) on tab [${s.index}] id=${s.targetId}` }
       }
       const center = await elementCenter(s, entry.backendDOMNodeId)
       await s.conn.send(
@@ -307,7 +400,7 @@ export async function browserClick(params: { ref: string }): Promise<BrowserTool
         { type: 'mouseReleased', x: center.x, y: center.y, button: 'left', clickCount: 1 },
         s.sessionId
       )
-      return { text: `Clicked ${params.ref} (${entry.role}${quoted(entry.name)})` }
+      return { text: `Clicked ${params.ref} (${entry.role}${quoted(entry.name)}) on tab [${s.index}] id=${s.targetId}` }
     })
   } catch (err) {
     return errorResult(err)
@@ -316,9 +409,9 @@ export async function browserClick(params: { ref: string }): Promise<BrowserTool
 
 /** browser_fill: заполняет элемент по ref — native setter + input event (input/textarea),
  *  выделить всё + insertText (contenteditable). */
-export async function browserFill(params: { ref: string; text: string }): Promise<BrowserToolResult> {
+export async function browserFill(params: { ref: string; text: string; tab?: string }): Promise<BrowserToolResult> {
   try {
-    return await runWithSession(async (s) => {
+    return await runWithSession(params.tab, async (s) => {
       const entry = requireRef(s, params.ref)
       if (entry.backendDOMNodeId === undefined) {
         throw new Error(`Ref ${params.ref} has no DOM node — run browser_snapshot again.`)
@@ -345,17 +438,19 @@ export async function browserFill(params: { ref: string; text: string }): Promis
       if (exception !== undefined && exception !== null) {
         throw new Error(`Fill failed: ${JSON.stringify(exception).slice(0, 200)}`)
       }
-      return { text: `Filled ${params.ref} (${entry.role}${quoted(entry.name)}) with ${JSON.stringify(params.text)}` }
+      return {
+        text: `Filled ${params.ref} (${entry.role}${quoted(entry.name)}) with ${JSON.stringify(params.text)} on tab [${s.index}] id=${s.targetId}`
+      }
     })
   } catch (err) {
     return errorResult(err)
   }
 }
 
-/** browser_screenshot: PNG первой вкладки — image block + подпись. */
-export async function browserScreenshot(): Promise<BrowserToolResult> {
+/** browser_screenshot: PNG вкладки tab (без tab — первая) — image block + подпись. */
+export async function browserScreenshot(params?: { tab?: string }): Promise<BrowserToolResult> {
   try {
-    return await runWithSession(async (s) => {
+    return await runWithSession(params?.tab, async (s) => {
       const shot = await s.conn.send('Page.captureScreenshot', { format: 'png' }, s.sessionId)
       const data = shot['data']
       if (typeof data !== 'string' || data.length === 0) {
@@ -379,7 +474,7 @@ export async function browserScreenshot(): Promise<BrowserToolResult> {
         }
       }
       return {
-        text: `Screenshot of "${title || '(untitled)'}" — ${url || '(no url)'}`,
+        text: `Screenshot of "${title || '(untitled)'}" — ${url || '(no url)'}\nTab [${s.index}] id=${s.targetId}`,
         images: [{ data, mimeType: 'image/png' }]
       }
     })
