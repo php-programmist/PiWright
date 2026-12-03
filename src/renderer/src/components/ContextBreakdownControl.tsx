@@ -9,8 +9,7 @@ interface Props {
   title: string
 }
 
-/** Процент заполнения контекста в шапке; клик — поповер с разбивкой токенов
- *  (оценка chars/4 по сообщениям + остаток «системный промпт и инструменты»). */
+/** Context fill percent in the header; click opens the token breakdown popover. */
 export function ContextBreakdownControl({ hostId, percent, title }: Props) {
   const t = useT()
   const [open, setOpen] = useState(false)

@@ -457,16 +457,17 @@ export interface ForkSessionResult {
   hostId?: string
 }
 
-/** Разбивка токенов контекста сессии (оценка chars/4 по сообщениям; остаток — системный промпт и инструменты). */
+/** Session context breakdown. Tool results use chars/3; other messages use chars/4. */
 export interface ContextBreakdownData {
-  /** Токены контекста из последнего usage ассистента (totalTokens); null — ходов ещё не было. */
+  /** Last assistant `usage.totalTokens`; null when the session has no turn yet. */
   contextTokens: number | null
   userMessages: number
   assistantText: number
   assistantToolCalls: number
   toolResults: number
   other: number
-  /** Остаток: системный промпт, схемы инструментов, MCP, навыки. 0 — если contextTokens null. */
+  /** Replayed system prompt (`sections`) and tool schemas (`toolsAdded`).
+   *  Residual only when the transcript has no system payload. 0 when `contextTokens` is null. */
   systemAndTools: number
 }
 
