@@ -123,11 +123,15 @@
 - Built-in browser panel: tabs, address bar, per-profile visit history with Chrome-style address bar autocomplete, closed-tab reopen (Ctrl+Shift+T)
 - Named profiles with cookie import (Netscape, JSON, Chrome/Edge) and per-project default profile
 - CDP proxy exposes browser tools to the agent (navigate, click, fill, snapshot, screenshot); optionally the agent can open the panel itself
+- Per-tab mute with audible and muted indicators
+- Per-origin zoom on the Chrome step ladder, with a popup and View-menu shortcuts (Ctrl+/-/0) that zoom the browser tab instead of the app window
+- Docked DevTools at the bottom of the browser panel, resizable, following the active tab
 
 ### Models, MCP and skills
 
 - Manage pi providers and models (`models.json`) for all backends: add, edit, copy to any backend (Windows/WSL/SSH), raw models.json editor with validation
 - Thinking level remembered per model and restored on switch
+- xAI subscription limits shown in the status line when an xAI provider is active
 - Model dropdown re-reads the pi model catalog when opened and after saving models
 - MCP servers: user-level and per-project, enable/disable, exposure toggles, JSON import, live connection check
 - Skills: user-level and per-project directories with toggles
