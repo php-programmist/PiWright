@@ -27,6 +27,7 @@ import { ensureSubagentBridgeExtension } from './subagent-bridge-extension'
 import { readAttachmentImages } from '../attachments/attachments'
 import { runHandshake, decodeSessionTokens, decodeCommands, decodeModel, dataObject } from './handshake'
 import { usagePromptFor } from './usage-probes'
+import { listProviderExtensions } from './provider-extensions'
 import { fallbackTitle, generateSessionTitle } from './session-title'
 import { sessionStatus } from './session-status'
 import { piArgs, splitArgs } from './pi-args'
@@ -123,6 +124,8 @@ export interface SessionHostOptions {
   createBackend?: (project: ProjectEntry, settings: Settings) => Promise<CreateBackendResult>
   /** Установка вшитых расширений; null в списке — стартовать без этого расширения. */
   installExtensions?: (project: ProjectEntry, settings: Settings) => Promise<(string | null)[]>
+  /** Расширения с `registerProvider` для `pi -e` генератора названия. Пустой список — без них. */
+  listProviderExtensions?: (project: ProjectEntry, settings: Settings) => Promise<string[]>
   /** Каталог моделей/уровней thinking из кэша прошлых сессий — виден в UI до хендшейка. */
   seedModels?: PiModelInfo[]
   seedThinkingLevels?: string[]
@@ -217,6 +220,7 @@ export class SessionHost {
   private readonly remoteTaps = new Set<(line: string) => void>()
   private readonly createBackend: (project: ProjectEntry, settings: Settings) => Promise<CreateBackendResult>
   private readonly installExtensions: (project: ProjectEntry, settings: Settings) => Promise<(string | null)[]>
+  private readonly listProviderExtensions: (project: ProjectEntry, settings: Settings) => Promise<string[]>
   /** Чекпоинты кода (rewind): слот user-промпта активной ветки → снапшот перед его отправкой. */
   private readonly checkpoints: CodeCheckpoints | null
   /** Файл сессии стал известен/изменился (хендшейк новой сессии, fork) — реестр вкладок восстановления.
@@ -242,6 +246,7 @@ export class SessionHost {
     this.sessionFile = opts.sessionFile ?? null
     this.createBackend = opts.createBackend ?? createPiBackend
     this.installExtensions = opts.installExtensions ?? ensurePiwrightExtensions
+    this.listProviderExtensions = opts.listProviderExtensions ?? listProviderExtensions
     this.seedModels = opts.seedModels ?? []
     this.seedThinkingLevels = opts.seedThinkingLevels ?? []
     this.subagentGraceMs = opts.subagentGraceMs ?? SUBAGENT_GRACE_MS
@@ -1469,9 +1474,18 @@ export class SessionHost {
     const model = modelKey(this.handshake?.model)
     if (model === null) return
     try {
-      const created = await this.createBackend(this.project, this.getSettings())
+      const [created, extensionPaths] = await Promise.all([
+        this.createBackend(this.project, this.getSettings()),
+        this.listProviderExtensions(this.project, this.getSettings()).catch(() => [] as string[])
+      ])
       if (created.backend === null) return
-      const title = await generateSessionTitle(created.backend.spawner, this.project.dir, model, message)
+      const title = await generateSessionTitle(
+        created.backend.spawner,
+        this.project.dir,
+        model,
+        message,
+        extensionPaths
+      )
       const name = title ?? fallbackTitle(message)
       if (name.length > 0 && this.sessionName === null) await this.rename(name)
     } catch {

@@ -13,26 +13,33 @@ export interface ExtensionTarget {
   dir: string
 }
 
-/** Каталог расширения `<name>` в fs бэкенда; null — бэкенд/домой не резолвится. */
-export async function piwrightExtensionTarget(
-  project: ProjectEntry,
-  settings: Settings,
-  name: string
-): Promise<ExtensionTarget | null> {
+/** Корень данных pi (`~/.pi/agent`) в fs бэкенда; null — бэкенд/дом не резолвится. */
+export async function piAgentRoot(project: ProjectEntry, settings: Settings): Promise<ExtensionTarget | null> {
   if (project.kind === 'native') {
-    return { pfs: hostProjectFs, dir: join(homedir(), '.pi', 'agent', 'piwright', name) }
+    return { pfs: hostProjectFs, dir: join(homedir(), '.pi', 'agent') }
   }
   if (project.kind === 'wsl') {
     const distro = settings.wslDistro.trim() || (await listWslDistros())[0]
     if (distro === undefined) return null
     const home = await resolveWslHome(distro)
     if (home === null) return null
-    return { pfs: hostProjectFs, dir: win32.join(`\\\\wsl.localhost\\${distro}`, home, '.pi', 'agent', 'piwright', name) }
+    return { pfs: hostProjectFs, dir: win32.join(`\\\\wsl.localhost\\${distro}`, home, '.pi', 'agent') }
   }
   const home = await resolveBackendHome(project, settings)
   if (home === null) return null
   const pfs = getProjectFs(project, settings)
-  return { pfs, dir: pfs.join(home, '.pi', 'agent', 'piwright', name) }
+  return { pfs, dir: pfs.join(home, '.pi', 'agent') }
+}
+
+/** Каталог расширения `<name>` в fs бэкенда; null — бэкенд/домой не резолвится. */
+export async function piwrightExtensionTarget(
+  project: ProjectEntry,
+  settings: Settings,
+  name: string
+): Promise<ExtensionTarget | null> {
+  const root = await piAgentRoot(project, settings)
+  if (root === null) return null
+  return { pfs: root.pfs, dir: root.pfs.join(root.dir, 'piwright', name) }
 }
 
 /** Выкладывает файлы расширения, если маркер версии не совпадает; возвращает каталог. */

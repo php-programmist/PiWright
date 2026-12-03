@@ -4,7 +4,7 @@ import { SessionHost } from '../src/main/pi/session-host'
 import type { SessionHostListener } from '../src/main/pi/session-host'
 import type { PiBackend } from '../src/main/pi/backends/types'
 import type { CreateBackendResult } from '../src/main/pi/backends/factory'
-import type { PiStatus, Settings } from '../src/shared/ipc-contracts'
+import type { PiStatus, ProjectEntry, Settings } from '../src/shared/ipc-contracts'
 import { DEFAULT_SETTINGS } from '../src/main/settings/settings'
 import type { UiEvent } from '../src/shared/agent-events'
 import { ScriptedChild } from './helpers/fake-child'
@@ -62,7 +62,10 @@ function titleChild(title: string | null): ScriptedChild {
   return child
 }
 
-function makeHost(children: ScriptedChild[]): {
+function makeHost(
+  children: ScriptedChild[],
+  listProviderExtensions: (project: ProjectEntry, settings: Settings) => Promise<string[]> = async () => []
+): {
   host: SessionHost
   events: UiEvent[]
   statuses: PiStatus[]
@@ -88,7 +91,8 @@ function makeHost(children: ScriptedChild[]): {
   const created: CreateBackendResult = { backend, error: null }
   const host = new SessionHost(() => SETTINGS, listener, PROJECT, {
     createBackend: async () => created,
-    installExtensions: async () => []
+    installExtensions: async () => [],
+    listProviderExtensions
   })
   return { host, events, statuses, spawnArgs }
 }
@@ -198,6 +202,18 @@ describe('session title generation', () => {
     await host.prompt('second message')
     expect(spawnArgs).toHaveLength(2)
     expect(real.sent.filter((c) => String(c['type']) === 'set_session_name')).toHaveLength(1)
+    host.dispose()
+  })
+
+  it('passes provider extensions to the title pi as -e', async () => {
+    const real = realChild()
+    const title = titleChild('Fix login bug')
+    const provider = 'C:\\ext\\xai-oauth.ts'
+    const { host, spawnArgs } = makeHost([real, title], async () => [provider])
+
+    const result = await host.prompt('please fix the login bug')
+    expect(result.ok).toBe(true)
+    expect(spawnArgs[1]).toEqual([...TITLE_ARGS, '-e', provider])
     host.dispose()
   })
 })

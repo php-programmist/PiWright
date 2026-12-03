@@ -1,5 +1,7 @@
-/** Генерация названия сессии (2-3 слова) одноразовым pi: RPC без сессии, расширений и инструментов,
- *  модель — та же, что у реальной сессии. Порт паттерна generateCommitMessage из git-service. */
+/** Генерация названия сессии (2-3 слова) одноразовым pi: RPC без сессии и инструментов,
+ *  модель — та же, что у реальной сессии. `--no-extensions` глушит автозагрузку; пути провайдерных
+ *  расширений приходят явным `-e`, иначе `set_model` не находит модель из пакета (xai-auth).
+ *  Порт паттерна generateCommitMessage из git-service. */
 import type { PiSpawner } from './backends/types'
 import { PiConnection } from './connection'
 
@@ -58,6 +60,7 @@ export function generateSessionTitle(
   cwd: string,
   modelKey: string | null,
   message: string,
+  extensionPaths: readonly string[] = [],
   timeoutMs: number = TITLE_TIMEOUT_MS
 ): Promise<string | null> {
   return new Promise<string | null>((resolve) => {
@@ -93,7 +96,15 @@ export function generateSessionTitle(
     timer.unref()
     void (async () => {
       try {
-        const args = ['--mode', 'rpc', '--no-session', '--no-extensions', '--no-tools', '--no-mcp']
+        const args = [
+          '--mode',
+          'rpc',
+          '--no-session',
+          '--no-extensions',
+          '--no-tools',
+          '--no-mcp',
+          ...extensionPaths.flatMap((path) => (path.length === 0 ? [] : ['-e', path]))
+        ]
         await conn.start({ cwd, args })
         await conn.request('get_state')
         if (modelKey !== null) {

@@ -55,6 +55,7 @@ function makeHost(
   const host = new SessionHost(() => settings, listener, PROJECT, {
     createBackend: async () => created,
     installExtensions: async () => [],
+    listProviderExtensions: async () => [],
     ...hostOpts
   })
   return { host, events, statuses, spawnArgs }
