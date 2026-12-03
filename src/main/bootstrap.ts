@@ -15,6 +15,7 @@ import {
   TERM_DATA_CHANNEL,
   TERM_EXIT_CHANNEL,
   BROWSER_EVENT_CHANNEL,
+  BROWSER_INSPECT_PICK_CHANNEL,
   DEPLOY_JOURNAL_CHANNEL
 } from '../shared/ipc-contracts'
 import type { DaemonSkewInfo, DaemonStatus, DaemonStopResult, PiStatus, ProjectEntry, Settings } from '../shared/ipc-contracts'
@@ -36,6 +37,7 @@ import { BrowserZoomStore } from './browser/browser-zoom'
 import { BrowserProfileStore } from './browser/browser-profiles'
 import type { BrowserWindowLike } from './browser/browser-service'
 import { createBrowserCdp } from './browser/browser-cdp'
+import { createBrowserInspect, type BrowserInspect } from './browser/browser-inspect'
 import { syncBrowserMcp } from './browser/browser-mcp'
 import { getSshService, initSshService } from './ssh/ssh-service'
 import { DbSecretsService } from './db/db-secrets'
@@ -306,9 +308,11 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
   const browserHistory = new BrowserHistoryStore(join(host.userDataPath, 'browser-history'))
   const browserZoom = new BrowserZoomStore(join(host.userDataPath, 'browser-zoom.json'))
   const browserProfiles = new BrowserProfileStore(join(host.userDataPath, 'browser-profiles.json'))
+  let browserInspect: BrowserInspect | null = null
   const browserService = new BrowserService({
     onTabEvent: (id, event) => {
       events.emit(BROWSER_EVENT_CHANNEL, { tabId: id, event })
+      browserInspect?.onTabEvent(id, event)
       browserCdp.onTabEvent(id, event)
     }
   }, () => host.getWindow?.() ?? null, undefined, browserHistory, browserZoom)
@@ -318,15 +322,21 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     userAgent: `Mozilla/5.0 (PiWright/${host.appVersion}) Chrome/${process.versions.chrome ?? '0.0.0.0'} Electron/${process.versions.electron ?? '0'}`,
     jsVersion: `V8/${process.versions.v8 ?? '0'}`
   })
+  browserInspect = createBrowserInspect({
+    cdp: browserCdp,
+    browser: browserService,
+    emitPick: (pick) => events.emit(BROWSER_INSPECT_PICK_CHANNEL, pick)
+  })
   browserCdp.applyEnabled(settings.get().browserEnabled)
   const httpService = new HttpService(() => settings.get(), (url) => host.ipc.openExternal(url))
-  registerIpc(router, settings, piHost, gitService, fileService, terminalService, browserService, browserHistory, browserProfiles, browserZoom, loopController, kanbanService, kanbanThemes, dbService, httpService, host.ipc, {
+  registerIpc(router, settings, piHost, gitService, fileService, terminalService, browserService, browserInspect, browserHistory, browserProfiles, browserZoom, loopController, kanbanService, kanbanThemes, dbService, httpService, host.ipc, {
     tokenStore,
     bridge,
     deploy: deployService,
     onSettingsChanged: (next) => {
       bridge?.applySettings(next)
       deployService.syncWatchers()
+      if (!next.browserEnabled) void browserInspect?.disableAll()
       browserCdp.applyEnabled(next.browserEnabled)
       host.onSettingsChanged?.(next)
     }
@@ -445,6 +455,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
       fileService.dispose()
       deployService.dispose()
       terminalService.disposeAll()
+      browserInspect?.dispose()
       browserCdp.dispose()
       browserService.disposeAll()
       try {

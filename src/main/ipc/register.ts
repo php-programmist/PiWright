@@ -224,6 +224,7 @@ import {
   BROWSER_GET_ZOOM_CHANNEL,
   BROWSER_DEVTOOLS_TOGGLE_CHANNEL,
   BROWSER_SET_DEVTOOLS_BOUNDS_CHANNEL,
+  BROWSER_INSPECT_SET_CHANNEL,
   WORKTREE_CREATE_CHANNEL,
   WORKTREE_REMOVE_CHANNEL
 } from '../../shared/ipc-contracts'
@@ -240,6 +241,7 @@ import type { KanbanThemeService } from '../kanban/kanban-theme-service'
 import { KANBAN_DEFAULT_THEME_ID } from '../../shared/kanban-theme'
 import type { TerminalService } from '../terminal/terminal-service'
 import type { BrowserService } from '../browser/browser-service'
+import type { BrowserInspect } from '../browser/browser-inspect'
 import type { BrowserHistoryStore } from '../browser/browser-history'
 import type { BrowserZoomStore } from '../browser/browser-zoom'
 import { rankSuggestions } from '../browser/suggest'
@@ -565,6 +567,7 @@ export function registerIpc(
   files: FileService,
   terminals: TerminalService,
   browser: BrowserService,
+  browserInspect: BrowserInspect,
   browserHistory: BrowserHistoryStore,
   browserProfiles: BrowserProfileStore,
   browserZoom: BrowserZoomStore,
@@ -2213,6 +2216,11 @@ export function registerIpc(
     if (typeof id !== 'string' || id.length === 0) return { ok: false, error: 'Invalid request', open: null }
     const open = browser.toggleDevTools(id)
     return open === null ? { ok: false, error: 'Unknown tab', open: null } : { ok: true, error: null, open }
+  })
+
+  router.handle(BROWSER_INSPECT_SET_CHANNEL, (id: unknown, on: unknown) => {
+    if (typeof id !== 'string' || id.length === 0 || typeof on !== 'boolean') return { ok: false, error: 'Invalid request', on: null }
+    return browserInspect.set(id, on)
   })
 
   router.handle(BROWSER_SET_DEVTOOLS_BOUNDS_CHANNEL, (rect: unknown) => {

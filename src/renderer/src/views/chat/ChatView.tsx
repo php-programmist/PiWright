@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { DialogCard } from '../../components/DialogCard'
 import { confirmDialog } from '../../components/ConfirmDialog'
 import { Markdown } from '../../components/Markdown'
@@ -27,6 +27,7 @@ import { useT } from '../../lib/i18n'
 import { stopSession } from '../../lib/worktree-cleanup'
 import { formatCompactDuration } from '../../lib/duration'
 import { injectIntoPrompt, onPromptInject } from '../../lib/prompt-inject'
+import { formatBrowserGrab } from '../../../../shared/browser-grab'
 import { sameProjectDir, splitWorktreeHostDir } from '../../../../shared/worktree'
 import { slashTokenOf, filterSlashCommands } from '../../../../shared/slash-commands'
 import type { DialogAnswer } from '../../../../shared/agent-events'
@@ -653,13 +654,29 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
   useEffect(() => {
     activeHostRef.current = activeHostId ?? ''
   }, [activeHostId])
-  useEffect(
-    () =>
-      onPromptInject((text) =>
-        setInput((v) => `${v}${v.length > 0 && !v.endsWith(' ') ? ' ' : ''}${text} `)
-      ),
-    []
-  )
+  const injectCaretRef = useRef<{ start: number; end: number } | null>(null)
+  useEffect(() => {
+    const offInject = onPromptInject((text) => {
+      const ta = promptRef.current
+      if (ta !== null) injectCaretRef.current = { start: ta.selectionStart, end: ta.selectionEnd }
+      setInput((v) => `${v}${v.length > 0 && !v.endsWith(' ') ? ' ' : ''}${text} `)
+    })
+    const offPick = window.piwright.onBrowserInspectPick((msg) => {
+      injectIntoPrompt(formatBrowserGrab(msg.grab))
+    })
+    return () => {
+      offInject()
+      offPick()
+    }
+  }, [])
+  useLayoutEffect(() => {
+    const caret = injectCaretRef.current
+    if (caret === null) return
+    injectCaretRef.current = null
+    const ta = promptRef.current
+    if (ta === null) return
+    ta.setSelectionRange(Math.min(caret.start, ta.value.length), Math.min(caret.end, ta.value.length))
+  }, [input])
   useEffect(() => () => {
     atBottomMap.delete(activeHostRef.current)
   }, [])

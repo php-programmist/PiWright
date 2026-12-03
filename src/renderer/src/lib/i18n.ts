@@ -510,6 +510,7 @@ const RU: Record<string, string> = {
   'Unmute tab': 'Включить звук вкладки',
   'Zoom': 'Масштаб',
   'Toggle DevTools': 'DevTools (прикомандированные к вкладке)',
+  'Select element': 'Выбрать элемент на странице',
   'Failed to load': 'Не удалось загрузить',
   'No tabs yet — open one with the + button above': 'Вкладок нет — откройте новую кнопкой + выше',
   'Reopen closed tab': 'Переоткрыть закрытую вкладку',

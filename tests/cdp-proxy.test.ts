@@ -257,6 +257,25 @@ describe('CdpProxyService over playwright-core connectOverCDP', () => {
     proxy.dispose()
   })
 
+  it('holds a target debugger without a client session', async () => {
+    const { proxy, tabs } = harness()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(proxy.hold('missing')).toBe(false)
+    expect(proxy.hold('target-0')).toBe(true)
+    const seen: Array<[string, string]> = []
+    const off = proxy.onTargetMessage((id, method) => seen.push([id, method]))
+    tabs[0]!.debugger.emit('Overlay.inspectNodeRequested', { backendNodeId: 3 })
+    expect(seen).toEqual([['target-0', 'Overlay.inspectNodeRequested']])
+    await proxy.sendCommand('target-0', 'Overlay.setInspectMode', { mode: 'searchForNode' })
+    expect(tabs[0]!.debugger.commands.at(-1)).toEqual({ method: 'Overlay.setInspectMode', params: { mode: 'searchForNode' } })
+    const detached = tabs[0]!.debugger.detached
+    proxy.release('target-0')
+    expect(tabs[0]!.debugger.detached).toBe(detached + 1)
+    await expect(proxy.sendCommand('target-0', 'DOM.enable', {})).rejects.toThrow('Target is not attached')
+    off()
+    proxy.dispose()
+  })
+
   it('stops serving after dispose', async () => {
     const { proxy, port } = await startProxy()
     proxy.dispose()

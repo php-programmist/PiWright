@@ -51,6 +51,11 @@ export interface BrowserCdp {
   onTabEvent(id: string, event: BrowserTabEvent): void
   /** Фича-флаг: прокси поднимается/гасится вместе с ним; await — порт готов. */
   applyEnabled(enabled: boolean): Promise<void>
+  /** Hold the tab debugger without a CDP client (inspect). false — unknown tab or no debugger. */
+  hold(tabId: string): boolean
+  release(tabId: string): void
+  sendCommand(tabId: string, method: string, params?: Record<string, unknown>): Promise<unknown>
+  onMessage(cb: (tabId: string, method: string, params: unknown) => void): () => void
   /** `localhost:PORT`; null — прокси не поднят (флаг выключен). Табов может не быть —
    *  агент создаёт их сам через /json/new (Target.createTarget), env сессии не должен
    *  зависеть от того, открыл ли пользователь вкладку до спавна. */
@@ -103,6 +108,10 @@ export function createBrowserCdp(browser: BrowserService, options: CdpProxyOptio
       await sync()
     },
     endpoint: () => proxy.endpoint(),
+    hold: (tabId) => proxy.hold(tabId),
+    release: (tabId) => proxy.release(tabId),
+    sendCommand: (tabId, method, params) => proxy.sendCommand(tabId, method, params),
+    onMessage: (cb) => proxy.onTargetMessage(cb),
     dispose: () => proxy.dispose()
   }
 }

@@ -112,6 +112,9 @@ export const useBrowserStore = create<BrowserState>((set, get) => ({
           devToolsOpen: activeId === tabId ? event.open : get().devToolsOpen
         })
         break
+      case 'inspect':
+        set({ tabs: patchTab(tabs, tabId, { inspecting: event.on }) })
+        break
       case 'loading':
         set({
           tabs: patchTab(tabs, tabId, { loading: event.loading }),

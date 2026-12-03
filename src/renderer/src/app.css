@@ -4573,6 +4573,10 @@ pre.code-block {
   cursor: default;
 }
 
+.browser-nav.active {
+  color: var(--blue);
+}
+
 .browser-url {
   flex: 1;
   min-width: 0;

@@ -154,7 +154,8 @@ export class BrowserService {
       canGoForward: false,
       profileId,
       zoomLevel: 0,
-      devToolsOpen: false
+      devToolsOpen: false,
+      inspecting: false
     }
     const entry: TabEntry = { view, info, profileId, bounds: null, pendingZoom: null }
     this.wire(info.id, entry)
@@ -185,6 +186,16 @@ export class BrowserService {
   /** Живой webContents таба (CDP-прокси цепляется к его debugger); null — таб неизвестен. */
   webContentsOf(id: string): WebContentsLike | null {
     return this.tabs.get(id)?.view.webContents ?? null
+  }
+
+  /** Element-pick flag. false — unknown tab. Repeating the current value does not emit. */
+  setInspecting(id: string, on: boolean): boolean {
+    const entry = this.tabs.get(id)
+    if (entry === undefined) return false
+    if (entry.info.inspecting === on) return true
+    entry.info = { ...entry.info, inspecting: on }
+    this.events.onTabEvent(id, { type: 'inspect', on })
+    return true
   }
 
   /** Активировать таб (view привязывается к окну и получает сохранённые границы);

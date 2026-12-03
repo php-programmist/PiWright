@@ -965,6 +965,8 @@ export interface BrowserTabInfo {
   zoomLevel: number
   /** Для этого таба открыт прикомандированный DevTools. */
   devToolsOpen: boolean
+  /** Element-pick mode is on (Overlay searchForNode). */
+  inspecting: boolean
 }
 
 /** Событие таба браузера: renderer обновляет стор табов из этих сообщений. */
@@ -976,6 +978,7 @@ export type BrowserTabEvent =
   | { type: 'audio'; audible: boolean; muted: boolean }
   | { type: 'zoom'; level: number }
   | { type: 'devtools'; open: boolean }
+  | { type: 'inspect'; on: boolean }
   | { type: 'loading'; loading: boolean }
   | { type: 'failed'; description: string }
   | { type: 'closed' }
@@ -1010,6 +1013,39 @@ export interface BrowserZoomResult extends BrowserOpResult {
 export interface BrowserDevToolsResult extends BrowserOpResult {
   /** Состояние дока DevTools после переключения (источник истины — main). */
   open: boolean | null
+}
+
+export interface BrowserInspectResult extends BrowserOpResult {
+  /** Pick mode after the call. */
+  on: boolean | null
+}
+
+export interface BrowserElementBox {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+/** Element picked on a browser tab. htmlSnippet is clipped to 4096; secret attribute values are [redacted]. */
+export interface BrowserElementGrab {
+  url: string
+  title: string
+  tabId: string
+  tag: string
+  selector: string
+  role: string | null
+  name: string | null
+  rect: { viewport: BrowserElementBox; page: BrowserElementBox }
+  text: string
+  nearby: string
+  htmlSnippet: string
+  styles: Record<string, string>
+}
+
+export interface BrowserInspectPick {
+  tabId: string
+  grab: BrowserElementGrab
 }
 
 /** Визит в журнале истории браузера (per-profile, новейшие первыми). */
@@ -1816,6 +1852,9 @@ export interface PiWrightApi {
   browserGetZoom(id: string): Promise<BrowserZoomResult>
   /** Открыть/закрыть прикомандированный DevTools таба; open — фактическое состояние дока. */
   browserDevToolsToggle(id: string): Promise<BrowserDevToolsResult>
+  /** Turn element-pick mode on or off for a tab. */
+  browserInspectSet(id: string, on: boolean): Promise<BrowserInspectResult>
+  onBrowserInspectPick(cb: (pick: BrowserInspectPick) => void): () => void
   /** Границы дока DevTools в координатах окна — fire-and-forget. */
   browserSetDevToolsBounds(rect: BrowserRect): void
   /** Список живых табов (после перезагрузки renderer'а табы в main остаются). */
@@ -2081,6 +2120,8 @@ export const BROWSER_ZOOM_STEP_CHANNEL = 'browser:zoom-step'
 export const BROWSER_GET_ZOOM_CHANNEL = 'browser:get-zoom'
 export const BROWSER_DEVTOOLS_TOGGLE_CHANNEL = 'browser:devtools-toggle'
 export const BROWSER_SET_DEVTOOLS_BOUNDS_CHANNEL = 'browser:set-devtools-bounds'
+export const BROWSER_INSPECT_SET_CHANNEL = 'browser:inspect-set'
+export const BROWSER_INSPECT_PICK_CHANNEL = 'browser:inspect-pick'
 export const TERM_DATA_CHANNEL = 'term:data'
 export const TERM_EXIT_CHANNEL = 'term:exit'
 export const PI_EVENT_CHANNEL = 'pi:event'

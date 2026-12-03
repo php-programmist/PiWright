@@ -76,6 +76,7 @@ export class CdpProxyService {
   /** realId (targetId Chromium) → tabId. */
   private readonly realToTab = new Map<string, string>()
   private readonly clients = new Set<ProxyClient>()
+  private readonly taps = new Set<(tabId: string, method: string, params: unknown) => void>()
   private readonly contexts = new Set<string>()
   private server: Server | null = null
   private starting = false
@@ -208,7 +209,8 @@ export class CdpProxyService {
     } catch {
       // Target-домен недоступен — цель останется с uuid (playwright к ней не подключится)
     }
-    if (own) {
+    // Do not detach if inspect or a client attached during resolve: that attach is the same debugger.
+    if (own && entry.attached === null) {
       try {
         dbg.detach()
       } catch {
@@ -318,7 +320,35 @@ export class CdpProxyService {
     }
   }
 
+  /** Keeps the debugger attached without a client session. Otherwise releaseTargetRef detaches it when agent refs hit zero. */
+  hold(tabId: string): boolean {
+    const entry = this.targets.get(tabId)
+    if (entry === undefined) return false
+    const dbg = this.ensureAttached(entry)
+    if (dbg === null || entry.attached === null) return false
+    entry.attached.refs += 1
+    return true
+  }
+
+  release(tabId: string): void {
+    this.releaseTargetRef(tabId)
+  }
+
+  sendCommand(tabId: string, method: string, params?: Record<string, unknown>): Promise<unknown> {
+    const dbg = this.targets.get(tabId)?.attached?.debugger
+    if (dbg === undefined) return Promise.reject(new Error('Target is not attached'))
+    return dbg.sendCommand(method, params)
+  }
+
+  onTargetMessage(cb: (tabId: string, method: string, params: unknown) => void): () => void {
+    this.taps.add(cb)
+    return () => {
+      this.taps.delete(cb)
+    }
+  }
+
   private onDebuggerMessage(tabId: string, method: string, params: unknown): void {
+    for (const tap of this.taps) tap(tabId, method, params)
     for (const client of this.clients) {
       for (const [sessionId, id] of client.sessions) {
         if (id === tabId) this.sendEvent(client, method, params, sessionId)

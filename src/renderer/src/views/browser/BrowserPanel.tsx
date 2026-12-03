@@ -283,6 +283,13 @@ export function BrowserPanel(): React.JSX.Element {
     if (open) scheduleBounds()
   }, [scheduleBounds])
 
+  const toggleInspect = useCallback(async (): Promise<void> => {
+    const id = useBrowserStore.getState().activeId
+    if (id === null) return
+    const on = useBrowserStore.getState().tabs.find((tab) => tab.id === id)?.inspecting === true
+    await window.piwright.browserInspectSet(id, !on)
+  }, [])
+
   // Пункты меню приложения (акселераторы живут в main, действие — к активному табу).
   useEffect(() => {
     const offZoom = window.piwright.onMenuBrowserZoom((action) => {
@@ -655,6 +662,19 @@ export function BrowserPanel(): React.JSX.Element {
         <span className="browser-zoom-value" data-testid="browser-zoom-value">
           {zoomPercentOf(active?.zoomLevel ?? 0)}%
         </span>
+        <button
+          className={`icon browser-nav${active?.inspecting === true ? ' active' : ''}`}
+          title={t('Select element')}
+          data-testid="browser-inspect-btn"
+          aria-pressed={active?.inspecting === true}
+          disabled={active === null}
+          onClick={() => void toggleInspect()}
+        >
+          <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="8" cy="8" r="3.25" fill="none" stroke="currentColor" strokeWidth="1.3" />
+            <path d="M8 1.25v2.5M8 12.25v2.5M1.25 8h2.5M12.25 8h2.5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+          </svg>
+        </button>
         <button
           className={`icon browser-nav${devToolsOpen ? ' active' : ''}`}
           title={t('Toggle DevTools')}
