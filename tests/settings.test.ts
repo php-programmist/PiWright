@@ -23,6 +23,15 @@ describe('SettingsService (projects + РјРёРіСЂР°С†РёСЏ)', () =>
     expect(service.get().chatFontSize).toBe(18)
   })
 
+  it('idleProcessMinutes defaults to 10 and clamps to 0..1440', async () => {
+    const fresh = await tempSettings(null)
+    expect(fresh.get().idleProcessMinutes).toBe(10)
+    const zero = await tempSettings({ idleProcessMinutes: 0 })
+    expect(zero.get().idleProcessMinutes).toBe(0)
+    const hi = await tempSettings({ idleProcessMinutes: 99999 })
+    expect(hi.get().idleProcessMinutes).toBe(1440)
+  })
+
   it('legacy backend/projectDir migrate into one project', async () => {
     const service = await tempSettings({ backend: 'wsl', wslDistro: 'Ubuntu', piPath: '', projectDir: 'D:\\Work\\api' })
     expect(service.get().projects).toEqual([{ kind: 'wsl', dir: 'D:\\Work\\api' }])

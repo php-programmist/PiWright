@@ -369,6 +369,27 @@ function SettingsForm({ settings, onClose }: { settings: Settings; onClose: () =
               )}
             </section>
           )}
+          {tab === 'advanced' && (
+            <section className="settings-section">
+              <h3>{t('Idle session process')}</h3>
+              <label>
+                {t('Stop the pi process after idle, min')}
+                <input
+                  type="number"
+                  min={0}
+                  max={1440}
+                  value={draft.idleProcessMinutes}
+                  onChange={(e) => {
+                    const n = Number(e.target.value)
+                    if (Number.isFinite(n)) update({ idleProcessMinutes: Math.min(1440, Math.max(0, Math.round(n))) })
+                  }}
+                />
+              </label>
+              <p className="settings-hint">
+                {t('After a turn ends and the session is idle, the pi process stops after this many minutes if no new prompt arrives and no background subagents are running. The tab and transcript stay; the next prompt starts the process again. 0 — stop right after the turn.')}
+              </p>
+            </section>
+          )}
         </div>
       </div>
     </>

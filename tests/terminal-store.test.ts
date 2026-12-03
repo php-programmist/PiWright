@@ -29,6 +29,7 @@ const baseSettings: Settings = {
   browserEnabled: false,
   browserAgentPanel: false,
   backgroundSessions: false,
+  idleProcessMinutes: 10,
   kanbanTheme: 'slate',
   language: 'en',
   panels: {},

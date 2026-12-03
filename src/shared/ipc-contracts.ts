@@ -226,6 +226,8 @@ export interface Settings {
   browserAgentPanel: boolean
   /** Фоновые сессии: демон-хост (сессии переживают закрытие приложения) + кнопки остановки в UI. */
   backgroundSessions: boolean
+  /** Минуты, сколько держать процесс pi после хода в idle. 0 — остановить сразу. */
+  idleProcessMinutes: number
   /** Id темы оформления досок (дефолт 'slate'); id пользовательской темы — из kanban-themes.json. */
   kanbanTheme: string
   /** Язык интерфейса (дефолт English). */

@@ -253,7 +253,7 @@ import type { SessionHost } from '../pi/session-host'
 import type { ScheduleService } from '../schedule/schedule-service'
 import type { TokenStatsService } from '../stats/stats-service'
 import type { SettingsService } from '../settings/settings'
-import { CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, mergeDbConnections, mergeExpandedProjects, mergeLoops, mergeNotifications, mergeOpenSessionTabs, mergeProjectBrowserProfiles, mergeProjectDbConnections, mergeProjectDeployTargets, mergeSessionToggles, mergeSshServers, mergeStatusGroupOrder, mergeTerminalTabs, patchSessionToggles } from '../settings/settings'
+import { CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, clampIdleProcessMinutes, mergeDbConnections, mergeExpandedProjects, mergeLoops, mergeNotifications, mergeOpenSessionTabs, mergeProjectBrowserProfiles, mergeProjectDbConnections, mergeProjectDeployTargets, mergeSessionToggles, mergeSshServers, mergeStatusGroupOrder, mergeTerminalTabs, patchSessionToggles } from '../settings/settings'
 import type { DeployService } from '../deploy/deploy-service'
 import { mergeProjectTabs } from '../../shared/project-tabs'
 import { mergePinnedBranches } from '../../shared/pinned-branches'
@@ -641,6 +641,9 @@ export function registerIpc(
           CHAT_FONT_SIZE_MAX,
           Math.max(CHAT_FONT_SIZE_MIN, Math.round(raw['chatFontSize']))
         )
+      }
+      if (typeof raw['idleProcessMinutes'] === 'number' && Number.isFinite(raw['idleProcessMinutes'])) {
+        safe.idleProcessMinutes = clampIdleProcessMinutes(raw['idleProcessMinutes'])
       }
       if (typeof raw['sendOnEnter'] === 'boolean') {
         safe.sendOnEnter = raw['sendOnEnter']

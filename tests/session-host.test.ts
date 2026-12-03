@@ -1852,4 +1852,79 @@ it('resume from history keeps the persisted session name, not the first prompt',
     setDaemonClientForTests(null)
     host.dispose()
   })
+
+  it('stops the pi process when the turn is idle and idleProcessMinutes is 0, then restarts on the next prompt', async () => {
+    const first = scriptedChild('C:\\proj\\.pi\\sessions\\a.jsonl')
+    const second = scriptedChild('C:\\proj\\.pi\\sessions\\a.jsonl')
+    currentChild = first
+    const settings = { ...DEFAULT_SETTINGS, idleProcessMinutes: 0 }
+    const { host, statuses, spawnArgs } = makeHost([first, nullTitleChild(), second], settings)
+    await host.prompt('one')
+    await vi.waitFor(() => {
+      expect(first.stdin.writableEnded).toBe(true)
+    })
+    expect(statuses.some((s) => s.state === 'disconnected')).toBe(false)
+    expect(statuses.at(-1)?.state).toBe('ready')
+    const spawnsAfterKill = spawnArgs.length
+    currentChild = second
+    const again = await host.prompt('two')
+    expect(again.ok).toBe(true)
+    expect(spawnArgs.length).toBe(spawnsAfterKill + 1)
+    expect(spawnArgs.at(-1)).toContain('--session')
+    host.dispose()
+  })
+
+  it('does not stop pi while a background subagent is running, even when idleProcessMinutes is 0', async () => {
+    const child = new ScriptedChild((type) => {
+      if (type === 'get_state') return handshakeData('C:\\proj\\.pi\\sessions\\a.jsonl')
+      if (type === 'get_available_models') return { models: [] }
+      if (type === 'get_commands') return { commands: [] }
+      if (type === 'get_available_thinking_levels') return { levels: ['off'] }
+      if (type === 'get_session_stats') return { tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 } }
+      if (type === 'prompt') {
+        queueMicrotask(() => {
+          child.emitData(
+            '{"type":"agent_start"}\n' +
+              '{"type":"tool_execution_start","toolCallId":"t1","toolName":"Agent","args":{},"parentToolCallId":null}\n' +
+              '{"type":"entry_appended","entry":{"customType":"piwright:subagents","data":{"kind":"started","id":"sa-1"}}}\n' +
+              '{"type":"agent_settled","aborted":false}\n'
+          )
+        })
+        return { disposition: 'started' }
+      }
+      return null
+    })
+    currentChild = child
+    const settings = { ...DEFAULT_SETTINGS, idleProcessMinutes: 0 }
+    const { host, events, statuses } = makeHost([child, nullTitleChild()], settings, { subagentGraceMs: 20 })
+    await host.prompt('go')
+    await vi.waitFor(() => {
+      expect(statuses.at(-1)?.state).toBe('waiting')
+    })
+    expect(events.some((e) => e.type === 'turn_end')).toBe(false)
+    await new Promise((r) => setTimeout(r, 50))
+    expect(child.stdin.writableEnded).toBe(false)
+    child.emitData('{"type":"entry_appended","entry":{"customType":"piwright:subagents","data":{"kind":"completed","id":"sa-1"}}}\n')
+    await vi.waitFor(() => {
+      expect(child.stdin.writableEnded).toBe(true)
+    })
+    host.dispose()
+  })
+
+  it('cancels the idle stop when a new prompt arrives', async () => {
+    const child = scriptedChild('C:\\proj\\.pi\\sessions\\a.jsonl')
+    currentChild = child
+    const { host, spawnArgs } = makeHost([child, nullTitleChild()], SETTINGS, { idleGraceMs: 400 })
+    await host.prompt('one')
+    await vi.waitFor(() => {
+      expect(host.streaming).toBe(false)
+    })
+    const spawns = spawnArgs.length
+    currentChild = child
+    const again = await host.prompt('two')
+    expect(again.ok).toBe(true)
+    expect(spawnArgs).toHaveLength(spawns)
+    expect(child.stdin.writableEnded).toBe(false)
+    host.dispose()
+  })
 })

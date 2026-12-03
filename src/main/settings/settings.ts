@@ -47,6 +47,7 @@ export const DEFAULT_SETTINGS: Settings = {
   browserEnabled: false,
   browserAgentPanel: false,
   backgroundSessions: false,
+  idleProcessMinutes: 10,
   dbSqlPreview: true,
   kanbanTheme: KANBAN_DEFAULT_THEME_ID,
   language: 'en',
@@ -81,6 +82,13 @@ export const DEFAULT_SETTINGS: Settings = {
 /** Границы размера шрифта чата (санитайзер settings:set). */
 export const CHAT_FONT_SIZE_MIN = 10
 export const CHAT_FONT_SIZE_MAX = 24
+
+/** Минуты до остановки процесса pi у idle-вкладки. 0 — сразу после хода. */
+export const IDLE_PROCESS_MINUTES_MAX = 1440
+
+export function clampIdleProcessMinutes(value: number): number {
+  return Math.min(IDLE_PROCESS_MINUTES_MAX, Math.max(0, Math.round(value)))
+}
 
 /** notifications из файла/settings:set поверх дефолтов; битые ветки заменяются дефолтом целиком. */
 export function mergeNotifications(value: unknown): NotificationSettings {
@@ -397,6 +405,10 @@ export class SettingsService {
       merged.projectBrowserProfiles = mergeProjectBrowserProfiles((raw as Partial<Settings>)['projectBrowserProfiles'])
       // Глобальные dbConnections (до per-project) больше не поддерживаются — выбрасываем.
       delete (merged as Record<string, unknown>)['dbConnections']
+      merged.idleProcessMinutes =
+        typeof merged.idleProcessMinutes === 'number' && Number.isFinite(merged.idleProcessMinutes)
+          ? clampIdleProcessMinutes(merged.idleProcessMinutes)
+          : DEFAULT_SETTINGS.idleProcessMinutes
       if (typeof merged.lastModel !== 'string') merged.lastModel = null
       if (typeof merged.kanbanTheme !== 'string' || merged.kanbanTheme.trim().length === 0) merged.kanbanTheme = KANBAN_DEFAULT_THEME_ID
       if (typeof merged.lastThinkingLevel !== 'string') merged.lastThinkingLevel = null

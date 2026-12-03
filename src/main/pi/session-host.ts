@@ -33,6 +33,7 @@ import { piArgs, splitArgs } from './pi-args'
 import { estimateContextBreakdown } from './context-breakdown'
 import { getDaemonClient } from '../daemon/client'
 import { errorMessage, sanitizeErrorText } from '../../shared/errors'
+import { clampIdleProcessMinutes } from '../settings/settings'
 
 export interface SessionHostListener {
   onStatus(status: PiStatus): void
@@ -138,6 +139,8 @@ export interface SessionHostOptions {
   parentSessionFile?: string | null
   /** Грейс-пауза на subagents:started после turn_end (переопределяется в тестах). */
   subagentGraceMs?: number
+  /** Test override of the idle-process stop delay, ms. Omit to use settings.idleProcessMinutes. */
+  idleGraceMs?: number
   /** Чекпоинты кода для отката (rewind); null — откат кода недоступен (только сессия). */
   checkpoints?: CodeCheckpoints | null
   /** Файл сессии стал известен/изменился (хендшейк новой сессии, fork) — реестр вкладок восстановления.
@@ -187,6 +190,7 @@ export class SessionHost {
   private readonly seedModels: PiModelInfo[]
   private readonly seedThinkingLevels: string[]
   private readonly subagentGraceMs: number
+  private readonly idleGraceOverrideMs: number | undefined
   private readonly pendingDialogs = new Map<string, PendingDialogEntry>()
   /** Активные субагенты/воркфлоу (subagents_activity) — ход с ними не переходит в ready. */
   private readonly subagents = new Set<string>()
@@ -195,6 +199,12 @@ export class SessionHost {
   /** turn_end этого хода уже разрешён или отложен — дубль agent_end/agent_settled гасим. */
   private turnEndHandled = false
   private turnEndTimer: NodeJS.Timeout | null = null
+  /** Остановка процесса pi после idle-хода. Вкладку не закрывает. */
+  private idleKillTimer: NodeJS.Timeout | null = null
+  /** prompt/edit/rewind ещё не дошёл до agent_start — процесс не гасить. */
+  private idleKillHeld = false
+  private queuedSteering = 0
+  private queuedFollowUp = 0
   /** Таймер ожидания nudge от pi-subagents после завершения последнего субагента. */
   private resolveTimer: NodeJS.Timeout | null = null
   /** В ходе был вызов Agent/SubagentWorkflow — спавн уходит асинхронно, нужен грейс-окно. */
@@ -235,6 +245,7 @@ export class SessionHost {
     this.seedModels = opts.seedModels ?? []
     this.seedThinkingLevels = opts.seedThinkingLevels ?? []
     this.subagentGraceMs = opts.subagentGraceMs ?? SUBAGENT_GRACE_MS
+    this.idleGraceOverrideMs = opts.idleGraceMs
     this.desiredModel = opts.initialModel ?? null
     this.desiredThinkingLevel = opts.initialThinkingLevel ?? null
     this.desiredSessionName = opts.initialSessionName ?? null
@@ -334,6 +345,7 @@ export class SessionHost {
       this.pendingDialogs.delete(id)
       this.emit({ type: 'dialog_answered', id, by: 'phone' })
       this.status(this.lastState)
+      this.armIdleKill()
     }
     this.conn?.respondExtensionUi(id, fields)
   }
@@ -390,7 +402,13 @@ export class SessionHost {
         if (this.firstUserText === null && text.trim().length > 0) this.firstUserText = text.trim()
         this.emit({ type: 'user_message', text })
       },
-      onQueueUpdate: (steering, followUp) => this.emit({ type: 'queue_update', steering, followUp }),
+      onQueueUpdate: (steering, followUp) => {
+        this.queuedSteering = steering.length
+        this.queuedFollowUp = followUp.length
+        if (this.queuedSteering > 0 || this.queuedFollowUp > 0) this.cancelIdleKill()
+        else this.armIdleKill()
+        this.emit({ type: 'queue_update', steering, followUp })
+      },
       onToolStart: (call) => {
         if (call.parentToolCallId === null && SUBAGENT_SPAWNING_TOOLS.has(call.name)) this.subagentToolSeen = true
         this.emit({ type: 'tool_start', call })
@@ -437,6 +455,7 @@ export class SessionHost {
         this.clearPendingDialogs()
         this.cancelTurnEndTimer()
         this.cancelResolveTimer()
+        this.cancelIdleKill()
         this.turnEndHandled = false
         this.waitingSubagents = false
         this.checkTurnPending = false
@@ -551,8 +570,10 @@ export class SessionHost {
     if (type === 'agent_start') {
       const external = !this.ownPromptPending
       this.ownPromptPending = false
+      this.idleKillHeld = false
       this.cancelTurnEndTimer()
       this.cancelResolveTimer()
+      this.cancelIdleKill()
       this.turnEndHandled = false
       this.waitingSubagents = false
       this.subagentToolSeen = false
@@ -589,6 +610,8 @@ export class SessionHost {
     if (this.waitingSubagents && this.subagents.size === 0 && this.workflows.size === 0) {
       this.scheduleDeferredResolve()
     }
+    if (this.subagents.size > 0 || this.workflows.size > 0) this.cancelIdleKill()
+    else this.armIdleKill()
   }
 
   /** Последний субагент завершился: pi-subagents сразу шлёт nudge (внешний ход-резюме
@@ -666,6 +689,7 @@ export class SessionHost {
     this.emit(end)
     this.status(error !== null ? 'error' : 'ready', error)
     this.refreshSessionStats()
+    this.armIdleKill()
   }
 
   /** Петля помечает свой check-промпт: ход завершится turn_end без звука и уведомления. */
@@ -678,6 +702,61 @@ export class SessionHost {
       clearTimeout(this.turnEndTimer)
       this.turnEndTimer = null
     }
+  }
+
+  private cancelIdleKill(): void {
+    if (this.idleKillTimer !== null) {
+      clearTimeout(this.idleKillTimer)
+      this.idleKillTimer = null
+    }
+  }
+
+  /** prompt/edit/rewind ещё не дошёл до agent_start. */
+  private holdIdleKill(): void {
+    this.idleKillHeld = true
+    this.cancelIdleKill()
+  }
+
+  private releaseIdleKill(): void {
+    this.idleKillHeld = false
+    this.armIdleKill()
+  }
+
+  private idleKillDelayMs(): number {
+    if (this.idleGraceOverrideMs !== undefined) return Math.max(0, this.idleGraceOverrideMs)
+    const minutes = this.getSettings().idleProcessMinutes
+    const clamped = typeof minutes === 'number' && Number.isFinite(minutes) ? clampIdleProcessMinutes(minutes) : 10
+    return clamped * 60_000
+  }
+
+  private canIdleKill(): boolean {
+    if (this.idleKillHeld || this.ownPromptPending) return false
+    if (this.conn === null || !this.conn.running) return false
+    if (this.lastState !== 'ready') return false
+    if (this.pendingDialogs.size > 0) return false
+    if (this.waitingSubagents || this.subagents.size > 0 || this.workflows.size > 0) return false
+    if (this.queuedSteering > 0 || this.queuedFollowUp > 0) return false
+    if (this.remoteTaps.size > 0) return false
+    return true
+  }
+
+  private armIdleKill(): void {
+    this.cancelIdleKill()
+    if (!this.canIdleKill()) return
+    this.idleKillTimer = setTimeout(() => {
+      this.idleKillTimer = null
+      this.killIdleProcess()
+    }, this.idleKillDelayMs())
+    this.idleKillTimer.unref()
+  }
+
+  /** Stop the pi process only. Host, tab and transcript stay; the next prompt restarts pi. */
+  private killIdleProcess(): void {
+    if (!this.canIdleKill()) return
+    const conn = this.conn
+    this.conn = null
+    this.translator = null
+    conn?.close()
   }
 
   /** Суммарные токены сессии после хода — fire-and-forget, renderer заменяет totals целиком. */
@@ -713,12 +792,14 @@ export class SessionHost {
                 this.pendingDialogs.delete(id)
                 this.emit({ type: 'dialog_expired', id })
                 this.status(this.lastState)
+                this.armIdleKill()
               }
             }, dialog.timeoutMs + DIALOG_EXPIRY_GRACE_MS)
           : null
     }
     if (entry.timer !== null) entry.timer.unref()
     this.pendingDialogs.set(id, entry)
+    this.cancelIdleKill()
     this.emit({ type: 'dialog_open', id, dialog })
     this.status(this.lastState)
   }
@@ -740,6 +821,7 @@ export class SessionHost {
     if (entry.dialog.kind === 'ask' && answer.kind === 'value') this.recordAskQa(answer.value)
     this.emit({ type: 'dialog_answered', id, by: 'pc' })
     this.status(this.lastState)
+    this.armIdleKill()
     return { ok: true, error: null }
   }
 
@@ -922,7 +1004,10 @@ export class SessionHost {
     const data = (typeof response.data === 'object' && response.data !== null ? response.data : {}) as Record<string, unknown>
     const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [])
     const cleared = { steering: strings(data['steering']), followUp: strings(data['followUp']) }
+    this.queuedSteering = 0
+    this.queuedFollowUp = 0
     this.emit({ type: 'queue_update', steering: [], followUp: [] })
+    this.armIdleKill()
     return cleared
   }
 
@@ -1168,6 +1253,7 @@ export class SessionHost {
   }
 
   async prompt(text: string, images: string[] = [], behavior?: PromptBehavior): Promise<PromptResult> {
+    this.holdIdleKill()
     try {
       await this.ensureStarted()
       await this.maybeGenerateTitle(text)
@@ -1175,6 +1261,8 @@ export class SessionHost {
     } catch (err) {
       const message = errorMessage(err)
       return { ok: false, error: message }
+    } finally {
+      this.releaseIdleKill()
     }
   }
 
@@ -1184,6 +1272,7 @@ export class SessionHost {
    *  occurrence — номер вхождения текста среди user-промптов активной ветки с конца (0 = последнее). */
   async editPrompt(text: string, occurrence: number, newText: string): Promise<PromptResult> {
     if (this.streaming) return { ok: false, error: 'Session is busy — wait for the current turn to finish' }
+    this.holdIdleKill()
     try {
       await this.ensureStarted()
       const conn = this.conn
@@ -1206,6 +1295,8 @@ export class SessionHost {
     } catch (err) {
       const message = errorMessage(err)
       return { ok: false, error: message }
+    } finally {
+      this.releaseIdleKill()
     }
   }
 
@@ -1215,6 +1306,7 @@ export class SessionHost {
    *  (текущее состояние уходит в git stash). occurrence — как в editPrompt. */
   async rewind(text: string, occurrence: number): Promise<RewindResult> {
     if (this.streaming) return { ok: false, error: 'Session is busy — wait for the current turn to finish', codeRestored: null }
+    this.holdIdleKill()
     try {
       await this.ensureStarted()
       const conn = this.conn
@@ -1256,6 +1348,8 @@ export class SessionHost {
     } catch (err) {
       const message = errorMessage(err)
       return { ok: false, error: message, codeRestored: null }
+    } finally {
+      this.releaseIdleKill()
     }
   }
 
@@ -1399,6 +1493,7 @@ export class SessionHost {
     this.clearPendingDialogs()
     this.cancelTurnEndTimer()
     this.cancelResolveTimer()
+    this.cancelIdleKill()
     if (this.startPromise !== null) {
       // Старт в полёте: ребёнок появится после — закрыть/отвязать и его, иначе осиротеет в демоне.
       void this.startPromise.then(() => {
@@ -1419,6 +1514,7 @@ export class SessionHost {
     this.clearPendingDialogs()
     this.cancelTurnEndTimer()
     this.cancelResolveTimer()
+    this.cancelIdleKill()
     if (this.startPromise !== null) {
       // Старт в полёте: отвязка осиротит ребёнка — останавливаем (dispose сам закроет после старта).
       this.dispose()
