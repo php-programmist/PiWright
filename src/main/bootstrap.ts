@@ -44,10 +44,10 @@ import { DeployService } from './deploy/deploy-service'
 import { HttpService } from './http/http-service'
 import { PiHost } from './pi/pi-host'
 import { LoopController } from './pi/loop-controller'
-import { HandoffService } from './pi/handoff-service'
+import { HandoffService, copyHandoffToggles, flushHandoffToggles } from './pi/handoff-service'
 import { ScheduleService } from './schedule/schedule-service'
 import { TokenStatsService } from './stats/stats-service'
-import { SettingsService } from './settings/settings'
+import { SettingsService, patchSessionToggles } from './settings/settings'
 import { TelegramTokenStore } from './notifications/token-store'
 import { createSecretCodec, type SecretCodec } from './secrets/secret-codec'
 import { NotificationHub } from './notifications/hub'
@@ -156,6 +156,10 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
   let loopController: LoopController | null = null
   let scheduledService: ScheduleService | null = null
   let handoffService: HandoffService | null = null
+  const handoffTogglePersist = new Set<string>()
+  const persistToggles = (sessionFile: string, toggles: { telegram: boolean; shared: boolean }): void => {
+    settings.set({ sessionToggles: patchSessionToggles(settings.get().sessionToggles, sessionFile, toggles) })
+  }
   const sendStatus = (status: PiStatus): void => {
     loopController?.onStatus(status)
     scheduledService?.onStatus(status)
@@ -203,6 +207,13 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     // Файл сессии итерации петли стал известен (хендшейк/форк) — обновить ключ персиста петли.
     (created, sessionFile) => {
       loopController?.noteSessionFile(created.id, sessionFile)
+      flushHandoffToggles(
+        handoffTogglePersist,
+        created.id,
+        sessionFile,
+        { telegram: created.telegramEnabled, shared: bridge?.sharedFor(created.id) ?? false },
+        persistToggles
+      )
     },
     // Персист запомненных уровней thinking по моделям — восстановление при переключении модели.
     (byModel) => {
@@ -255,6 +266,30 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
   scheduledService = scheduled
   handoffService = new HandoffService(piHost, () => settings.get().projects, (hostId, event) => {
     events.emit(PI_EVENT_CHANNEL, { hostId, event })
+  }, (parentHostId, createdHostId) => {
+    const previous = piHost.get(parentHostId)
+    const created = piHost.get(createdHostId)
+    copyHandoffToggles(
+      previous === null ? null : { telegram: previous.telegramEnabled, shared: bridge?.sharedFor(parentHostId) ?? false },
+      createdHostId,
+      created?.sessionFilePath ?? null,
+      {
+        setTelegram: (hostId, enabled) => {
+          bridge?.setTelegramEnabledByHost(hostId, enabled)
+        },
+        setShared: (hostId, shared) => {
+          bridge?.setSharedByHost(hostId, shared)
+        },
+        pushStatus: (hostId) => {
+          const status = piHost.get(hostId)?.lastStatus()
+          if (status != null) sendStatus(status)
+        },
+        persist: persistToggles,
+        defer: (hostId) => {
+          handoffTogglePersist.add(hostId)
+        }
+      }
+    )
   })
   const staticPin = settings.get().notifications.remote.staticPin
   const auth = new RemoteAuth(isValidStaticPin(staticPin) ? staticPin : generatePin())

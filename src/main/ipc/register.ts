@@ -253,7 +253,7 @@ import type { SessionHost } from '../pi/session-host'
 import type { ScheduleService } from '../schedule/schedule-service'
 import type { TokenStatsService } from '../stats/stats-service'
 import type { SettingsService } from '../settings/settings'
-import { CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, mergeDbConnections, mergeExpandedProjects, mergeLoops, mergeNotifications, mergeOpenSessionTabs, mergeProjectBrowserProfiles, mergeProjectDbConnections, mergeProjectDeployTargets, mergeSessionToggles, mergeSshServers, mergeStatusGroupOrder, mergeTerminalTabs, SESSION_TOGGLES_MAX } from '../settings/settings'
+import { CHAT_FONT_SIZE_MAX, CHAT_FONT_SIZE_MIN, mergeDbConnections, mergeExpandedProjects, mergeLoops, mergeNotifications, mergeOpenSessionTabs, mergeProjectBrowserProfiles, mergeProjectDbConnections, mergeProjectDeployTargets, mergeSessionToggles, mergeSshServers, mergeStatusGroupOrder, mergeTerminalTabs, patchSessionToggles } from '../settings/settings'
 import type { DeployService } from '../deploy/deploy-service'
 import { mergeProjectTabs } from '../../shared/project-tabs'
 import { mergePinnedBranches } from '../../shared/pinned-branches'
@@ -316,16 +316,7 @@ function persistSessionToggles(
   const host = piHost.get(hostId)
   const sessionFile = host?.sessionFilePath ?? null
   if (sessionFile === null) return
-  const current = settings.get().sessionToggles
-  const merged = { ...(current[sessionFile] ?? { telegram: false, shared: false }), ...patch }
-  const next: Record<string, SessionToggles> = {}
-  if (merged.telegram || merged.shared) next[sessionFile] = { telegram: merged.telegram, shared: merged.shared }
-  for (const [key, value] of Object.entries(current)) {
-    if (key === sessionFile) continue
-    if (Object.keys(next).length >= SESSION_TOGGLES_MAX) break
-    next[key] = value
-  }
-  settings.set({ sessionToggles: next })
+  settings.set({ sessionToggles: patchSessionToggles(settings.get().sessionToggles, sessionFile, patch) })
 }
 
 function isDialogAnswer(value: unknown): value is DialogAnswer {

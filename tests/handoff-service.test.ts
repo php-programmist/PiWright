@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { HandoffService, resolveHandoffProject } from '../src/main/pi/handoff-service'
+import { HandoffService, copyHandoffToggles, flushHandoffToggles, resolveHandoffProject } from '../src/main/pi/handoff-service'
+import type { HandoffToggleApply, HandoffToggleCopy } from '../src/main/pi/handoff-service'
 import type { HandoffSignal, UiEvent } from '../src/shared/agent-events'
 import type { ProjectEntry } from '../src/shared/ipc-contracts'
 import type { PiHost } from '../src/main/pi/pi-host'
@@ -22,7 +23,11 @@ interface CreatedCall {
   overrides: { model?: string | null; thinkingLevel?: string | null; parentSessionFile?: string | null } | undefined
 }
 
-function makeService(options?: { promptResult?: { ok: boolean; error: string | null } }) {
+function makeService(options?: {
+  promptResult?: { ok: boolean; error: string | null }
+  onCreated?: (parentHostId: string, createdHostId: string) => void
+  onPrompt?: () => void
+}) {
   const events: Array<{ hostId: string; event: UiEvent }> = []
   const created: CreatedCall[] = []
   const prompts: string[] = []
@@ -37,6 +42,7 @@ function makeService(options?: { promptResult?: { ok: boolean; error: string | n
         id,
         sessionFilePath: 'C:\\proj\\child.jsonl',
         prompt: async (text: string) => {
+          options?.onPrompt?.()
           prompts.push(text)
           return options?.promptResult ?? { ok: true, error: null }
         }
@@ -47,7 +53,7 @@ function makeService(options?: { promptResult?: { ok: boolean; error: string | n
   }
   const service = new HandoffService(fakePiHost as unknown as PiHost, () => [PARENT, CORE], (hostId, event) => {
     events.push({ hostId, event })
-  })
+  }, options?.onCreated)
   hosts.set('parent', { sessionFilePath: 'C:\\proj\\parent.jsonl', prompt: async () => ({ ok: true, error: null }) })
   return { service, events, created, prompts }
 }
@@ -94,5 +100,63 @@ describe('HandoffService', () => {
     const { service, created } = makeService()
     await service.handle('ghost', PARENT, SIGNAL)
     expect(created).toEqual([])
+  })
+
+  it('notifies onCreated before the child prompt and skips it when create does not happen', async () => {
+    const order: string[] = []
+    const { service } = makeService({
+      onCreated: (parent, child) => order.push(`${parent}->${child}`),
+      onPrompt: () => order.push('prompt')
+    })
+    await service.handle('parent', PARENT, SIGNAL)
+    expect(order).toEqual(['parent->child-1', 'prompt'])
+
+    const missed: string[] = []
+    const missing = makeService({ onCreated: () => missed.push('created') })
+    await missing.service.handle('parent', PARENT, { ...SIGNAL, project: 'missing' })
+    await missing.service.handle('ghost', PARENT, SIGNAL)
+    expect(missed).toEqual([])
+  })
+})
+
+function trackApply(): { apply: HandoffToggleApply; calls: string[] } {
+  const calls: string[] = []
+  const apply: HandoffToggleApply = {
+    setTelegram: (hostId, enabled) => calls.push(`tg ${hostId} ${enabled}`),
+    setShared: (hostId, shared) => calls.push(`sh ${hostId} ${shared}`),
+    pushStatus: (hostId) => calls.push(`status ${hostId}`),
+    persist: (file, toggles) => calls.push(`persist ${file} ${toggles.telegram} ${toggles.shared}`),
+    defer: (hostId) => calls.push(`defer ${hostId}`)
+  }
+  return { apply, calls }
+}
+
+describe('copyHandoffToggles', () => {
+  it('copies only enabled toggles and persists when the session file is already known', () => {
+    const off = trackApply()
+    copyHandoffToggles({ telegram: false, shared: false }, 'child', null, off.apply)
+    copyHandoffToggles(null, 'child', 'file', off.apply)
+    expect(off.calls).toEqual([])
+
+    const telegram = trackApply()
+    copyHandoffToggles({ telegram: true, shared: false }, 'child', null, telegram.apply)
+    expect(telegram.calls).toEqual(['tg child true', 'status child', 'defer child'])
+
+    const shared = trackApply()
+    copyHandoffToggles({ telegram: false, shared: true }, 'child', 'C:\\child.jsonl', shared.apply)
+    expect(shared.calls).toEqual(['sh child true', 'status child', 'persist C:\\child.jsonl false true'])
+  })
+})
+
+describe('flushHandoffToggles', () => {
+  it('persists a pending host once and ignores hosts that were not deferred', () => {
+    const pending = new Set(['child'])
+    const persisted: HandoffToggleCopy[] = []
+    expect(flushHandoffToggles(pending, 'other', 'file', { telegram: true, shared: true }, (_file, toggles) => persisted.push(toggles))).toBe(false)
+    expect(flushHandoffToggles(pending, 'child', 'file', { telegram: true, shared: false }, (_file, toggles) => persisted.push(toggles))).toBe(true)
+    expect(persisted).toEqual([{ telegram: true, shared: false }])
+    expect(pending.size).toBe(0)
+    expect(flushHandoffToggles(new Set(['child']), 'child', 'file', { telegram: false, shared: false }, () => persisted.push({ telegram: true, shared: true }))).toBe(true)
+    expect(persisted).toEqual([{ telegram: true, shared: false }])
   })
 })

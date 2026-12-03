@@ -184,6 +184,27 @@ export function mergeSessionToggles(value: unknown): Record<string, SessionToggl
   return out
 }
 
+/** Patch one session. Both false drops the key. The patched key stays within SESSION_TOGGLES_MAX. */
+export function patchSessionToggles(
+  current: Record<string, SessionToggles>,
+  sessionFile: string,
+  patch: Partial<SessionToggles>
+): Record<string, SessionToggles> {
+  const prev = current[sessionFile] ?? { telegram: false, shared: false }
+  const merged: SessionToggles = {
+    telegram: patch.telegram ?? prev.telegram,
+    shared: patch.shared ?? prev.shared
+  }
+  const next: Record<string, SessionToggles> = {}
+  if (merged.telegram || merged.shared) next[sessionFile] = merged
+  for (const [key, value] of Object.entries(current)) {
+    if (key === sessionFile) continue
+    if (Object.keys(next).length >= SESSION_TOGGLES_MAX) break
+    next[key] = value
+  }
+  return next
+}
+
 /** Лимит активных петель в настройках (санитайзер). */
 export const LOOPS_MAX = 50
 

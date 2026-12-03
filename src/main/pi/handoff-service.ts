@@ -15,12 +15,53 @@ export function resolveHandoffProject(projects: ProjectEntry[], name: string): P
   return projects.find((p) => dir(p) === query) ?? projects.find((p) => dir(p).endsWith(`/${query}`)) ?? null
 }
 
+export interface HandoffToggleCopy {
+  telegram: boolean
+  shared: boolean
+}
+
+export interface HandoffToggleApply {
+  setTelegram: (hostId: string, enabled: boolean) => void
+  setShared: (hostId: string, shared: boolean) => void
+  pushStatus: (hostId: string) => void
+  persist: (sessionFile: string, toggles: HandoffToggleCopy) => void
+  defer: (hostId: string) => void
+}
+
+export function copyHandoffToggles(
+  parent: HandoffToggleCopy | null,
+  createdHostId: string,
+  sessionFile: string | null,
+  apply: HandoffToggleApply
+): void {
+  if (parent === null || (!parent.telegram && !parent.shared)) return
+  const toggles = { telegram: parent.telegram, shared: parent.shared }
+  if (toggles.telegram) apply.setTelegram(createdHostId, true)
+  if (toggles.shared) apply.setShared(createdHostId, true)
+  apply.pushStatus(createdHostId)
+  if (sessionFile !== null) apply.persist(sessionFile, toggles)
+  else apply.defer(createdHostId)
+}
+
+export function flushHandoffToggles(
+  pending: Set<string>,
+  hostId: string,
+  sessionFile: string,
+  toggles: HandoffToggleCopy,
+  persist: (sessionFile: string, toggles: HandoffToggleCopy) => void
+): boolean {
+  if (!pending.delete(hostId)) return false
+  if (toggles.telegram || toggles.shared) persist(sessionFile, toggles)
+  return true
+}
+
 export class HandoffService {
   constructor(
     private readonly piHost: PiHost,
     private readonly getProjects: () => ProjectEntry[],
     /** События в renderer: notify об ошибках — в родительскую сессию, handoff_created — в новую. */
-    private readonly emit: (hostId: string, event: UiEvent) => void
+    private readonly emit: (hostId: string, event: UiEvent) => void,
+    private readonly onCreated?: (parentHostId: string, createdHostId: string) => void
   ) {}
 
   /** Fire-and-forget: ошибки уходят notify в родительскую сессию. Промис возвращается для тестов. */
@@ -53,6 +94,7 @@ export class HandoffService {
       thinkingLevel: signal.thinkingLevel,
       parentSessionFile
     })
+    this.onCreated?.(parentHostId, created.id)
     this.emit(created.id, { type: 'handoff_created', project })
     const result = await created.prompt(signal.prompt)
     if (!result.ok) {

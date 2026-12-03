@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SettingsService, DEFAULT_SETTINGS, mergeExpandedProjects, mergeLoops, mergeOpenSessionTabs, mergeTerminalTabs } from '../src/main/settings/settings'
+import { SettingsService, DEFAULT_SETTINGS, mergeExpandedProjects, mergeLoops, mergeOpenSessionTabs, mergeTerminalTabs, patchSessionToggles, SESSION_TOGGLES_MAX } from '../src/main/settings/settings'
 
 async function tempSettings(initial: unknown): Promise<SettingsService> {
   const dir = await fs.mkdtemp(join(tmpdir(), 'piwright-settings-'))
@@ -160,5 +160,24 @@ describe('SettingsService (projects + РјРёРіСЂР°С†РёСЏ)', () =>
     ])
     expect(mergeLoops(null)).toEqual([])
     expect(mergeLoops('x')).toEqual([])
+  })
+})
+
+describe('patchSessionToggles', () => {
+  it('merges one flag and drops the key when both are false', () => {
+    const current = { a: { telegram: true, shared: true } }
+    expect(patchSessionToggles(current, 'a', { shared: false })).toEqual({ a: { telegram: true, shared: false } })
+    expect(patchSessionToggles(current, 'a', { telegram: false, shared: false })).toEqual({})
+    expect(current.a).toEqual({ telegram: true, shared: true })
+  })
+
+  it('keeps the patched key when the map is at the cap', () => {
+    const current: Record<string, { telegram: boolean; shared: boolean }> = {}
+    for (let i = 0; i < SESSION_TOGGLES_MAX; i++) current[`f${i}`] = { telegram: true, shared: false }
+    const next = patchSessionToggles(current, 'new', { shared: true })
+    expect(next['new']).toEqual({ telegram: false, shared: true })
+    expect(Object.keys(next)).toHaveLength(SESSION_TOGGLES_MAX)
+    expect(next['f0']).toEqual({ telegram: true, shared: false })
+    expect(next[`f${SESSION_TOGGLES_MAX - 1}`]).toBeUndefined()
   })
 })
