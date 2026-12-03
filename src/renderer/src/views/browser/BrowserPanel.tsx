@@ -8,6 +8,7 @@ import { useBrowserStore } from '../../stores/browser'
 import { persistPanel } from '../../stores/panels-prefs'
 import { useT } from '../../lib/i18n'
 import { confirmDialog } from '../../components/ConfirmDialog'
+import { DrawOverlay, type DrawSession } from '../../components/DrawOverlay'
 import { projectKey, useSessionsStore } from '../../stores/sessions'
 import { useCenterProject } from '../../stores/tabs'
 import type { BrowserHistoryEntry, BrowserImportSource, BrowserProfileInfo, BrowserSuggestion } from '../../../../shared/ipc-contracts'
@@ -59,6 +60,9 @@ export function BrowserPanel(): React.JSX.Element {
   const [importSources, setImportSources] = useState<BrowserImportSource[] | null>(null)
   const [importStatus, setImportStatus] = useState<string | null>(null)
   const [zoomOpen, setZoomOpen] = useState(false)
+  const [drawBusy, setDrawBusy] = useState(false)
+  const [drawError, setDrawError] = useState<string | null>(null)
+  const [draw, setDraw] = useState<DrawSession | null>(null)
   const areaRef = useRef<HTMLDivElement>(null)
   const devToolsAreaRef = useRef<HTMLDivElement>(null)
   const rafRef = useRef<number | null>(null)
@@ -295,6 +299,35 @@ export function BrowserPanel(): React.JSX.Element {
     await window.piwright.browserInspectSet(id, !on)
   }, [])
 
+  const closeDraw = useCallback((): void => {
+    const id = draw?.tabId ?? null
+    setDraw(null)
+    if (id !== null) {
+      void window.piwright.browserActivate(id).then(() => sendBounds(id))
+    }
+  }, [draw, sendBounds])
+
+  const startDraw = useCallback(async (): Promise<void> => {
+    const id = useBrowserStore.getState().activeId
+    if (id === null || drawBusy || draw !== null) return
+    setDrawBusy(true)
+    setDrawError(null)
+    const res = await window.piwright.browserCapture(id, null)
+    setDrawBusy(false)
+    if (!res.ok || res.width <= 0 || res.height <= 0) {
+      setDrawError(res.error ?? 'Screenshot failed')
+      return
+    }
+    await window.piwright.browserActivate(null)
+    setDraw({
+      tabId: id,
+      src: `data:image/png;base64,${res.data}`,
+      width: res.width,
+      height: res.height,
+      multiplier: res.multiplier > 0 ? res.multiplier : 1
+    })
+  }, [draw, drawBusy])
+
   // Пункты меню приложения (акселераторы живут в main, действие — к активному табу).
   useEffect(() => {
     const offZoom = window.piwright.onMenuBrowserZoom((action) => {
@@ -450,7 +483,7 @@ export function BrowserPanel(): React.JSX.Element {
   }
 
   return (
-    <aside className="git-panel db-panel" style={{ width }} data-testid="browser-panel">
+    <aside className="git-panel db-panel browser-panel" style={{ width }} data-testid="browser-panel">
       <div className="git-resizer" onMouseDown={startResize} />
       <div className="git-head">
         <span>{t('Browser')}</span>
@@ -694,6 +727,24 @@ export function BrowserPanel(): React.JSX.Element {
           </svg>
         </button>
         <button
+          className="icon browser-nav"
+          title={t('Draw')}
+          data-testid="browser-draw-btn"
+          disabled={active === null || drawBusy}
+          onClick={() => void startDraw()}
+        >
+          <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+            <path
+              d="M2.5 11.5l8.2-8.2a1.2 1.2 0 0 1 1.7 0l.3.3a1.2 1.2 0 0 1 0 1.7L4.5 13.5H2.5v-2z"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.3"
+              strokeLinejoin="round"
+            />
+            <path d="M9.2 4.8l2 2" fill="none" stroke="currentColor" strokeWidth="1.3" />
+          </svg>
+        </button>
+        <button
           className={`icon browser-nav${devToolsOpen ? ' active' : ''}`}
           title={t('Toggle DevTools')}
           data-testid="browser-devtools-btn"
@@ -918,6 +969,11 @@ export function BrowserPanel(): React.JSX.Element {
           {importStatus !== null && <div className="browser-profiles-status" data-testid="browser-import-status">{importStatus}</div>}
         </div>
       )}
+      {drawError !== null && (
+        <div className="browser-status error" data-testid="browser-draw-error">
+          <span className="browser-status-text">{drawError}</span>
+        </div>
+      )}
       {active !== null && active.loading && <div className="browser-progress" data-testid="browser-progress" />}
       {error !== null && error.tabId === activeId && (
         <div className="browser-status error" data-testid="browser-status">
@@ -934,6 +990,7 @@ export function BrowserPanel(): React.JSX.Element {
       <div className="browser-body" ref={areaRef} data-testid="browser-area">
         {active === null && !devToolsOpen && <div className="browser-empty">{t('No tabs yet — open one with the + button above')}</div>}
       </div>
+      {draw !== null && <DrawOverlay session={draw} project={project} onClose={closeDraw} />}
       {devToolsOpen && (
         <>
           <div className="browser-devtools-resizer" data-testid="browser-devtools-resizer" onMouseDown={startDevToolsResize} />

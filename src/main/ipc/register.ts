@@ -225,6 +225,7 @@ import {
   BROWSER_DEVTOOLS_TOGGLE_CHANNEL,
   BROWSER_SET_DEVTOOLS_BOUNDS_CHANNEL,
   BROWSER_INSPECT_SET_CHANNEL,
+  BROWSER_CAPTURE_CHANNEL,
   WORKTREE_CREATE_CHANNEL,
   WORKTREE_REMOVE_CHANNEL
 } from '../../shared/ipc-contracts'
@@ -242,6 +243,8 @@ import { KANBAN_DEFAULT_THEME_ID } from '../../shared/kanban-theme'
 import type { TerminalService } from '../terminal/terminal-service'
 import type { BrowserService } from '../browser/browser-service'
 import type { BrowserInspect } from '../browser/browser-inspect'
+import type { BrowserDraw } from '../browser/browser-draw'
+import type { BrowserCaptureClip } from '../../shared/ipc-contracts'
 import type { BrowserHistoryStore } from '../browser/browser-history'
 import type { BrowserZoomStore } from '../browser/browser-zoom'
 import { rankSuggestions } from '../browser/suggest'
@@ -559,6 +562,20 @@ export interface IpcHost {
   chooseDirectory(defaultPath?: string): Promise<{ canceled: boolean; paths: string[] }>
 }
 
+function parseCaptureClip(value: unknown): BrowserCaptureClip | null | 'bad' {
+  if (value === null || value === undefined) return null
+  if (typeof value !== 'object' || Array.isArray(value)) return 'bad'
+  const raw = value as Record<string, unknown>
+  const x = raw['x']
+  const y = raw['y']
+  const width = raw['width']
+  const height = raw['height']
+  const scale = raw['scale']
+  if (![x, y, width, height, scale].every((n) => typeof n === 'number' && Number.isFinite(n))) return 'bad'
+  if ((width as number) <= 0 || (height as number) <= 0 || (scale as number) <= 0) return 'bad'
+  return { x: x as number, y: y as number, width: width as number, height: height as number, scale: scale as number }
+}
+
 export function registerIpc(
   router: RpcRouter,
   settings: SettingsService,
@@ -568,6 +585,7 @@ export function registerIpc(
   terminals: TerminalService,
   browser: BrowserService,
   browserInspect: BrowserInspect,
+  browserDraw: BrowserDraw,
   browserHistory: BrowserHistoryStore,
   browserProfiles: BrowserProfileStore,
   browserZoom: BrowserZoomStore,
@@ -2221,6 +2239,14 @@ export function registerIpc(
   router.handle(BROWSER_INSPECT_SET_CHANNEL, (id: unknown, on: unknown) => {
     if (typeof id !== 'string' || id.length === 0 || typeof on !== 'boolean') return { ok: false, error: 'Invalid request', on: null }
     return browserInspect.set(id, on)
+  })
+
+  router.handle(BROWSER_CAPTURE_CHANNEL, (id: unknown, clip: unknown) => {
+    const parsed = parseCaptureClip(clip)
+    if (typeof id !== 'string' || id.length === 0 || parsed === 'bad') {
+      return { ok: false, error: 'Invalid request', data: '', width: 0, height: 0, multiplier: 1 }
+    }
+    return browserDraw.capture(id, parsed)
   })
 
   router.handle(BROWSER_SET_DEVTOOLS_BOUNDS_CHANNEL, (rect: unknown) => {

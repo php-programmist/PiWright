@@ -39,6 +39,7 @@ import { BrowserProfileStore } from './browser/browser-profiles'
 import type { BrowserWindowLike } from './browser/browser-service'
 import { createBrowserCdp } from './browser/browser-cdp'
 import { createBrowserInspect, type BrowserInspect } from './browser/browser-inspect'
+import { createBrowserDraw } from './browser/browser-draw'
 import { syncBrowserMcp } from './browser/browser-mcp'
 import { getSshService, initSshService } from './ssh/ssh-service'
 import { DbSecretsService } from './db/db-secrets'
@@ -328,12 +329,13 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     browser: browserService,
     emitPick: (pick) => events.emit(BROWSER_INSPECT_PICK_CHANNEL, pick)
   })
+  const browserDraw = createBrowserDraw({ cdp: browserCdp, browser: browserService })
   browserCdp.onAgentCommand((tabId) => {
     events.emit(BROWSER_AGENT_ACTIVITY_CHANNEL, { tabId })
   })
   browserCdp.applyEnabled(settings.get().browserEnabled)
   const httpService = new HttpService(() => settings.get(), (url) => host.ipc.openExternal(url))
-  registerIpc(router, settings, piHost, gitService, fileService, terminalService, browserService, browserInspect, browserHistory, browserProfiles, browserZoom, loopController, kanbanService, kanbanThemes, dbService, httpService, host.ipc, {
+  registerIpc(router, settings, piHost, gitService, fileService, terminalService, browserService, browserInspect, browserDraw, browserHistory, browserProfiles, browserZoom, loopController, kanbanService, kanbanThemes, dbService, httpService, host.ipc, {
     tokenStore,
     bridge,
     deploy: deployService,

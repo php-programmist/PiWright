@@ -1055,6 +1055,25 @@ export interface BrowserInspectPick {
   grab: BrowserElementGrab
 }
 
+/** CDP Page.captureScreenshot clip. CSS pixels; scale 1 keeps viewport resolution. */
+export interface BrowserCaptureClip {
+  x: number
+  y: number
+  width: number
+  height: number
+  scale: number
+}
+
+/** Viewport PNG. multiplier = image pixels / CSS viewport width (DPR and zoom together). */
+export interface BrowserCaptureResult {
+  ok: boolean
+  error: string | null
+  data: string
+  width: number
+  height: number
+  multiplier: number
+}
+
 /** Визит в журнале истории браузера (per-profile, новейшие первыми). */
 export interface BrowserHistoryEntry {
   url: string
@@ -1862,6 +1881,8 @@ export interface PiWrightApi {
   /** Turn element-pick mode on or off for a tab. */
   browserInspectSet(id: string, on: boolean): Promise<BrowserInspectResult>
   onBrowserInspectPick(cb: (pick: BrowserInspectPick) => void): () => void
+  /** Viewport PNG of a shown tab. clip null — full viewport; otherwise that CSS rect. */
+  browserCapture(id: string, clip?: BrowserCaptureClip | null): Promise<BrowserCaptureResult>
   /** Границы дока DevTools в координатах окна — fire-and-forget. */
   browserSetDevToolsBounds(rect: BrowserRect): void
   /** Список живых табов (после перезагрузки renderer'а табы в main остаются). */
@@ -2131,6 +2152,7 @@ export const BROWSER_DEVTOOLS_TOGGLE_CHANNEL = 'browser:devtools-toggle'
 export const BROWSER_SET_DEVTOOLS_BOUNDS_CHANNEL = 'browser:set-devtools-bounds'
 export const BROWSER_INSPECT_SET_CHANNEL = 'browser:inspect-set'
 export const BROWSER_INSPECT_PICK_CHANNEL = 'browser:inspect-pick'
+export const BROWSER_CAPTURE_CHANNEL = 'browser:capture'
 export const TERM_DATA_CHANNEL = 'term:data'
 export const TERM_EXIT_CHANNEL = 'term:exit'
 export const PI_EVENT_CHANNEL = 'pi:event'

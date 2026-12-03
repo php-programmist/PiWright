@@ -27,6 +27,7 @@ import { useT } from '../../lib/i18n'
 import { stopSession } from '../../lib/worktree-cleanup'
 import { formatCompactDuration } from '../../lib/duration'
 import { injectIntoPrompt, onPromptInject } from '../../lib/prompt-inject'
+import { onAttachmentInject } from '../../lib/attachment-inject'
 import { formatBrowserGrab } from '../../../../shared/browser-grab'
 import { sameProjectDir, splitWorktreeHostDir } from '../../../../shared/worktree'
 import { slashTokenOf, filterSlashCommands } from '../../../../shared/slash-commands'
@@ -655,17 +656,20 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
     activeHostRef.current = activeHostId ?? ''
   }, [activeHostId])
   const injectCaretRef = useRef<{ start: number; end: number } | null>(null)
+  const addAttachmentRef = useRef<(res: AttachmentResult) => void>(() => {})
   useEffect(() => {
     const offInject = onPromptInject((text) => {
       const ta = promptRef.current
       if (ta !== null) injectCaretRef.current = { start: ta.selectionStart, end: ta.selectionEnd }
       setInput((v) => `${v}${v.length > 0 && !v.endsWith(' ') ? ' ' : ''}${text} `)
     })
+    const offAttach = onAttachmentInject((res) => addAttachmentRef.current(res))
     const offPick = window.piwright.onBrowserInspectPick((msg) => {
       injectIntoPrompt(formatBrowserGrab(msg.grab))
     })
     return () => {
       offInject()
+      offAttach()
       offPick()
     }
   }, [])
@@ -927,6 +931,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
     }
     insertAttachmentRef(res.ref)
   }
+  addAttachmentRef.current = addAttachment
 
   const attachFile = async (): Promise<void> => {
     if (project === null) return

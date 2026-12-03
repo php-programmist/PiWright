@@ -237,6 +237,7 @@ import {
   BROWSER_SET_DEVTOOLS_BOUNDS_CHANNEL,
   BROWSER_INSPECT_SET_CHANNEL,
   BROWSER_INSPECT_PICK_CHANNEL,
+  BROWSER_CAPTURE_CHANNEL,
   APP_MENU_BROWSER_ZOOM_CHANNEL,
   APP_MENU_BROWSER_DEVTOOLS_CHANNEL,
   WORKTREE_CREATE_CHANNEL,
@@ -246,6 +247,7 @@ import type {
   BackendMode,
   BrowserAgentActivityMessage,
   BrowserEventMessage,
+  BrowserCaptureClip,
   BrowserInspectPick,
   BrowserRect,
   BrowserZoomAction,
@@ -522,6 +524,7 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     browserDevToolsToggle: (id: string) => invoke(BROWSER_DEVTOOLS_TOGGLE_CHANNEL, id),
     browserInspectSet: (id: string, on: boolean) => invoke(BROWSER_INSPECT_SET_CHANNEL, id, on),
     onBrowserInspectPick: (cb) => on<BrowserInspectPick>(transport, BROWSER_INSPECT_PICK_CHANNEL)(cb),
+    browserCapture: (id: string, clip?: BrowserCaptureClip | null) => invoke(BROWSER_CAPTURE_CHANNEL, id, clip ?? null),
     browserSetDevToolsBounds: (rect: BrowserRect) => {
       void invoke(BROWSER_SET_DEVTOOLS_BOUNDS_CHANNEL, rect).catch(() => {})
     },
