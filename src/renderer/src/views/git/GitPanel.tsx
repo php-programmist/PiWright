@@ -5,7 +5,7 @@ import { persistPanel } from '../../stores/panels-prefs'
 import { useLang, useT } from '../../lib/i18n'
 import { BADGE_CLASS } from '../../lib/git-file-class'
 import { confirmDialog } from '../../components/ConfirmDialog'
-import type { GitFileEntry, GitPushCommit, ProjectEntry, UiLanguage } from '../../../../shared/ipc-contracts'
+import type { GitFileEntry, ProjectEntry, UiLanguage } from '../../../../shared/ipc-contracts'
 
 export function baseName(path: string): string {
   const parts = path.split('/')
@@ -227,40 +227,6 @@ function ErrorBanner(): React.JSX.Element | null {
   )
 }
 
-/** Стрелка у кнопки Push: дропдаун с коммитами, которые уйдут при push (как стрелки
- *  ahead/behind у селектора веток в шапке). Пусто/скрыт — пушить нечего. */
-function PushCommitsButton({ commits, disabled }: { commits: GitPushCommit[]; disabled: boolean }): React.JSX.Element | null {
-  const t = useT()
-  const [open, setOpen] = useState(false)
-  if (commits.length === 0) return null
-  return (
-    <div className="push-commits-wrap">
-      <button
-        className="icon push-commits-toggle"
-        title={t('Commits to push ({count})', { count: commits.length })}
-        disabled={disabled}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
-          <path d="M8 12.5v-9M3.5 8 8 3.5 12.5 8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-        <span className="push-commits-count">{commits.length}</span>
-      </button>
-      {open && <div className="popup-overlay" onClick={() => setOpen(false)} />}
-      {open && (
-        <div className="push-commits-popup">
-          {commits.map((c) => (
-            <div key={c.hash} className="push-commit" title={`${c.hash} ${c.author}`}>
-              <span className="push-commit-hash">{c.hash.slice(0, 7)}</span>
-              <span className="push-commit-subject">{c.subject}</span>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  )
-}
-
 export function GitPanel(): React.JSX.Element {
   const project = useCenterProject()
   const width = useGitStore((s) => s.width)
@@ -313,7 +279,6 @@ export function GitPanel(): React.JSX.Element {
   const setMessage = useGitStore((s) => s.setMessage)
   const repos = useGitStore((s) => s.repos)
   const repo = useGitStore((s) => s.repo)
-  const pushCommits = useGitStore((s) => s.pushCommits)
   const entries = useMemo(() => status?.entries ?? [], [status])
   const staged = useMemo(() => entries.filter((e) => e.index !== '.'), [entries])
   const changes = useMemo(() => entries.filter((e) => e.worktree !== '.' || e.untracked), [entries])
@@ -570,8 +535,7 @@ export function GitPanel(): React.JSX.Element {
                 >
                   {amend ? t('Amend') : t('Commit')}
                 </button>
-                <button className="push" disabled={busy} onClick={() => void push(project)}>Push</button>
-                <PushCommitsButton commits={pushCommits} disabled={busy} />
+                <button className="push" title="Ctrl+Shift+K" disabled={busy} onClick={() => void push(project)}>Push</button>
               </div>
             </div>
           </>

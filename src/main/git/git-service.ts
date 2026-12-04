@@ -23,7 +23,8 @@ import type {
   GitMessageResult,
   GitOpResult,
   GitPushCommit,
-  GitPushCommitsResult,
+  GitPushPreviewResult,
+  GitPushTag,
   GitRepoInfo,
   GitReposResult,
   GitStatusResult,
@@ -77,6 +78,52 @@ function errorOf(result: ExecResult, args: string[]): string {
 }
 
 const OK: GitOpResult = { ok: true, error: null }
+
+function isSafeTagName(name: string): boolean {
+  if (name.length === 0 || name.length > 250) return false
+  if (name.startsWith('-') || name.startsWith('/') || name.endsWith('/') || name.endsWith('.')) return false
+  if (name.includes('..') || name.includes('@{') || name.includes('//') || name.endsWith('.lock')) return false
+  if (/[\s~^:?*\[\\]/.test(name)) return false
+  return name.split('/').every((part) => part.length > 0 && !part.startsWith('.') && !part.endsWith('.lock'))
+}
+
+function tagRefspecs(tags: string[]): string[] | { error: string } {
+  const specs: string[] = []
+  const seen = new Set<string>()
+  for (const raw of tags) {
+    const name = raw.trim()
+    if (!isSafeTagName(name)) return { error: `Invalid tag name: ${name}` }
+    if (seen.has(name)) continue
+    seen.add(name)
+    specs.push(`refs/tags/${name}:refs/tags/${name}`)
+  }
+  return specs
+}
+
+function forceArgs(forceWithLease: boolean, leaf: string, scopeToLeaf: boolean): string[] {
+  if (!forceWithLease) return []
+  if (!scopeToLeaf) return ['--force-with-lease']
+  return [`--force-with-lease=refs/heads/${leaf}`]
+}
+
+function parsePushTags(stdout: string): GitPushTag[] {
+  const tags: GitPushTag[] = []
+  const seen = new Set<string>()
+  for (const record of stdout.split('\x1e')) {
+    const trimmed = record.trim()
+    if (trimmed.length === 0) continue
+    const [hashRaw, deco = ''] = trimmed.split('\x1f')
+    const hash = hashRaw?.trim() ?? ''
+    if (hash.length === 0) continue
+    for (const match of deco.matchAll(/(?:^|,\s*)tag:\s*([^,]+)/g)) {
+      const name = match[1]?.trim() ?? ''
+      if (name.length === 0 || seen.has(name)) continue
+      seen.add(name)
+      tags.push({ name, hash })
+    }
+  }
+  return tags
+}
 
 /** Результат синка worktree-ветки с базовой (worktreeMergeBase). */
 export interface WorktreeSyncResult {
@@ -399,48 +446,100 @@ export class GitService {
     return { ok: true, error: null, message: result.stdout.replace(/\n+$/, '') }
   }
 
-  async push(project: ProjectEntry, repo?: string): Promise<GitOpResult> {
+  async push(project: ProjectEntry, repo?: string, tags: string[] = []): Promise<GitOpResult> {
     const cwd = this.repoCwd(project, repo)
+    const specs = tagRefspecs(tags)
+    if (!Array.isArray(specs)) return { ok: false, error: specs.error }
     const upstream = await this.run(project, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], GIT_TIMEOUT_MS, cwd)
-    const args = upstream.code === 0 ? ['push'] : ['push', '-u', 'origin', 'HEAD']
+    let args: string[]
+    if (specs.length === 0) {
+      args = upstream.code === 0 ? ['push'] : ['push', '-u', 'origin', 'HEAD']
+    } else if (upstream.code === 0) {
+      const full = upstream.stdout.trim()
+      const slash = full.indexOf('/')
+      const remote = slash > 0 ? full.slice(0, slash) : 'origin'
+      const leaf = slash > 0 ? full.slice(slash + 1) : full
+      args = ['push', remote, `HEAD:${leaf}`, ...specs]
+    } else {
+      args = ['push', '-u', 'origin', 'HEAD', ...specs]
+    }
     const result = await this.run(project, args, PUSH_TIMEOUT_MS, cwd)
     return result.code === 0 ? OK : { ok: false, error: errorOf(result, args) }
   }
 
-  /** Коммиты, которые уйдут при push выбранного репозитория: вперёд upstream; upstream нет —
-   *  вся текущая ветка (push -u origin HEAD запушит её целиком). Кап 100 — дропдаун у Push. */
-  async pushCommits(project: ProjectEntry, repo?: string): Promise<GitPushCommitsResult> {
+  /** Commits and tags a push of `branch` (or HEAD) would send. Tags point at commits in that
+   *  same range. No upstream — the whole branch, matching `push -u origin`. Commit rows cap at 100. */
+  async pushPreview(project: ProjectEntry, branch?: string, repo?: string): Promise<GitPushPreviewResult> {
+    const empty = { commits: [] as GitPushCommit[], tags: [] as GitPushTag[], upstream: null, commitCount: 0 }
+    const name = branch?.trim() ?? ''
+    if (name.length > 0 && (/\s/.test(name) || name.startsWith('-'))) {
+      return { ok: false, error: 'Invalid branch name', ...empty }
+    }
     const cwd = this.repoCwd(project, repo)
+    const target = name.length > 0 ? name : 'HEAD'
+    const upstream = await this.run(
+      project,
+      ['rev-parse', '--abbrev-ref', '--symbolic-full-name', `${target}@{u}`],
+      GIT_TIMEOUT_MS,
+      cwd
+    )
+    const upstreamName = upstream.code === 0 ? upstream.stdout.trim() : ''
+    const hasUpstream = upstreamName.length > 0
+    const range = hasUpstream ? `${target}@{u}..${target}` : target
     const pretty = '--pretty=format:%H%x1f%an%x1f%at%x1f%s%x1f%P%x1f%D%x1e'
-    let result = await this.run(project, ['log', '-n', '100', '@{u}..HEAD', pretty], GIT_TIMEOUT_MS, cwd)
-    if (result.code !== 0) result = await this.run(project, ['log', '-n', '100', 'HEAD', pretty], GIT_TIMEOUT_MS, cwd)
-    if (result.code !== 0) return { ok: false, error: errorOf(result, ['log']), commits: [] }
-    const commits: GitPushCommit[] = parseLogRich(result.stdout).map(({ hash, subject, author, date }) => ({
-      hash,
-      subject,
-      author,
-      date
-    }))
-    return { ok: true, error: null, commits }
+    const [log, deco, count] = await Promise.all([
+      this.run(project, ['log', '-n', '100', range, pretty], GIT_TIMEOUT_MS, cwd),
+      this.run(
+        project,
+        ['log', range, '--decorate=short', '--simplify-by-decoration', '--pretty=format:%H%x1f%D%x1e'],
+        GIT_TIMEOUT_MS,
+        cwd
+      ),
+      this.run(project, ['rev-list', '--count', range], GIT_TIMEOUT_MS, cwd)
+    ])
+    if (log.code !== 0) return { ok: false, error: errorOf(log, ['log']), ...empty }
+    const commits = parseLogRich(log.stdout).map(({ hash, subject, author, date }) => ({ hash, subject, author, date }))
+    const parsedCount = count.code === 0 ? Number.parseInt(count.stdout.trim(), 10) : commits.length
+    return {
+      ok: true,
+      error: null,
+      commits,
+      tags: deco.code === 0 ? parsePushTags(deco.stdout) : [],
+      upstream: hasUpstream ? upstreamName : null,
+      commitCount: Number.isFinite(parsedCount) ? parsedCount : commits.length
+    }
   }
 
   /** Push конкретной ветки: с upstream — `push <remote> <branch>:<leaf>`, без — `push -u origin <branch>`.
-   *  Работает и для не текущей ветки. */
-  async pushBranch(project: ProjectEntry, branch: string, forceWithLease: boolean, repo?: string): Promise<GitOpResult> {
+   *  Работает и для не текущей ветки. `tags` — дополнительные refspec тегов; force-with-lease
+   *  тогда только на ветку, чтобы не перезаписать теги. */
+  async pushBranch(
+    project: ProjectEntry,
+    branch: string,
+    forceWithLease: boolean,
+    repo?: string,
+    tags: string[] = []
+  ): Promise<GitOpResult> {
     const name = branch.trim()
     if (name.length === 0 || /\s/.test(name)) return { ok: false, error: 'Invalid branch name' }
+    const specs = tagRefspecs(tags)
+    if (!Array.isArray(specs)) return { ok: false, error: specs.error }
     const cwd = this.repoCwd(project, repo)
-    const force = forceWithLease ? ['--force-with-lease'] : []
-    const upstream = await this.run(project, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', `${name}@{u}`], GIT_TIMEOUT_MS, cwd)
+    const upstream = await this.run(
+      project,
+      ['rev-parse', '--abbrev-ref', '--symbolic-full-name', `${name}@{u}`],
+      GIT_TIMEOUT_MS,
+      cwd
+    )
     let args: string[]
     if (upstream.code === 0) {
       const full = upstream.stdout.trim()
       const slash = full.indexOf('/')
       const remote = slash > 0 ? full.slice(0, slash) : 'origin'
       const leaf = slash > 0 ? full.slice(slash + 1) : full
-      args = ['push', remote, `${name}:${leaf}`, ...force]
+      args = ['push', remote, `${name}:${leaf}`, ...forceArgs(forceWithLease, leaf, specs.length > 0), ...specs]
     } else {
-      args = ['push', '-u', 'origin', name, ...force]
+      args = ['push', '-u', 'origin', name, ...forceArgs(forceWithLease, name, specs.length > 0), ...specs]
     }
     const result = await this.run(project, args, PUSH_TIMEOUT_MS, cwd)
     return result.code === 0 ? OK : { ok: false, error: errorOf(result, args) }

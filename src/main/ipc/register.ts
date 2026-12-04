@@ -43,7 +43,7 @@ import {
   GIT_CONFLICT_CONTINUE_CHANNEL,
   GIT_CONFLICT_ABORT_CHANNEL,
   GIT_REBASE_CHANNEL,
-  GIT_PUSH_COMMITS_CHANNEL,
+  GIT_PUSH_PREVIEW_CHANNEL,
   GIT_CHECKOUT_REBASE_CHANNEL,
   GIT_BRANCH_RENAME_CHANNEL,
   GIT_CHECKOUT_CHANNEL,
@@ -497,6 +497,15 @@ function parseRepo(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length === 0) return undefined
   return /^[^\\/]{1,128}$/.test(value) && value !== '.' && value !== '..' ? value : undefined
 }
+
+function parseTagList(value: unknown): string[] | null {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value) || value.length > 500) return null
+  if (!value.every((item) => typeof item === 'string')) return null
+  return value
+}
+
+const EMPTY_PUSH_PREVIEW = { ok: false, error: 'Invalid request', commits: [], tags: [], upstream: null, commitCount: 0 }
 
 function isProfileId(value: unknown): value is TerminalProfileId {
   return typeof value === 'string' && TERMINAL_PROFILE_IDS.includes(value as TerminalProfileId)
@@ -1481,21 +1490,26 @@ export function registerIpc(
     return git.headMessage(project, parseRepo(repo))
   })
 
-  router.handle(GIT_PUSH_CHANNEL, async (project: unknown, repo: unknown) => {
+  router.handle(GIT_PUSH_CHANNEL, async (project: unknown, repo: unknown, tags: unknown) => {
     if (!isProjectEntry(project)) return { ok: false, error: 'Invalid project' }
-    return git.push(project, parseRepo(repo))
+    const parsed = parseTagList(tags)
+    if (parsed === null) return { ok: false, error: 'Invalid request' }
+    return git.push(project, parseRepo(repo), parsed)
   })
 
-  router.handle(GIT_PUSH_COMMITS_CHANNEL, async (project: unknown, repo: unknown) => {
-    if (!isProjectEntry(project)) return { ok: false, error: 'Invalid project', commits: [] }
-    return git.pushCommits(project, parseRepo(repo))
+  router.handle(GIT_PUSH_PREVIEW_CHANNEL, async (project: unknown, branch: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return { ...EMPTY_PUSH_PREVIEW, error: 'Invalid project' }
+    if (branch !== null && typeof branch !== 'string') return EMPTY_PUSH_PREVIEW
+    return git.pushPreview(project, typeof branch === 'string' && branch.length > 0 ? branch : undefined, parseRepo(repo))
   })
 
-  router.handle(GIT_PUSH_BRANCH_CHANNEL, async (project: unknown, branch: unknown, forceWithLease: unknown, repo: unknown) => {
+  router.handle(GIT_PUSH_BRANCH_CHANNEL, async (project: unknown, branch: unknown, forceWithLease: unknown, repo: unknown, tags: unknown) => {
     if (!isProjectEntry(project) || typeof branch !== 'string' || typeof forceWithLease !== 'boolean') {
       return { ok: false, error: 'Invalid request' }
     }
-    return git.pushBranch(project, branch, forceWithLease, parseRepo(repo))
+    const parsed = parseTagList(tags)
+    if (parsed === null) return { ok: false, error: 'Invalid request' }
+    return git.pushBranch(project, branch, forceWithLease, parseRepo(repo), parsed)
   })
 
   router.handle(GIT_PULL_BRANCH_CHANNEL, async (project: unknown, branch: unknown, mode: unknown, repo: unknown) => {

@@ -35,6 +35,7 @@ import { ConfirmDialogHost, confirmDialog } from './components/ConfirmDialog'
 import { CheckoutProblemDialog } from './components/CheckoutProblemDialog'
 import { RenameDialogHost } from './components/RenameDialog'
 import { ResolveConflictsDialog } from './components/ResolveConflictsDialog'
+import { PushDialog } from './components/PushDialog'
 import { TabSwitcherHost } from './components/TabSwitcher'
 import { SearchEverywhereHost } from './components/SearchEverywhere'
 import { useChatStore, atBottomMap } from './stores/chat'
@@ -479,6 +480,7 @@ export function App(): React.JSX.Element {
       <ConfirmDialogHost />
       <CheckoutProblemDialog />
       <ResolveConflictsDialog />
+      <PushDialog />
       <RenameDialogHost />
       <TabSwitcherHost />
       <SearchEverywhereHost />

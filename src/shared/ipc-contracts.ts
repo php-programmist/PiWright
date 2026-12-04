@@ -677,7 +677,7 @@ export interface GitReposResult extends GitOpResult {
   repos: GitRepoInfo[]
 }
 
-/** Коммит, ожидающий push (вперёд upstream; при отсутствии upstream — вся текущая ветка). */
+/** Коммит, ожидающий push (вперёд upstream; при отсутствии upstream — вся ветка). */
 export interface GitPushCommit {
   hash: string
   subject: string
@@ -685,9 +685,20 @@ export interface GitPushCommit {
   date: number
 }
 
-/** Список коммитов, которые уйдут при push выбранного репозитория. */
-export interface GitPushCommitsResult extends GitOpResult {
+/** Тег на коммите из диапазона push. */
+export interface GitPushTag {
+  name: string
+  hash: string
+}
+
+/** Что уйдёт при push ветки: коммиты (кап 100), теги на них, upstream. */
+export interface GitPushPreviewResult extends GitOpResult {
   commits: GitPushCommit[]
+  tags: GitPushTag[]
+  /** `origin/main`; null — upstream нет, push создаст `origin/<ветка>`. */
+  upstream: string | null
+  /** Всего коммитов в диапазоне; `commits` обрезан до 100. */
+  commitCount: number
 }
 
 /** Состояние sequencer'а git: rebase (REBASE_HEAD) или merge (MERGE_HEAD) в процессе. */
@@ -1702,18 +1713,18 @@ export interface PiWrightApi {
   gitCommit(project: ProjectEntry, message: string, amend?: boolean, repo?: string): Promise<GitOpResult>
   /** Сообщение HEAD-коммита (для префилла при amend); repo — вложенный репозиторий. */
   gitHeadMessage(project: ProjectEntry, repo?: string): Promise<GitMessageResult>
-  /** Push выбранного репозитория (repo — '' корень / вложенный репозиторий). */
-  gitPush(project: ProjectEntry, repo?: string): Promise<GitOpResult>
-  /** Push конкретной ветки в её upstream (нет upstream — `push -u origin <branch>`); forceWithLease — `--force-with-lease`; repo — вложенный репозиторий. */
-  gitPushBranch(project: ProjectEntry, branch: string, forceWithLease: boolean, repo?: string): Promise<GitOpResult>
+  /** Push текущей ветки (repo — '' корень / вложенный). `tags` — отправить эти теги тем же push. */
+  gitPush(project: ProjectEntry, repo?: string, tags?: string[]): Promise<GitOpResult>
+  /** Push конкретной ветки в её upstream (нет upstream — `push -u origin <branch>`); forceWithLease — `--force-with-lease`; repo — вложенный репозиторий. `tags` — теги тем же push (lease только на ветку). */
+  gitPushBranch(project: ProjectEntry, branch: string, forceWithLease: boolean, repo?: string, tags?: string[]): Promise<GitOpResult>
   /** Pull ветки: rebase/merge — только для текущей (`git pull`), ff — fast-forward апдейт не текущей (`fetch . <upstream>:<branch>`); repo — вложенный репозиторий. */
   gitPullBranch(project: ProjectEntry, branch: string, mode: 'rebase' | 'merge' | 'ff', repo?: string): Promise<GitOpResult>
   /** Ahead/behind по всем локальным веткам (для стрелок в селекторе веток); repo — вложенный репозиторий. */
   gitBranchSync(project: ProjectEntry, repo?: string): Promise<GitBranchSyncResult>
   /** `git fetch --quiet` — обновить remote-tracking ref'ы (ahead/behind в статусе); repo — вложенный репозиторий. */
   gitFetch(project: ProjectEntry, repo?: string): Promise<GitOpResult>
-  /** Коммиты, которые уйдут при push выбранного репозитория (вперёд upstream; без upstream — вся текущая ветка). */
-  gitPushCommits(project: ProjectEntry, repo?: string): Promise<GitPushCommitsResult>
+  /** Коммиты и теги, которые уйдут при push ветки (без branch — HEAD). */
+  gitPushPreview(project: ProjectEntry, branch?: string, repo?: string): Promise<GitPushPreviewResult>
   gitLog(project: ProjectEntry, page?: number, filter?: GitLogFilter): Promise<GitLogResult>
   /** Репозитории проекта: сам проект (если корень — репозиторий) + вложенные (для селектора репо и фильтра истории). */
   gitRepos(project: ProjectEntry): Promise<GitReposResult>
@@ -2046,7 +2057,7 @@ export const GIT_CONFLICT_ABORT_CHANNEL = 'git:conflict-abort'
 export const GIT_REBASE_CHANNEL = 'git:rebase'
 export const GIT_CHECKOUT_REBASE_CHANNEL = 'git:checkout-rebase'
 export const GIT_GENERATE_MESSAGE_CHANNEL = 'git:generate-message'
-export const GIT_PUSH_COMMITS_CHANNEL = 'git:push-commits'
+export const GIT_PUSH_PREVIEW_CHANNEL = 'git:push-preview'
 export const WORKTREE_CREATE_CHANNEL = 'worktree:create'
 export const WORKTREE_REMOVE_CHANNEL = 'worktree:remove'
 export const FILES_LIST_CHANNEL = 'files:list'

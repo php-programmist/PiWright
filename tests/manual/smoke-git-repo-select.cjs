@@ -127,16 +127,15 @@ async function main() {
   const branchName = (await page.locator('.branch-toggle-name').textContent()) ?? ''
   check('header branch is selected repo branch', branchName === 'main', branchName)
 
-  // Дропдаун коммитов к push: spec на 1 коммит впереди upstream
-  const pushArrow = page.locator('.git-panel .push-commits-toggle')
-  await page.waitForSelector('.git-panel .push-commits-toggle', { timeout: 10000 })
-  check('push commits arrow visible', (await pushArrow.count()) === 1)
-  await pushArrow.click()
-  await page.waitForSelector('.push-commits-popup', { timeout: 5000 })
-  const popup = (await page.locator('.push-commit-subject').allTextContents()).join(' | ')
-  check('push popup lists ahead commit', popup.includes('spec-ahead-commit'), popup.slice(0, 120))
+  // Диалог push: spec на 1 коммит впереди upstream. Стрелка-превью убрана.
+  check('push commits arrow removed', (await page.locator('.git-panel .push-commits-toggle').count()) === 0)
+  await page.locator('.git-panel button.push').click()
+  await page.waitForSelector('.push-dialog .push-commit-subject', { timeout: 10000 })
+  const popup = (await page.locator('.push-dialog .push-commit-subject').allTextContents()).join(' | ')
+  check('push dialog lists ahead commit', popup.includes('spec-ahead-commit'), popup.slice(0, 120))
+  check('tag checkbox off', (await page.locator('.push-dialog-check input').isChecked()) === false)
   await page.keyboard.press('Escape')
-  await page.locator('.popup-overlay').click({ force: true }).catch(() => {})
+  await page.waitForSelector('.push-dialog', { state: 'detached', timeout: 5000 })
   await page.screenshot({ path: 'tests/manual/out-git-repo-select-1-spec.png' })
 
   // Персист выбора: reload → spec остаётся выбранным

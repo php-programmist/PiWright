@@ -2,7 +2,6 @@ import { create } from 'zustand'
 import type {
   GitBranchSync,
   GitCheckoutMode,
-  GitPushCommit,
   GitRepoInfo,
   GitSequencerState,
   GitStatus,
@@ -44,7 +43,7 @@ type GitData = Pick<
   | 'conflictOpen'
   | 'repos'
   | 'repo'
-  | 'pushCommits'
+  | 'pushDialog'
   | 'checkoutProblem'
 >
 
@@ -78,8 +77,8 @@ interface GitState {
   repos: GitRepoInfo[]
   /** Выбранный репозиторий: rel от корня проекта, '' — сам проект. Персистится в настройках проекта. */
   repo: string
-  /** Коммиты, которые уйдут при push выбранного репозитория (дропдаун у кнопки Push). */
-  pushCommits: GitPushCommit[]
+  /** Диалог push: ветка, которую подтвердили, но ещё не отправили. branch null — detached HEAD. */
+  pushDialog: { project: ProjectEntry; repo: string; branch: string | null; forceWithLease: boolean } | null
   /** Неблочный чекаут отклонён локальными изменениями — открыт диалог «Git Checkout Problem». */
   checkoutProblem: CheckoutProblemState | null
   setProject: (project: ProjectEntry | null) => void
@@ -102,8 +101,10 @@ interface GitState {
   /** Включить/выключить режим amend; включение префиллит поле сообщением HEAD. */
   setAmend: (project: ProjectEntry, value: boolean) => Promise<void>
   push: (project: ProjectEntry) => Promise<void>
-  /** Push конкретной ветки (кнопки в подменю селектора веток). */
+  /** Открыть диалог push конкретной ветки (кнопки в подменю селектора веток). */
   pushBranch: (project: ProjectEntry, branch: string, forceWithLease: boolean) => Promise<void>
+  /** Отправить то, что открыто в диалоге. `tags` — имена тегов из превью, если галка включена. */
+  confirmPush: (tags: string[]) => Promise<void>
   /** Pull ветки: rebase/merge — текущая, ff — не текущая. */
   pullBranch: (project: ProjectEntry, branch: string, mode: 'rebase' | 'merge' | 'ff') => Promise<void>
   /** Перебазировать текущую ветку на onto (пункт подменю ветки). */
@@ -156,7 +157,7 @@ function resetState(): GitData {
     conflictOpen: false,
     repos: [],
     repo: '',
-    pushCommits: [],
+    pushDialog: null,
     checkoutProblem: null
   }
 }
@@ -201,12 +202,11 @@ export const useGitStore = create<GitState>((set, get) => {
     if (get().repos.length === 0) await get().loadRepos(project)
     if (projectKey(project) !== get().projectKey) return
     const repo = get().repo.length > 0 ? get().repo : undefined
-    const [statusResult, branchesResult, syncResult, conflictResult, pushResult] = await Promise.all([
+    const [statusResult, branchesResult, syncResult, conflictResult] = await Promise.all([
       window.piwright.gitStatus(project, repo),
       window.piwright.gitBranches(project, false, repo),
       window.piwright.gitBranchSync(project, repo),
-      window.piwright.gitConflictState(project),
-      window.piwright.gitPushCommits(project, repo)
+      window.piwright.gitConflictState(project)
     ])
     set((state) => ({
       loading: false,
@@ -214,7 +214,6 @@ export const useGitStore = create<GitState>((set, get) => {
       error: statusResult.ok ? state.error : statusResult.error,
       branches: branchesResult.branches,
       branchSync: syncResult.ok ? syncResult.branches : state.branchSync,
-      pushCommits: pushResult.ok ? pushResult.commits : state.pushCommits,
       conflict:
         conflictResult.ok && conflictResult.state !== 'none'
           ? { state: conflictResult.state, repoRoot: conflictResult.repoRoot }
@@ -239,7 +238,7 @@ export const useGitStore = create<GitState>((set, get) => {
 
   setRepo: async (project, repo) => {
     if (projectKey(project) !== get().projectKey || get().repo === repo) return
-    set({ repo, status: null, selectedPath: null, diff: null, commitHash: null, pushCommits: [] })
+    set({ repo, status: null, selectedPath: null, diff: null, commitHash: null, pushDialog: null })
     // Персист в настройках проекта (переживает перезапуск; панель и шапка читают один стор).
     const sessions = useSessionsStore.getState()
     if (sessions.settings !== null) {
@@ -355,17 +354,42 @@ export const useGitStore = create<GitState>((set, get) => {
   },
 
   push: async (project) => {
-    set({ busy: true, error: null })
-    const result = await window.piwright.gitPush(project, get().repo.length > 0 ? get().repo : undefined)
-    set({ busy: false, error: result.ok ? null : result.error })
-    if (result.ok) await get().refresh(project)
+    const status = get().status
+    set({
+      error: null,
+      pushDialog: {
+        project,
+        repo: get().repo,
+        branch: status !== null && !status.detached ? status.branch : null,
+        forceWithLease: false
+      }
+    })
   },
 
   pushBranch: async (project, branch, forceWithLease) => {
+    set({
+      error: null,
+      pushDialog: { project, repo: get().repo, branch, forceWithLease }
+    })
+  },
+
+  confirmPush: async (tags) => {
+    const dialog = get().pushDialog
+    if (dialog === null) return
     set({ busy: true, error: null })
-    const result = await window.piwright.gitPushBranch(project, branch, forceWithLease, get().repo.length > 0 ? get().repo : undefined)
-    set({ busy: false, error: result.ok ? null : result.error })
-    if (result.ok) await get().refresh(project)
+    const repo = dialog.repo.length > 0 ? dialog.repo : undefined
+    const result =
+      dialog.branch === null
+        ? await window.piwright.gitPush(dialog.project, repo, tags)
+        : await window.piwright.gitPushBranch(dialog.project, dialog.branch, dialog.forceWithLease, repo, tags)
+    const stillOpen = get().pushDialog !== null
+    const sameProject = projectKey(dialog.project) === get().projectKey
+    set({
+      busy: false,
+      error: result.ok || !sameProject ? null : result.error,
+      pushDialog: result.ok || !stillOpen ? null : get().pushDialog
+    })
+    if (result.ok && sameProject) await get().refresh(dialog.project)
   },
 
   pullBranch: async (project, branch, mode) => {

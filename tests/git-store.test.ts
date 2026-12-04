@@ -18,6 +18,7 @@ interface FakeDeps {
 let deps: FakeDeps
 const setSettingsPatches: Partial<Settings>[] = []
 const statusRepos: Array<string | undefined> = []
+const pushes: unknown[][] = []
 
 function fakeApi(): void {
   ;(globalThis as unknown as { window: unknown }).window = {
@@ -35,7 +36,14 @@ function fakeApi(): void {
       gitBranches: async () => ({ ok: true, error: null, branches: ['main'] }),
       gitBranchSync: async () => ({ ok: true, error: null, branches: [] }),
       gitConflictState: async () => ({ ok: true, error: null, state: 'none', repoRoot: null }),
-      gitPushCommits: async () => ({ ok: true, error: null, commits: [] }),
+      gitPush: async (...args: unknown[]) => {
+        pushes.push(args)
+        return { ok: true, error: null }
+      },
+      gitPushBranch: async (...args: unknown[]) => {
+        pushes.push(['branch', ...args])
+        return { ok: true, error: null }
+      },
       setSettings: async (patch: Partial<Settings>) => {
         setSettingsPatches.push(patch)
         return { ...deps.settings, ...patch }
@@ -49,9 +57,10 @@ describe('git store repository selection', () => {
     deps = { repos: [], settings: { ...DEFAULT_SETTINGS, projectGitRepos: {} } }
     setSettingsPatches.length = 0
     statusRepos.length = 0
+    pushes.length = 0
     fakeApi()
     useSessionsStore.setState({ settings: deps.settings, setSettings: (s) => useSessionsStore.setState({ settings: s }) })
-    useGitStore.setState({ ...useGitStore.getState(), projectKey: key, repos: [], repo: '', pushCommits: [], status: null })
+    useGitStore.setState({ ...useGitStore.getState(), projectKey: key, repos: [], repo: '', pushDialog: null, status: null })
   })
 
   it('defaults to the root when the project root is a repository', async () => {
@@ -95,5 +104,27 @@ describe('git store repository selection', () => {
     expect(statusRepos[0]).toBe('spec')
     expect(setSettingsPatches.length).toBe(1)
     expect(setSettingsPatches[0]?.projectGitRepos?.[key]).toBe('spec')
+  })
+
+  it('push opens a dialog and confirmPush sends the branch with tags', async () => {
+    useGitStore.setState({
+      ...useGitStore.getState(),
+      status: { branch: 'dev', upstream: 'origin/dev', ahead: 2, behind: 0, detached: false, entries: [] },
+      repo: 'spec',
+      pushDialog: null
+    })
+    await useGitStore.getState().push(project)
+    expect(useGitStore.getState().pushDialog).toEqual({
+      project,
+      repo: 'spec',
+      branch: 'dev',
+      forceWithLease: false
+    })
+    await useGitStore.getState().confirmPush(['v1'])
+    expect(pushes).toEqual([['branch', project, 'dev', false, 'spec', ['v1']]])
+    expect(useGitStore.getState().pushDialog).toBeNull()
+
+    await useGitStore.getState().pushBranch(project, 'other', true)
+    expect(useGitStore.getState().pushDialog).toMatchObject({ branch: 'other', forceWithLease: true })
   })
 })

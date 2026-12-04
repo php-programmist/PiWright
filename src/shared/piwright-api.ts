@@ -56,7 +56,7 @@ import {
   GIT_FILE_DIFF_CHANNEL,
   GIT_GENERATE_MESSAGE_CHANNEL,
   GIT_LOG_CHANNEL,
-  GIT_PUSH_COMMITS_CHANNEL,
+  GIT_PUSH_PREVIEW_CHANNEL,
   GIT_REPOS_CHANNEL,
   GIT_PULL_BRANCH_CHANNEL,
   GIT_PUSH_BRANCH_CHANNEL,
@@ -380,10 +380,11 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     gitCommit: (project, message, amend, repo) =>
       invoke(GIT_COMMIT_CHANNEL, project, message, amend ?? false, repo ?? null),
     gitHeadMessage: (project, repo) => invoke(GIT_HEAD_MESSAGE_CHANNEL, project, repo ?? null),
-    gitPush: (project, repo) => invoke(GIT_PUSH_CHANNEL, project, repo ?? null),
-    gitPushCommits: (project, repo) => invoke(GIT_PUSH_COMMITS_CHANNEL, project, repo ?? null),
-    gitPushBranch: (project, branch, forceWithLease, repo) =>
-      invoke(GIT_PUSH_BRANCH_CHANNEL, project, branch, forceWithLease, repo ?? null),
+    gitPush: (project, repo, tags) => invoke(GIT_PUSH_CHANNEL, project, repo ?? null, tags ?? null),
+    gitPushPreview: (project, branch, repo) =>
+      invoke(GIT_PUSH_PREVIEW_CHANNEL, project, branch ?? null, repo ?? null),
+    gitPushBranch: (project, branch, forceWithLease, repo, tags) =>
+      invoke(GIT_PUSH_BRANCH_CHANNEL, project, branch, forceWithLease, repo ?? null, tags ?? null),
     gitPullBranch: (project, branch, mode, repo) =>
       invoke(GIT_PULL_BRANCH_CHANNEL, project, branch, mode, repo ?? null),
     gitBranchSync: (project, repo) => invoke(GIT_BRANCH_SYNC_CHANNEL, project, repo ?? null),
