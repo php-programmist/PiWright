@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type {
   ProjectEntry,
+  SavedTerminalTab,
   Settings,
   TerminalProfile,
   TerminalProfileId,
@@ -19,6 +20,7 @@ interface TermTab {
   label: string
   /** Юзерское имя вкладки (переименование); undefined — имя профиля. */
   customLabel?: string
+  serverId?: string
   dead: boolean
 }
 
@@ -45,7 +47,7 @@ interface TerminalState {
   toggleOpen: () => void
   setHeight: (height: number) => void
   /** Создаёт вкладку; возвращает id (null — ошибка). opts.persist=false — без записи в настройки (восстановление). */
-  spawn: (project: ProjectEntry, profileId?: TerminalProfileId, opts?: { persist?: boolean }) => Promise<string | null>
+  spawn: (project: ProjectEntry, profileId?: TerminalProfileId, opts?: { persist?: boolean; serverId?: string }) => Promise<string | null>
   close: (id: string) => Promise<void>
   activate: (id: string) => void
   /** Юзерское переименование вкладки; пустая строка — вернуть имя профиля. */
@@ -94,7 +96,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   spawn: async (project, profileId, opts) => {
     let result: Awaited<ReturnType<typeof window.piwright.termCreate>>
     try {
-      result = await window.piwright.termCreate(project, profileId ?? null)
+      result = await window.piwright.termCreate(project, profileId ?? null, opts?.serverId ?? null)
     } catch (e) {
       set({ error: e instanceof Error ? e.message : String(e) })
       return null
@@ -115,7 +117,16 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
       return {
         open: true,
         error: null,
-        terms: { ...state.terms, [info.id]: { id: info.id, profileId: info.profileId, label: info.label, dead: false } },
+        terms: {
+          ...state.terms,
+          [info.id]: {
+            id: info.id,
+            profileId: info.profileId,
+            label: info.label,
+            dead: false,
+            ...(info.serverId !== undefined ? { serverId: info.serverId } : {})
+          }
+        },
         projects: { ...state.projects, [key]: { ids: [...current.ids, info.id], activeId: info.id } }
       }
     })
@@ -178,7 +189,7 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const ids: string[] = []
     for (const saved of snapshot.tabs) {
       if (parentTabKey(project) !== get().projectKey) return
-      const id = await get().spawn(project, saved.profileId, { persist: false })
+      const id = await get().spawn(project, saved.profileId, { persist: false, serverId: saved.serverId })
       if (id === null) continue
       ids.push(id)
       if (saved.label !== undefined) {
@@ -216,7 +227,12 @@ function persistTabs(get: () => TerminalState): void {
   const current = state.projects[key]
   if (current === undefined) return
   const alive = current.ids.map((id) => state.terms[id]).filter((t) => t !== undefined && !t.dead)
-  const tabs = alive.map((t) => (t.customLabel !== undefined ? { profileId: t.profileId, label: t.customLabel } : { profileId: t.profileId }))
+  const tabs = alive.map((t) => {
+    const saved: SavedTerminalTab = { profileId: t.profileId }
+    if (t.serverId !== undefined) saved.serverId = t.serverId
+    if (t.customLabel !== undefined) saved.label = t.customLabel
+    return saved
+  })
   const activeIndex = current.activeId !== null ? alive.findIndex((t) => t.id === current.activeId) : -1
   const snapshot: TerminalTabsSnapshot = {
     tabs,

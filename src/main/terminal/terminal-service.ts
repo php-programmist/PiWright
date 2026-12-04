@@ -82,14 +82,28 @@ export class TerminalService {
     return { profiles: availableProfiles(project, avail), defaultProfileId: defaultProfileId(project.kind, avail) }
   }
 
-  async create(project: ProjectEntry, profileId: TerminalProfileId | null, avail: ProfileAvailability): Promise<TerminalInfo | null> {
+  async create(
+    project: ProjectEntry,
+    profileId: TerminalProfileId | null,
+    avail: ProfileAvailability,
+    sshTarget: { server: SshServerEntry; cwd: string } | null = null
+  ): Promise<TerminalInfo | null> {
     const id = profileId ?? defaultProfileId(project.kind, avail)
-    const label = availableProfiles(project, avail).find((p) => p.id === id)?.label ?? id
-    const info: TerminalInfo = { id: randomUUID(), profileId: id, label }
+    const target =
+      id === 'ssh'
+        ? (sshTarget ?? (project.kind === 'ssh' && avail.sshServer !== null ? { server: avail.sshServer, cwd: project.dir } : null))
+        : null
+    const label = target !== null ? target.server.name : (availableProfiles(project, avail).find((p) => p.id === id)?.label ?? id)
+    const info: TerminalInfo = {
+      id: randomUUID(),
+      profileId: id,
+      label,
+      ...(target !== null ? { serverId: target.server.id } : {})
+    }
     let pty: PtyLike
     if (id === 'ssh') {
-      if (project.kind !== 'ssh' || avail.sshServer === null || this.spawnSshPty === null) return null
-      pty = await this.spawnSshPty(avail.sshServer, project.dir)
+      if (target === null || this.spawnSshPty === null) return null
+      pty = await this.spawnSshPty(target.server, target.cwd)
     } else {
       const resolved = await resolveSpawn(project, id, avail)
       if (resolved === null) return null

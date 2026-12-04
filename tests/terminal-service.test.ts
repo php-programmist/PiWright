@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { TerminalService } from '../src/main/terminal/terminal-service'
-import type { PtySpawner } from '../src/main/terminal/terminal-service'
+import type { PtyLike, PtySpawner } from '../src/main/terminal/terminal-service'
 import type { ProfileAvailability } from '../src/main/terminal/profiles'
 import type { IPty } from 'node-pty'
-import type { ProjectEntry } from '../src/shared/ipc-contracts'
+import type { ProjectEntry, SshServerEntry } from '../src/shared/ipc-contracts'
 
 const AVAIL: ProfileAvailability = { gitBashPath: 'C:\\Git\\bin\\bash.exe', wslDistro: 'Ubuntu', sshServer: null }
 const NATIVE: ProjectEntry = { kind: 'native', dir: 'C:\\Projects\\demo' }
@@ -128,6 +128,33 @@ describe('TerminalService', () => {
     expect(exits).toEqual([{ id: info?.id, code: 3 }])
     service.input(info!.id, 'x')
     expect(created[0].pty.written).toEqual([])
+  })
+
+  it('opens the project SSH server in the project dir', async () => {
+    const server: SshServerEntry = { id: 'box', name: 'box', host: 'h', port: 22, user: 'u', auth: 'key' }
+    const calls: Array<{ id: string; cwd: string }> = []
+    const service = new TerminalService({ onData: () => {}, onExit: () => {} }, () => {
+      throw new Error('local')
+    }, async (s, cwd) => {
+      calls.push({ id: s.id, cwd })
+      return new FakePty() as unknown as PtyLike
+    })
+    const project: ProjectEntry = { kind: 'ssh', dir: '/srv/app', serverId: 'box' }
+    const info = await service.create(project, null, { ...AVAIL, sshServer: server })
+    expect(info).toMatchObject({ profileId: 'ssh', label: 'box', serverId: 'box' })
+    expect(calls).toEqual([{ id: 'box', cwd: '/srv/app' }])
+    const other: SshServerEntry = { id: 'vps', name: 'vps', host: 'v', port: 22, user: 'u', auth: 'agent' }
+    const picked = await service.create(NATIVE, 'ssh', AVAIL, { server: other, cwd: '/home/u' })
+    expect(picked).toMatchObject({ profileId: 'ssh', label: 'vps', serverId: 'vps' })
+    expect(calls[1]).toEqual({ id: 'vps', cwd: '/home/u' })
+  })
+
+  it('refuses ssh without a server or a spawner', async () => {
+    const { service } = harness()
+    expect(await service.create(NATIVE, 'ssh', AVAIL)).toBeNull()
+    const bare = new TerminalService({ onData: () => {}, onExit: () => {} })
+    const server: SshServerEntry = { id: 'box', name: 'box', host: 'h', port: 22, user: 'u', auth: 'key' }
+    expect(await bare.create({ kind: 'ssh', dir: '/srv/app', serverId: 'box' }, 'ssh', { ...AVAIL, sshServer: server })).toBeNull()
   })
 
   it('disposeAll kills every terminal', async () => {

@@ -47,9 +47,12 @@ export function mergeTerminalTabs(value: unknown): Record<string, TerminalTabsSn
       if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
       const profileId = (item as Record<string, unknown>)['profileId']
       if (typeof profileId !== 'string' || !TERMINAL_PROFILE_IDS.includes(profileId as never)) continue
-      const label = (item as Record<string, unknown>)['label']
+      const rawItem = item as Record<string, unknown>
+      const label = rawItem['label']
       const tab: SavedTerminalTab = { profileId: profileId as SavedTerminalTab['profileId'] }
       if (typeof label === 'string' && label.trim().length > 0) tab.label = label.trim().slice(0, 60)
+      const serverId = rawItem['serverId']
+      if (tab.profileId === 'ssh' && typeof serverId === 'string' && SSH_ID_RE.test(serverId)) tab.serverId = serverId
       tabs.push(tab)
     }
     if (tabs.length === 0) continue

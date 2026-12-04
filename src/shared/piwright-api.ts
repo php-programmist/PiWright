@@ -500,7 +500,8 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     httpHistory: (project) => invoke(HTTP_HISTORY_CHANNEL, project),
     httpHistoryClear: (project) => invoke(HTTP_HISTORY_CLEAR_CHANNEL, project),
     termProfiles: (project) => invoke(TERM_PROFILES_CHANNEL, project),
-    termCreate: (project, profileId: TerminalProfileId | null) => invoke(TERM_CREATE_CHANNEL, project, profileId),
+    termCreate: (project, profileId: TerminalProfileId | null, serverId?: string | null) =>
+      invoke(TERM_CREATE_CHANNEL, project, profileId, serverId ?? null),
     termClose: (id: string) => invoke(TERM_CLOSE_CHANNEL, id),
     termInput: (id: string, data: string) => {
       void invoke(TERM_INPUT_CHANNEL, id, data).catch(() => {})

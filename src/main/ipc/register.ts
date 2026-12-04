@@ -252,7 +252,7 @@ import { rankSuggestions } from '../browser/suggest'
 import { BrowserProfileStore } from '../browser/browser-profiles'
 import { clearBrowserPartition, importCookiesToSession, listBrowserImportSources, parseCookieFile, readChromeCookies } from '../browser/cookies'
 import { optionalElectron } from '../electron-optional'
-import { profileAvailability } from '../terminal/profiles'
+import { defaultProfileId, profileAvailability, resolveSshTerminalTarget } from '../terminal/profiles'
 import type { PiHost } from '../pi/pi-host'
 import type { LoopController } from '../pi/loop-controller'
 import type { SessionHost } from '../pi/session-host'
@@ -2131,10 +2131,19 @@ export function registerIpc(
     return { ok: true, error: null, ...terminals.profiles(project, avail) }
   })
 
-  router.handle(TERM_CREATE_CHANNEL, async (project: unknown, profileId: unknown) => {
+  router.handle(TERM_CREATE_CHANNEL, async (project: unknown, profileId: unknown, serverId: unknown) => {
     if (!isProjectEntry(project)) return { ok: false, error: 'Invalid project', terminal: null }
     const avail = await profileAvailability(settings.get(), project)
-    const terminal = await terminals.create(project, isProfileId(profileId) ? profileId : null, avail)
+    const requested = isProfileId(profileId) ? profileId : null
+    let sshTarget: { server: SshServerEntry; cwd: string } | null = null
+    if ((requested ?? defaultProfileId(project.kind, avail)) === 'ssh') {
+      const requestedServer = typeof serverId === 'string' && serverId.length > 0 ? serverId : null
+      sshTarget = await resolveSshTerminalTarget(project, avail, settings.get().sshServers, requestedServer, (server) =>
+        getSshService().homeDir(server)
+      )
+      if (sshTarget === null) return { ok: false, error: 'Profile is not available', terminal: null }
+    }
+    const terminal = await terminals.create(project, requested, avail, sshTarget)
     if (terminal === null) return { ok: false, error: 'Profile is not available', terminal: null }
     return { ok: true, error: null, terminal }
   })

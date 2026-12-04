@@ -355,10 +355,12 @@ export interface SessionToggles {
   shared: boolean
 }
 
-/** Сохранённая вкладка терминала: профиль + юзерское имя (пусто/undefined — имя профиля). */
+/** Сохранённая вкладка терминала: профиль + юзерское имя (пусто/undefined — имя профиля).
+ *  serverId — только у ssh, чтобы восстановление открыло тот же сервер. */
 export interface SavedTerminalTab {
   profileId: TerminalProfileId
   label?: string
+  serverId?: string
 }
 
 /** Снимок вкладок терминала проекта: порядок + активная вкладка (индекс в tabs). */
@@ -1166,6 +1168,7 @@ export interface TerminalInfo {
   id: string
   profileId: TerminalProfileId
   label: string
+  serverId?: string
 }
 
 /** Явные секреты для проверки/браузера несохранённого сервера (черновик из UI). */
@@ -1853,7 +1856,7 @@ export interface PiWrightApi {
   httpHistory(project: ProjectEntry): Promise<HttpHistoryResult>
   httpHistoryClear(project: ProjectEntry): Promise<{ ok: boolean; error: string | null }>
   termProfiles(project: ProjectEntry): Promise<TerminalProfilesResult>
-  termCreate(project: ProjectEntry, profileId: TerminalProfileId | null): Promise<TerminalCreateResult>
+  termCreate(project: ProjectEntry, profileId: TerminalProfileId | null, serverId?: string | null): Promise<TerminalCreateResult>
   termClose(id: string): Promise<TerminalOpResult>
   termInput(id: string, data: string): void
   termResize(id: string, cols: number, rows: number): void

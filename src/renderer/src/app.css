@@ -5968,6 +5968,19 @@ pre.code-block {
   background: var(--hover);
 }
 
+.tab-menu.term-profile-menu {
+  max-height: min(70vh, 420px);
+  overflow-y: auto;
+}
+
+.tab-menu-label {
+  padding: 6px 10px 2px;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
 .center-empty {
   flex: 1;
 }

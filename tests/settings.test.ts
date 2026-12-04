@@ -115,6 +115,21 @@ describe('SettingsService (projects + РјРёРіСЂР°С†РёСЏ)', () =>
     expect(mergeTerminalTabs({ k: { tabs: [{ profileId: 'powershell' }], activeIndex: 5 } })).toEqual({
       k: { tabs: [{ profileId: 'powershell' }] }
     })
+    expect(
+      mergeTerminalTabs({
+        k: {
+          tabs: [
+            { profileId: 'ssh', serverId: 'box', label: 'box' },
+            { profileId: 'powershell', serverId: 'box' },
+            { profileId: 'ssh', serverId: '../evil' }
+          ]
+        }
+      })
+    ).toEqual({
+      k: {
+        tabs: [{ profileId: 'ssh', serverId: 'box', label: 'box' }, { profileId: 'powershell' }, { profileId: 'ssh' }]
+      }
+    })
   })
 
   it('openSessionTabs are kept from file and sanitized by mergeOpenSessionTabs', async () => {

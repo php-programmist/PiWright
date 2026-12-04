@@ -3,11 +3,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import '@xterm/xterm/css/xterm.css'
 import { useTerminalStore } from '../../stores/terminal'
+import { useSessionsStore } from '../../stores/sessions'
 import { useCenterProject } from '../../stores/tabs'
 import { persistPanel } from '../../stores/panels-prefs'
 import { useT } from '../../lib/i18n'
 import { attach, detach, fit } from './term-registry'
-import type { TerminalProfileId } from '../../../../shared/ipc-contracts'
+import type { SshServerEntry, TerminalProfileId } from '../../../../shared/ipc-contracts'
+
+const NO_SSH_SERVERS: SshServerEntry[] = []
 
 function TermMount({ id }: { id: string }): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
@@ -101,6 +104,8 @@ export function TerminalPanel(): React.JSX.Element {
     window.addEventListener('mouseup', up)
   }
 
+  const sshServers = useSessionsStore((s) => s.settings?.sshServers) ?? NO_SSH_SERVERS
+  const shellProfiles = useMemo(() => profiles.filter((p) => p.id !== 'ssh'), [profiles])
   const ids = useMemo(() => current?.ids ?? [], [current])
   const activeId = current?.activeId ?? null
   const tabLabels = useMemo(() => {
@@ -109,8 +114,9 @@ export function TerminalPanel(): React.JSX.Element {
       const tab = terms[id]
       if (tab === undefined) return id
       if (tab.customLabel !== undefined) return tab.customLabel
-      const n = counters.get(tab.profileId) ?? 0
-      counters.set(tab.profileId, n + 1)
+      const counterKey = tab.serverId ?? tab.profileId
+      const n = counters.get(counterKey) ?? 0
+      counters.set(counterKey, n + 1)
       return n === 0 ? tab.label : `${tab.label} ${n + 1}`
     })
   }, [ids, terms])
@@ -180,7 +186,7 @@ export function TerminalPanel(): React.JSX.Element {
         <button
           className="term-new term-profile-arrow"
           title={t('Profile for new terminal')}
-          disabled={profiles.length === 0}
+          disabled={shellProfiles.length === 0 && sshServers.length === 0}
           onClick={(e) => {
             const rect = e.currentTarget.getBoundingClientRect()
             setProfileMenu((prev) => (prev !== null ? null : { x: rect.left, y: rect.bottom + 4 }))
@@ -205,8 +211,8 @@ export function TerminalPanel(): React.JSX.Element {
         </button>
       </div>
       {profileMenu !== null && (
-        <div className="tab-menu" style={{ left: profileMenu.x, top: profileMenu.y }} ref={profileMenuRef}>
-          {profiles.map((p) => (
+        <div className="tab-menu term-profile-menu" style={{ left: profileMenu.x, top: profileMenu.y }} ref={profileMenuRef}>
+          {shellProfiles.map((p) => (
             <button
               key={p.id}
               className={`tab-menu-item${p.id === defaultProfileId ? ' current' : ''}`}
@@ -216,6 +222,20 @@ export function TerminalPanel(): React.JSX.Element {
               }}
             >
               {p.label}
+            </button>
+          ))}
+          {sshServers.length > 0 && <div className="tab-menu-label">{t('SSH servers')}</div>}
+          {sshServers.map((server) => (
+            <button
+              key={server.id}
+              className={`tab-menu-item${defaultProfileId === 'ssh' && project.kind === 'ssh' && project.serverId === server.id ? ' current' : ''}`}
+              title={`${server.user}@${server.host}:${server.port}`}
+              onClick={() => {
+                setProfileMenu(null)
+                void spawn(project, 'ssh', { serverId: server.id })
+              }}
+            >
+              {server.name}
             </button>
           ))}
         </div>

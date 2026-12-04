@@ -153,6 +153,35 @@ describe('terminal store rename + persist', () => {
     vi.unstubAllGlobals()
   })
 
+  it('spawn ssh пишет serverId в снимок, restore передаёт его обратно', async () => {
+    const termCreate = vi.fn().mockResolvedValue({
+      ok: true,
+      error: null,
+      terminal: { id: 's1', profileId: 'ssh', label: 'box', serverId: 'box' }
+    })
+    const setSettings = vi.fn().mockImplementation((patch: Partial<Settings>) => Promise.resolve({ ...baseSettings, ...patch }))
+    vi.stubGlobal('window', { piwright: { termCreate, setSettings } })
+    seedState(baseSettings)
+
+    const id = await useTerminalStore.getState().spawn(project, 'ssh', { serverId: 'box' })
+    expect(id).toBe('s1')
+    expect(termCreate).toHaveBeenCalledWith(project, 'ssh', 'box')
+    const patch = setSettings.mock.calls[0][0] as Partial<Settings>
+    expect(patch.terminalTabs?.[key]).toEqual({ tabs: [{ profileId: 'ssh', serverId: 'box' }], activeIndex: 0 })
+
+    useTerminalStore.setState({ projects: {}, terms: {} })
+    termCreate.mockClear()
+    seedState({
+      ...baseSettings,
+      terminalTabs: { [key]: { tabs: [{ profileId: 'ssh', serverId: 'box' }], activeIndex: 0 } }
+    })
+    await useTerminalStore.getState().ensureTabs(project)
+    await vi.waitFor(() => {
+      expect(termCreate).toHaveBeenCalledWith(project, 'ssh', 'box')
+    })
+    vi.unstubAllGlobals()
+  })
+
   it('spawn при reject IPC показывает ошибку и не создаёт вкладку', async () => {
     const termCreate = vi.fn().mockRejectedValue(new Error('spawn ENOENT'))
     vi.stubGlobal('window', { piwright: { termCreate, setSettings: vi.fn().mockResolvedValue(baseSettings) } })

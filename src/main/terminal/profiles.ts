@@ -75,6 +75,21 @@ export function availableProfiles(project: ProjectEntry, avail: ProfileAvailabil
   return profiles
 }
 
+/** Каталог SSH-терминала: сервер текущего SSH-проекта — его dir, любой другой — home (пусто = логин-шелл). */
+export async function resolveSshTerminalTarget(
+  project: ProjectEntry,
+  avail: ProfileAvailability,
+  servers: readonly SshServerEntry[],
+  serverId: string | null,
+  homeOf: (server: SshServerEntry) => Promise<string | null>
+): Promise<{ server: SshServerEntry; cwd: string } | null> {
+  const explicit = serverId !== null && serverId.length > 0
+  const server = explicit ? (servers.find((s) => s.id === serverId) ?? null) : avail.sshServer
+  if (server === null) return null
+  if (project.kind === 'ssh' && project.serverId === server.id) return { server, cwd: project.dir }
+  return { server, cwd: (await homeOf(server)) ?? '' }
+}
+
 export function defaultProfileId(kind: BackendMode, avail: ProfileAvailability, isWindows: boolean = process.platform === 'win32'): TerminalProfileId {
   if (kind === 'ssh' && avail.sshServer !== null) return 'ssh'
   if (isWindows && kind === 'wsl' && avail.wslDistro !== null) return 'wsl'

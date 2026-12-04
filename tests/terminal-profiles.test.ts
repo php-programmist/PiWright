@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { availableProfiles, defaultProfileId, findGitBash, resolveSpawn } from '../src/main/terminal/profiles'
+import { availableProfiles, defaultProfileId, findGitBash, resolveSpawn, resolveSshTerminalTarget } from '../src/main/terminal/profiles'
 
 import type { ProfileAvailability } from '../src/main/terminal/profiles'
-import type { ProjectEntry } from '../src/shared/ipc-contracts'
+import type { ProjectEntry, SshServerEntry } from '../src/shared/ipc-contracts'
 
 const FULL: ProfileAvailability = { gitBashPath: 'C:\\Program Files\\Git\\bin\\bash.exe', wslDistro: 'Ubuntu', sshServer: null }
 const NO_GITBASH: ProfileAvailability = { gitBashPath: null, wslDistro: 'Ubuntu', sshServer: null }
@@ -85,6 +85,36 @@ describe('resolveSpawn', () => {
 
   it('rejects wsl profile without a distro', async () => {
     expect(await resolveSpawn(NATIVE, 'wsl', NO_WSL, async () => '/tmp')).toBeNull()
+  })
+})
+
+const BOX: SshServerEntry = { id: 'box', name: 'box', host: 'h', port: 22, user: 'u', auth: 'key' }
+const VPS: SshServerEntry = { id: 'vps', name: 'vps', host: 'v', port: 22, user: 'u', auth: 'agent' }
+const SSH_PROJECT: ProjectEntry = { kind: 'ssh', dir: '/srv/app', serverId: 'box' }
+
+describe('resolveSshTerminalTarget', () => {
+  const avail: ProfileAvailability = { gitBashPath: null, wslDistro: null, sshServer: BOX }
+
+  it('keeps the project server in the project dir', async () => {
+    const home = async (): Promise<string | null> => {
+      throw new Error('home')
+    }
+    expect(await resolveSshTerminalTarget(SSH_PROJECT, avail, [BOX, VPS], 'box', home)).toEqual({ server: BOX, cwd: '/srv/app' })
+    expect(await resolveSshTerminalTarget(SSH_PROJECT, avail, [BOX, VPS], null, home)).toEqual({ server: BOX, cwd: '/srv/app' })
+  })
+
+  it('uses the login home for any other server', async () => {
+    expect(await resolveSshTerminalTarget(NATIVE, { ...avail, sshServer: null }, [BOX, VPS], 'vps', async () => '/home/u')).toEqual({
+      server: VPS,
+      cwd: '/home/u'
+    })
+    expect(await resolveSshTerminalTarget(SSH_PROJECT, avail, [BOX, VPS], 'vps', async () => '/home/u')).toEqual({ server: VPS, cwd: '/home/u' })
+  })
+
+  it('opens a login shell when home is unknown and rejects an unknown server', async () => {
+    expect((await resolveSshTerminalTarget(NATIVE, avail, [VPS], 'vps', async () => null))?.cwd).toBe('')
+    expect(await resolveSshTerminalTarget(NATIVE, { ...avail, sshServer: null }, [BOX], 'missing', async () => '/home/u')).toBeNull()
+    expect(await resolveSshTerminalTarget(NATIVE, { ...avail, sshServer: null }, [], null, async () => '/home/u')).toBeNull()
   })
 })
 
