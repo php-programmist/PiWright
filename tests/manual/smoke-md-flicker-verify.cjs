@@ -145,12 +145,13 @@ async function main() {
     check('code html stable (highlighted)', htmlLens.length === 1 && samples[0].shiki, JSON.stringify(htmlLens))
     check('no remounts while hover', remounts === 0, `${remounts}/30`)
 
-    // 2. Copy button works.
-    await page.evaluate(() => {
-      const btn = document.querySelector('.file-body .code-copy-btn')
-      btn.click()
-    })
+    // 2. Copy button works. Real mouse click: mousedown on .md-block starts edit
+    // and unmounts the button before a synthetic HTMLElement.click() would fire.
+    const copyBtn = await page.$('.file-body .code-copy-btn')
+    await copyBtn.click()
     await sleep(300)
+    const editing = await page.$('.file-body textarea.md-edit')
+    check('copy does not open editor', editing === null, '')
     const clip = await page.evaluate(() => navigator.clipboard.readText().catch((e) => `ERR:${e.message}`))
     check('copy to clipboard', typeof clip === 'string' && clip.includes('const a = 1'), JSON.stringify(clip).slice(0, 60))
 

@@ -84,6 +84,7 @@ function CodeBlock({ code, language }: { code: string; language: string | null }
       type="button"
       className="code-copy-btn"
       title={copied ? t('Copied') : t('Copy')}
+      onMouseDown={(e) => e.stopPropagation()}
       onClick={copy}
     >
       {copied ? <CheckIcon /> : <CopyIcon />}
