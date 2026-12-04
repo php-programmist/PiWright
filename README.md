@@ -28,13 +28,14 @@
 - **Prompt editing with fork**: edit a sent prompt and fork the session from that point, after any agent reply
 - **Rewind**: roll back to any assistant answer — the session forks to a new branch and the working directory is restored from a snapshot taken before the next prompt (current state saved to git stash as a safety net)
 - **Built-in `/loop`**: run the agent in iterations with an exit condition, `loop_stop` tool, loop flags in session names and icons; loops survive session detach/attach and app restart, a turn ending with a model error stops the loop; loops restored after a restart start paused and resume manually; Stop pauses the loop instead of letting it continue
-- **Handoff**: transfer a task to a new linked session with model, thinking level and project choice
+- **Handoff**: transfer a task to a new linked session with model, thinking level and project choice; the child session inherits the parent's enabled Telegram and share toggles
 - Per-call diff tab for edit and write tool blocks
 - Interactive question cards (ask_question) with options, free-text answers and multi-select; choices and drafts persist across tab switches
 - **Retry banner**: when pi auto-retries a failed request, a banner shows the countdown with Cancel and Retry now actions
 - Todo widget pinned above the chat, live context-usage indicator with color grading and cache stats
 - Paste images and attach files (copied to `.pi/attachments` in the repo root so worktree sessions share them and survive worktree removal), with image previews and lightbox in the chat feed; click a pending attachment thumbnail to preview it before sending
-- Resizable composer: auto-growing prompt field, drag handle on the top edge, double-click to reset
+- Resizable composer: auto-growing prompt field, drag handle on the top edge, double-click to reset; after a drag the prompt field stretches with the block
+- Idle pi process: after a turn ends, the pi process stops once the session has been idle for N minutes (Settings → Advanced, default 10; 0 stops immediately). The tab and transcript stay; the next prompt starts pi again. A running background subagent keeps the process alive
 - Session history with subagent sessions nested under their parent, unread dots and busy badges per project; rename sessions via dialog, search across history
 - Live tok/s during streaming, turn timer, per-bucket context token breakdown popover
 - Copy button on code blocks, view-diff button for write tool blocks, full command shown when a tool block is expanded
@@ -69,7 +70,7 @@
 - Project and branch in the app header (IDE style): project switcher, branch popup, ahead/behind arrows with automatic fetch
 - Pi backends: native (Windows or Linux), WSL and SSH (per-project choice, auto-detection)
 - Per-project settings in `<project>/.piwright/settings.json`
-- **SSH backend**: run pi on a remote Linux server over SSH (password, key + passphrase or ssh-agent) — remote projects with file browsing, git, terminal and kanban over SFTP/exec; add projects via a remote directory browser, manage servers in Settings → SSH
+- **SSH backend**: run pi on a remote Linux server over SSH (password, key + passphrase or ssh-agent) — remote projects with file browsing, git, terminal and kanban over SFTP/exec; add projects via a remote directory browser, manage servers in Settings → SSH, including an optional working directory that replaces the login home for terminals
 - Git worktree support: create, reuse and delete worktrees, sessions grouped under the project
 
 ### Git panel
@@ -81,7 +82,8 @@
 - Checkboxes for mass actions: stage, unstage, rollback or delete several files at once
 - Branch popup in IDE style: search, create, checkout, rename, delete, pin branches to the top; push/force-push and pull (rebase / merge / fast-forward) per branch with ahead/behind arrows
 - **Resolve Conflicts dialog** after a failed pull/rebase/merge: Yours/Theirs per file, resolve with AI, Continue/Abort; rebase items in the branch submenu
-- Repository selector for projects with nested or child-only repos — in the Git panel and the app header, persisted per project; Push shows a dropdown with unpushed commits
+- Repository selector for projects with nested or child-only repos — in the Git panel and the app header, persisted per project
+- Push and force-push open a dialog listing the commits and the tags on those commits; tags are sent only when the checkbox is on (Ctrl+Shift+K opens the dialog for the current branch)
 - Amend mode for commits; Checkout Problem dialog when a checkout is blocked by local changes
 - Open a file from a diff: F4, header button or Git Log file context menu
 
@@ -108,6 +110,7 @@
 
 - Docked terminal at the bottom (node-pty / ConPTY, native and WSL)
 - Multiple tabs, renameable, restored after restart; cmd profile, copy selection to clipboard
+- New-terminal profile menu lists saved SSH servers; picking one opens an SSH tab in the current project (the project's own server starts in the project directory, any other in that server's working directory or login home)
 
 ![Terminal dock](docs/screenshots/terminal.png)
 
@@ -122,7 +125,10 @@
 
 - Built-in browser panel: tabs, address bar, per-profile visit history with Chrome-style address bar autocomplete, closed-tab reopen (Ctrl+Shift+T)
 - Named profiles with cookie import (Netscape, JSON, Chrome/Edge) and per-project default profile
-- CDP proxy exposes browser tools to the agent (navigate, click, fill, snapshot, screenshot); optionally the agent can open the panel itself
+- CDP proxy exposes browser tools to the agent (navigate, click, fill, snapshot, screenshot), each with an optional `tab` (id or 1-based index); optionally the agent can open the panel itself. The proxy requires a per-launch token in the WebSocket and HTTP paths; the endpoint handed to the agent includes it
+- Element pick in the address bar inserts a markdown grab of the clicked node into the composer
+- Draw annotates a captured viewport screenshot (rect, arrow, pen, text) and attaches the PNG to the composer
+- While the agent drives a tab, the click target is highlighted and a badge stays on the tab after a click, fill, or navigation
 - Per-tab mute with audible and muted indicators
 - Per-origin zoom on the Chrome step ladder, with a popup and View-menu shortcuts (Ctrl+/-/0) that zoom the browser tab instead of the app window
 - Docked DevTools at the bottom of the browser panel, resizable, following the active tab
@@ -148,7 +154,7 @@
 
 ### Interface
 
-- Project tabs: sessions, files, diffs, kanban boards and task cards, MCP and skills open as tabs in a single window; MRU tab restore on close and Ctrl+Tab switcher, type icons per tab
+- Project tabs: sessions, files, diffs, kanban boards and task cards, MCP and skills open as tabs in a single window; MRU tab restore on close and Ctrl+Tab switcher, type icons per tab; tabs that have a path can copy the absolute path and, when it is inside the project, the relative path
 - **Search Everywhere** overlay on double Shift
 - Token usage statistics (File → Statistics): in/out/cached-read charts per day, month, year or custom range with project, model and metric filters, totals and stacked mode; shortcut icon in the app header
 - Resizable/collapsible projects sidebar, new-session and new-worktree buttons in the tab bar, close buttons in panel headers
