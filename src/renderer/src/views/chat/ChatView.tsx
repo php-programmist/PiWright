@@ -785,6 +785,23 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
     void window.piwright.modelsRefresh().catch(() => {})
   })
 
+  const addAttachment = useCallback((res: AttachmentResult): void => {
+    if (activeHostId === null) return
+    if (!res.ok) {
+      if (res.error !== null && res.error !== 'cancelled') {
+        applyEvent({ hostId: activeHostId, event: { type: 'turn_error', message: res.error } })
+      }
+      return
+    }
+    if (res.isImage) {
+      setPendingImages((v) => [...v, { name: res.name, ref: res.ref, dataUrl: res.dataUrl }])
+    }
+    setInput((v) => `${v}${v.length > 0 && !v.endsWith(' ') ? ' ' : ''}${res.ref} `)
+  }, [activeHostId, applyEvent])
+  useEffect(() => {
+    addAttachmentRef.current = addAttachment
+  }, [addAttachment])
+
   if (activeHostId === null || status === null) {
     return (
       <main className="chat-empty">
@@ -914,24 +931,6 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
     if (!Number.isFinite(at)) return
     void schedulePrompt({ kind: 'at', atEpochMs: at })
   }
-
-  const insertAttachmentRef = (ref: string): void => {
-    setInput((v) => `${v}${v.length > 0 && !v.endsWith(' ') ? ' ' : ''}${ref} `)
-  }
-
-  const addAttachment = (res: AttachmentResult): void => {
-    if (!res.ok) {
-      if (res.error !== null && res.error !== 'cancelled') {
-        applyEvent({ hostId: activeHostId, event: { type: 'turn_error', message: res.error } })
-      }
-      return
-    }
-    if (res.isImage) {
-      setPendingImages((v) => [...v, { name: res.name, ref: res.ref, dataUrl: res.dataUrl }])
-    }
-    insertAttachmentRef(res.ref)
-  }
-  addAttachmentRef.current = addAttachment
 
   const attachFile = async (): Promise<void> => {
     if (project === null) return

@@ -5,18 +5,18 @@ import { useGitStore } from '../stores/git'
 import { useCenterProject } from '../stores/tabs'
 import { projectKey } from '../stores/sessions'
 import { useT } from '../lib/i18n'
-import type { GitPushPreviewResult } from '../../../shared/ipc-contracts'
+import type { GitPushPreviewResult, ProjectEntry } from '../../../shared/ipc-contracts'
+
+type PushDialogValue = {
+  project: ProjectEntry
+  repo: string
+  branch: string | null
+  forceWithLease: boolean
+}
 
 export function PushDialog(): React.JSX.Element | null {
   const project = useCenterProject()
   const dialog = useGitStore((s) => s.pushDialog)
-  const busy = useGitStore((s) => s.busy)
-  const error = useGitStore((s) => s.error)
-  const t = useT()
-  const [preview, setPreview] = useState<GitPushPreviewResult | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
-  const [pushTags, setPushTags] = useState(false)
-  const pushButtonRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -47,12 +47,22 @@ export function PushDialog(): React.JSX.Element | null {
     return () => window.removeEventListener('keydown', onKey)
   }, [project])
 
+  if (dialog === null) return null
+  const key = `${projectKey(dialog.project)}\0${dialog.repo}\0${dialog.branch ?? ''}\0${dialog.forceWithLease ? '1' : '0'}`
+  return <PushDialogBox key={key} dialog={dialog} />
+}
+
+function PushDialogBox({ dialog }: { dialog: PushDialogValue }): React.JSX.Element {
+  const busy = useGitStore((s) => s.busy)
+  const error = useGitStore((s) => s.error)
+  const t = useT()
+  const [preview, setPreview] = useState<GitPushPreviewResult | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [pushTags, setPushTags] = useState(false)
+  const pushButtonRef = useRef<HTMLButtonElement>(null)
+
   useEffect(() => {
-    if (dialog === null) return
     let cancelled = false
-    setPreview(null)
-    setLoadError(null)
-    setPushTags(false)
     const repo = dialog.repo.length > 0 ? dialog.repo : undefined
     void window.piwright.gitPushPreview(dialog.project, dialog.branch ?? undefined, repo).then((result) => {
       if (cancelled) return
@@ -69,7 +79,6 @@ export function PushDialog(): React.JSX.Element | null {
   }, [preview])
 
   useEffect(() => {
-    if (dialog === null) return
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape' || useGitStore.getState().busy) return
       e.preventDefault()
@@ -78,9 +87,7 @@ export function PushDialog(): React.JSX.Element | null {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [dialog])
-
-  if (dialog === null) return null
+  }, [])
 
   const close = (): void => {
     if (useGitStore.getState().busy) return

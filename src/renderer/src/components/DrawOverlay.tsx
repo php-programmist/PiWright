@@ -80,8 +80,12 @@ export function DrawOverlay({
   const [textDraft, setTextDraft] = useState<{ x: number; y: number; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  shapesRef.current = shapes
-  textRef.current = textDraft
+  useEffect(() => {
+    shapesRef.current = shapes
+  }, [shapes])
+  useEffect(() => {
+    textRef.current = textDraft
+  }, [textDraft])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
