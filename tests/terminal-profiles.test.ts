@@ -111,6 +111,30 @@ describe('resolveSshTerminalTarget', () => {
     expect(await resolveSshTerminalTarget(SSH_PROJECT, avail, [BOX, VPS], 'vps', async () => '/home/u')).toEqual({ server: VPS, cwd: '/home/u' })
   })
 
+  it('uses the server working directory instead of home, except for the project server', async () => {
+    const box: SshServerEntry = { ...BOX, workingDir: '/opt/box' }
+    const vps: SshServerEntry = { ...VPS, workingDir: '/var/www' }
+    const home = async (): Promise<string | null> => {
+      throw new Error('home')
+    }
+    expect(await resolveSshTerminalTarget(SSH_PROJECT, { ...avail, sshServer: box }, [box, vps], 'box', home)).toEqual({
+      server: box,
+      cwd: '/srv/app'
+    })
+    expect(await resolveSshTerminalTarget(NATIVE, { ...avail, sshServer: null }, [box, vps], 'vps', home)).toEqual({
+      server: vps,
+      cwd: '/var/www'
+    })
+  })
+
+  it('falls back to home when the working directory is blank', async () => {
+    const vps: SshServerEntry = { ...VPS, workingDir: '   ' }
+    expect(await resolveSshTerminalTarget(NATIVE, { ...avail, sshServer: null }, [vps], 'vps', async () => '/home/u')).toEqual({
+      server: vps,
+      cwd: '/home/u'
+    })
+  })
+
   it('opens a login shell when home is unknown and rejects an unknown server', async () => {
     expect((await resolveSshTerminalTarget(NATIVE, avail, [VPS], 'vps', async () => null))?.cwd).toBe('')
     expect(await resolveSshTerminalTarget(NATIVE, { ...avail, sshServer: null }, [BOX], 'missing', async () => '/home/u')).toBeNull()

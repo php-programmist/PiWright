@@ -2,7 +2,7 @@
 import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SettingsService, DEFAULT_SETTINGS, mergeExpandedProjects, mergeLoops, mergeOpenSessionTabs, mergeTerminalTabs, patchSessionToggles, SESSION_TOGGLES_MAX } from '../src/main/settings/settings'
+import { SettingsService, DEFAULT_SETTINGS, mergeExpandedProjects, mergeLoops, mergeOpenSessionTabs, mergeSshServers, mergeTerminalTabs, patchSessionToggles, SESSION_TOGGLES_MAX } from '../src/main/settings/settings'
 
 async function tempSettings(initial: unknown): Promise<SettingsService> {
   const dir = await fs.mkdtemp(join(tmpdir(), 'piwright-settings-'))
@@ -184,6 +184,17 @@ describe('SettingsService (projects + РјРёРіСЂР°С†РёСЏ)', () =>
     ])
     expect(mergeLoops(null)).toEqual([])
     expect(mergeLoops('x')).toEqual([])
+  })
+})
+
+describe('mergeSshServers', () => {
+  it('keeps a trimmed workingDir and drops a blank one', () => {
+    const servers = mergeSshServers([
+      { id: 'box', name: 'box', host: 'h', port: 22, user: 'u', auth: 'key', workingDir: '  /srv/app  ' },
+      { id: 'vps', name: 'vps', host: 'v', port: 22, user: 'u', auth: 'agent', workingDir: '   ' }
+    ])
+    expect(servers[0]?.workingDir).toBe('/srv/app')
+    expect(servers[1]?.workingDir).toBeUndefined()
   })
 })
 

@@ -274,6 +274,8 @@ export function mergeSshServers(value: unknown): SshServerEntry[] {
     const entry: SshServerEntry = { id, name: sanitizeSshString(raw['name'], 60) || host, host, port: Math.min(65535, Math.max(1, port)), user, auth }
     const keyPath = sanitizeSshString(raw['keyPath'], 500)
     if (keyPath.length > 0) entry.keyPath = keyPath
+    const workingDir = sanitizeSshString(raw['workingDir'], 500)
+    if (workingDir.length > 0) entry.workingDir = workingDir
     seen.add(id)
     out.push(entry)
   }

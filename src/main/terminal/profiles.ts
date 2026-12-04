@@ -75,7 +75,7 @@ export function availableProfiles(project: ProjectEntry, avail: ProfileAvailabil
   return profiles
 }
 
-/** Каталог SSH-терминала: сервер текущего SSH-проекта — его dir, любой другой — home (пусто = логин-шелл). */
+/** SSH terminal cwd: the project's own server uses project.dir; otherwise server.workingDir; otherwise home (empty = login shell). */
 export async function resolveSshTerminalTarget(
   project: ProjectEntry,
   avail: ProfileAvailability,
@@ -87,6 +87,8 @@ export async function resolveSshTerminalTarget(
   const server = explicit ? (servers.find((s) => s.id === serverId) ?? null) : avail.sshServer
   if (server === null) return null
   if (project.kind === 'ssh' && project.serverId === server.id) return { server, cwd: project.dir }
+  const workingDir = server.workingDir?.trim() ?? ''
+  if (workingDir.length > 0) return { server, cwd: workingDir }
   return { server, cwd: (await homeOf(server)) ?? '' }
 }
 

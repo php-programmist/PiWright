@@ -52,6 +52,8 @@ export function SshTab({ draft, update }: { draft: Settings; update: (patch: Par
     const id = editing.id.length > 0 ? editing.id : `s-${crypto.randomUUID().slice(0, 8)}`
     const entry: SshServerEntry = { id, name: editing.name.trim() || editing.host.trim(), host: editing.host.trim(), port: editing.port, user: editing.user.trim(), auth: editing.auth }
     if (editing.keyPath !== undefined && editing.keyPath.trim().length > 0) entry.keyPath = editing.keyPath.trim()
+    const workingDir = editing.workingDir?.trim() ?? ''
+    if (workingDir.length > 0) entry.workingDir = workingDir
     const others = draft.sshServers.filter((s) => s.id !== id)
     update({ sshServers: [...others, entry] })
     await saveSecrets({ ...editing, id })
@@ -196,6 +198,15 @@ export function SshTab({ draft, update }: { draft: Settings; update: (patch: Par
                 />
               </label>
             )}
+            <label className="ssh-span">
+              {t('Working directory')}
+              <input
+                value={editing.workingDir ?? ''}
+                placeholder="/home/user"
+                onChange={(e) => setEditing({ ...editing, workingDir: e.target.value })}
+              />
+              <span className="settings-hint">{t('The SSH terminal opens in this directory. Leave empty to open in the home directory.')}</span>
+            </label>
           </div>
           {testResult !== null && testResult.serverId === 'draft' && (
             <div className={`ssh-test-result ${testResult.ok ? 'ok' : 'err'}`}>{testResult.text}</div>

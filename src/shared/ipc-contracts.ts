@@ -28,6 +28,8 @@ export interface SshServerEntry {
   auth: SshAuthType
   /** Путь к приватному ключу (auth = 'key'). */
   keyPath?: string
+  /** Remote cwd for an SSH terminal. Absent = the user's home. Not used for the project's own server. */
+  workingDir?: string
 }
 
 /** Тип СУБД подключения панели DB. */

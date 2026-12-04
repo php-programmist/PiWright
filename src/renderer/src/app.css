@@ -1312,6 +1312,10 @@ body {
   column-gap: 12px;
 }
 
+.ssh-form-grid .ssh-span {
+  grid-column: 1 / -1;
+}
+
 /* Инпуты по умолчанию имеют большой intrinsic min-width — в узкой вкладке
    это распирает колонки грида и даёт горизонтальный скролл. */
 .ssh-form-grid input,

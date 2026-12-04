@@ -585,6 +585,9 @@ const RU: Record<string, string> = {
   'User': 'Пользователь',
   'Authentication': 'Аутентификация',
   'Private key path': 'Путь к приватному ключу',
+  'Working directory': 'Рабочая директория',
+  'The SSH terminal opens in this directory. Leave empty to open in the home directory.':
+    'SSH-терминал откроется в этой директории. Если не указать — в домашней директории пользователя.',
   'Password': 'Пароль',
   'Key passphrase': 'Passphrase ключа',
   'saved — leave empty to keep': 'сохранён — оставьте пустым, чтобы не менять',

@@ -350,6 +350,7 @@ function isSshServerEntry(value: unknown): value is SshServerEntry {
   if (raw['auth'] !== 'password' && raw['auth'] !== 'key' && raw['auth'] !== 'agent') return false
   if (raw['name'] !== undefined && typeof raw['name'] !== 'string') return false
   if (raw['keyPath'] !== undefined && typeof raw['keyPath'] !== 'string') return false
+  if (raw['workingDir'] !== undefined && typeof raw['workingDir'] !== 'string') return false
   return true
 }
 
