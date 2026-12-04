@@ -1274,6 +1274,13 @@ body {
   font-size: 12px;
 }
 
+.ssh-server-actions {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 .deploy-root-select {
   padding: 2px 8px 4px 26px;
 }

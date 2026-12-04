@@ -109,19 +109,20 @@ export function SshTab({ draft, update }: { draft: Settings; update: (patch: Par
           <div key={server.id} className="ssh-server-row">
             <span className="ssh-server-name" title={`${server.user}@${server.host}:${server.port}`}>{server.name}</span>
             <span className="ssh-server-meta">{server.user}@{server.host}:{server.port} · {AUTH_LABELS[server.auth]}</span>
-            <span className="spacer" />
-            <button className="ghost" disabled={busy} onClick={() => void test({ ...server })}>{t('Test')}</button>
-            <button className="ghost" onClick={() => void forgetHostKey(server)} title={t('Forget host key (after server reinstall)')}>{t('Forget key')}</button>
-            <button
-              className="ghost"
-              onClick={() => {
-                setEditing({ ...server })
-                setTestResult(null)
-              }}
-            >
-              {t('Edit')}
-            </button>
-            <button className="ghost danger" onClick={() => remove(server)}>{t('Delete')}</button>
+            <div className="ssh-server-actions">
+              <button className="ghost" disabled={busy} onClick={() => void test({ ...server })}>{t('Test')}</button>
+              <button className="ghost" onClick={() => void forgetHostKey(server)} title={t('Forget host key (after server reinstall)')}>{t('Forget key')}</button>
+              <button
+                className="ghost"
+                onClick={() => {
+                  setEditing({ ...server })
+                  setTestResult(null)
+                }}
+              >
+                {t('Edit')}
+              </button>
+              <button className="ghost danger" onClick={() => remove(server)}>{t('Delete')}</button>
+            </div>
             {testResult?.serverId === server.id && (
               <div className={`ssh-test-result ${testResult.ok ? 'ok' : 'err'}`}>{testResult.text}</div>
             )}
