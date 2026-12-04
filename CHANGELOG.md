@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.10.0 (2026-12-04)
+
+### Added
+- Git: push and force-push open a dialog that lists the commits about to be sent and the tags on those commits; tags are pushed only when the checkbox is on, and Ctrl+Shift+K opens the same dialog for the current branch (839f1c1)
+- SSH: a saved server can set a working directory that replaces the login home for terminals; the project's own server still opens in the project directory (59c790f)
+- Terminal: the new-terminal profile menu lists saved SSH servers and opens the chosen server as a tab in the current project (a75ab57)
+- Tabs: the tab context menu copies the absolute path, and the relative path when the tab's path is inside the project; SSH paths stay forward-slash (b159e52)
+- Browser: Draw annotates a captured viewport screenshot (rect, arrow, pen, text, undo) and inserts the PNG into the composer, including a crop of the last rectangle (eb5c357)
+- Browser: element pick in the address bar arms inspect mode; a click inserts a markdown grab of that node into the composer and leaves the caret where it was (b306e4e)
+- Browser: while the agent drives a tab, the click target is highlighted for 1.5s and a badge stays on the tab for 20s after a click, fill, or navigation (e6f53a8)
+- Browser tools: `browser_navigate`, `browser_click`, `browser_fill`, `browser_snapshot`, and `browser_screenshot` take a `tab` (id from `/json/list` or a 1-based index); snapshot refs stay on their tab, and a background tab is clicked with `element.click()` because mouse input never reaches a detached view (3c2cdc4)
+
+### Changed
+- Open tabs stop the pi process after the session has been idle (Settings → Advanced, default 10 minutes; 0 stops as soon as the turn ends). The tab and transcript stay; the next prompt starts pi again. A running background subagent keeps the process alive (a9f36d0)
+- Handoff copies the parent's enabled Telegram and share toggles onto the child session and persists them once the child session file exists (4c216f9)
+
+### BC
+- Browser CDP proxy requires a per-launch token. WebSocket is only `/devtools/browser/<token>`; HTTP `/json/*` is only under `/<token>/`. A bare loopback port is no longer enough to call `Runtime.evaluate`. The endpoint given to the agent is `http://localhost:<port>/<token>` (`PIWRIGHT_BROWSER_CDP_PORT` stays a bare port) (959dae4)
+
+### Fix
+- Markdown: the code-block copy button no longer opens the live editor (4625a6c)
+- SSH server settings: Check, Forget key, Edit, and Delete stay on their own row when the host string is short (626ae04)
+- Context breakdown: the system-prompt bucket is measured by replaying the system message and the current tool list; tool results are estimated at chars/3, so tokenizer error no longer inflates that bucket (aff7f72)
+- Session titles load provider extensions that call `registerProvider`, so a model registered by a package (for example `xai-auth`) is no longer shortened to 20 characters (ef00386)
+- Composer: after dragging the composer taller, the prompt field stretches with the block instead of collapsing to its row count (2b8ab3b)
+
 ## v0.9.1 (2026-12-03)
 
 ### Added
