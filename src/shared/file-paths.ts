@@ -73,6 +73,39 @@ function joinFromBase(baseDir: string, rawPath: string): string | null {
   return parts.join('/')
 }
 
+/** Project-relative path (forward slashes) joined onto the project directory. */
+export function toHostAbsolute(projectDir: string, relPath: string, windows: boolean): string {
+  const sep = windows ? '\\' : '/'
+  return `${projectDir.replace(/[\\/]+$/, '')}${sep}${relPath.replace(/\//g, sep)}`
+}
+
+const PROJECT_RELATIVE_TAB_KINDS = new Set(['file', 'diff', 'tool-diff', 'deploy-sync'])
+
+export interface TabClipboardPaths {
+  absolute: string | null
+  relative: string | null
+}
+
+/** Clipboard targets for a tab context menu.
+ *  file/diff/tool-diff/deploy-sync store a project-relative path.
+ *  remote-file/remote-diff/transcript store an absolute path; relative is set only when it sits inside the project.
+ *  SSH projects always use `/`, even when the renderer runs on Windows. */
+export function tabClipboardPaths(
+  project: { kind: string; dir: string },
+  kind: string,
+  rawPath: string | undefined,
+  windows: boolean
+): TabClipboardPaths {
+  if (rawPath === undefined || rawPath === '') return { absolute: null, relative: null }
+  if (PROJECT_RELATIVE_TAB_KINDS.has(kind)) {
+    return {
+      absolute: toHostAbsolute(project.dir, rawPath, windows && project.kind !== 'ssh'),
+      relative: rawPath
+    }
+  }
+  return { absolute: rawPath, relative: toProjectRelative(project.dir, rawPath) }
+}
+
 export function toProjectRelative(projectDir: string, rawPath: string): string | null {
   const normalize = (p: string): string => p.replace(/\\/g, '/').replace(/\/+$/, '')
   const raw = normalize(rawPath)

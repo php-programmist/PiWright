@@ -1,7 +1,8 @@
 /** Таб-бар workspace: вкладки активного проекта. Канбан-вкладки — самые левые, затем
  *  обычные сессии, кнопка «новая сессия», worktree-сессии и кнопка «новый worktree»,
  *  затем файлы/диффы/MCP/навыки/транскрипты. Контекстное меню: закрыть, закрыть другие,
- *  закрыть все: <тип>, слева/справа; для сессий сверху «Переименовать». */
+ *  закрыть все: <тип>, слева/справа; для сессий сверху «Переименовать»;
+ *  для вкладок с путём — копировать абсолютный и, если путь от корня проекта, относительный. */
 import { useEffect, useRef, useState } from 'react'
 import { useSessionsStore } from '../stores/sessions'
 import { useChatStore } from '../stores/chat'
@@ -17,6 +18,8 @@ import { WORKTREE_ICON } from './SessionsPanel'
 import { renameDialog } from './RenameDialog'
 import { copyText } from './LinkChips'
 import { baseName } from '../views/git/GitPanel'
+import { isWindows } from '../lib/platform'
+import { tabClipboardPaths } from '../../../shared/file-paths'
 
 const DOT_CLASS: Record<string, string> = { confirm: 'confirm', question: 'question', busy: 'busy', waiting: 'waiting', idle: 'idle', error: 'error' }
 
@@ -299,6 +302,11 @@ export function TabBar(): React.JSX.Element | null {
     .concat([...regularRows, ...wtRows].map((r) => r.hostId))
     .concat(otherTabs.map(tabId))
   const menuIndex = menu !== null ? orderedIds.indexOf(menu.id) : -1
+  const menuTab = menu !== null && !menu.isSession ? entry?.tabs.find((x) => tabId(x) === menu.id) : undefined
+  const copyPaths =
+    menuTab !== undefined ? tabClipboardPaths(menuTab.project, menuTab.kind, menuTab.path, isWindows) : { absolute: null, relative: null }
+  const absoluteCopy = copyPaths.absolute
+  const relativeCopy = copyPaths.relative
 
   const menuAction = (action: 'close' | 'others' | 'type' | 'left' | 'right'): void => {
     if (menu === null) return
@@ -467,6 +475,28 @@ export function TabBar(): React.JSX.Element | null {
               }}
             >
               {t('Copy session link')}
+            </button>
+          )}
+          {absoluteCopy !== null && (
+            <button
+              className="tab-menu-item"
+              onClick={() => {
+                void copyText(absoluteCopy)
+                setMenu(null)
+              }}
+            >
+              {t('Copy path')}
+            </button>
+          )}
+          {relativeCopy !== null && (
+            <button
+              className="tab-menu-item"
+              onClick={() => {
+                void copyText(relativeCopy)
+                setMenu(null)
+              }}
+            >
+              {t('Copy relative path')}
             </button>
           )}
           <button className="tab-menu-item" onClick={() => menuAction('close')}>{t('Close')}</button>

@@ -8,6 +8,7 @@ import { useTabsStore, useCenterProject, parentTabKey, tabId } from '../../store
 import { useSessionsStore } from '../../stores/sessions'
 import { useDeploySyncStore } from '../../stores/deploy-sync'
 import { mapDeployPath } from '../../../../shared/deploy-paths'
+import { toHostAbsolute } from '../../../../shared/file-paths'
 import { persistPanel } from '../../stores/panels-prefs'
 import { confirmDialog } from '../../components/ConfirmDialog'
 import { useT } from '../../lib/i18n'
@@ -39,8 +40,7 @@ interface DialogState {
 
 /** dir проекта — хост-путь (native `D:\…` на Windows, posix на Linux, wsl UNC) → абсолютный путь. */
 function absolutePath(dir: string, rel: string): string {
-  const sep = isWindows ? '\\' : '/'
-  return `${dir.replace(/[\\/]+$/, '')}${sep}${rel.replace(/\//g, sep)}`
+  return toHostAbsolute(dir, rel, isWindows)
 }
 
 async function copyText(text: string): Promise<void> {
