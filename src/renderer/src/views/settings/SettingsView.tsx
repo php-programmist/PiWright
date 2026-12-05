@@ -8,7 +8,14 @@ import { previewSound } from '../../lib/sounds'
 import { isWindows } from '../../lib/platform'
 import { canReveal } from '../../api/web'
 import type { TFunc } from '../../lib/i18n'
-import type { NotificationSounds, Settings, Theme, UiLanguage } from '../../../../shared/ipc-contracts'
+import type { NotificationSounds, ProjectEntry, Settings, Theme, UiLanguage } from '../../../../shared/ipc-contracts'
+import {
+  advancedFlag,
+  advancedProjectKey,
+  clearProjectAdvanced,
+  withAdvancedOverride,
+  type AdvancedKey
+} from '../../../../shared/advanced'
 
 const AUTOSAVE_DEBOUNCE_MS = 500
 
@@ -32,6 +39,7 @@ const TABS: { id: Tab; key: string }[] = [
 
 export function SettingsView(): React.JSX.Element {
   const settings = useSessionsStore((s) => s.settings)
+  const project = useSessionsStore((s) => s.settingsProject)
   const closeSettings = useSessionsStore((s) => s.closeSettings)
   const t = useT()
 
@@ -56,15 +64,21 @@ export function SettingsView(): React.JSX.Element {
             <div className="panel-hint">{t('loading…')}</div>
           </div>
         ) : (
-          <SettingsForm settings={settings} onClose={closeSettings} />
+          <SettingsForm
+            key={project !== null ? advancedProjectKey(project) : 'global'}
+            settings={settings}
+            project={project}
+            onClose={closeSettings}
+          />
         )}
       </div>
     </div>
   )
 }
 
-function SettingsForm({ settings, onClose }: { settings: Settings; onClose: () => void }): React.JSX.Element {
-  const [tab, setTab] = useState<Tab>('general')
+function SettingsForm({ settings, project, onClose }: { settings: Settings; project: ProjectEntry | null; onClose: () => void }): React.JSX.Element {
+  const projectMode = project !== null
+  const [tab, setTab] = useState<Tab>(projectMode ? 'advanced' : 'general')
   const [draft, setDraft] = useState<Settings>(settings)
   const [saved, setSaved] = useState(false)
   const dirtyRef = useRef(false)
@@ -87,13 +101,33 @@ function SettingsForm({ settings, onClose }: { settings: Settings; onClose: () =
     setDraft({ ...draft, ...patch })
   }
 
+  const hasOverrides = project !== null && Object.keys(settings.projectAdvanced[advancedProjectKey(project)] ?? {}).length > 0
+
+  const toggleProject = (key: AdvancedKey, checked: boolean): void => {
+    if (project === null) return
+    const current = useSessionsStore.getState().settings
+    if (current === null) return
+    void window.piwright.setSettings({
+      projectAdvanced: withAdvancedOverride(current, project, key, checked)
+    }).then((next) => useSessionsStore.getState().setSettings(next))
+  }
+
+  const syncProject = (): void => {
+    if (project === null) return
+    const current = useSessionsStore.getState().settings
+    if (current === null) return
+    void window.piwright.setSettings({
+      projectAdvanced: clearProjectAdvanced(current, project)
+    }).then((next) => useSessionsStore.getState().setSettings(next))
+  }
+
   return (
     <>
       <header className="settings-head">
         <span>{t('Settings')}</span>
         {saved && <span className="saved">{t('saved')}</span>}
         <span className="spacer" />
-        {canReveal && (
+        {canReveal && !projectMode && (
           <button className="ghost" onClick={() => void window.piwright.revealSettings()}>
             {t('Open configuration file')}
           </button>
@@ -102,7 +136,7 @@ function SettingsForm({ settings, onClose }: { settings: Settings; onClose: () =
       </header>
       <div className="settings-body">
         <nav className="settings-nav">
-          {TABS.map((tb) => (
+          {(projectMode ? TABS.filter((tb) => tb.id === 'advanced') : TABS).map((tb) => (
             <button key={tb.id} className={tb.id === tab ? 'current' : ''} onClick={() => setTab(tb.id)}>
               {t(tb.key)}
             </button>
@@ -258,137 +292,37 @@ function SettingsForm({ settings, onClose }: { settings: Settings; onClose: () =
           {tab === 'notifications' && <NotificationsTab draft={draft} update={update} />}
           {tab === 'models' && <ModelsTab />}
           {tab === 'advanced' && (
-            <section className="settings-section">
-              <h3>{t('Loops')}</h3>
-              <label className="settings-check">
-                <input
-                  type="checkbox"
-                  checked={draft.loopsEnabled}
-                  onChange={(e) => update({ loopsEnabled: e.target.checked })}
-                />
-                {t('Enable loops (the Loop checkbox near the prompt field and in Remote)')}
-                <Hint text={t(LOOPS_EXPLANATION)} />
-              </label>
-              {draft.loopsEnabled && (
-                <label className="settings-check">
-                  <input
-                    type="checkbox"
-                    checked={draft.loopCloseSession}
-                    onChange={(e) => update({ loopCloseSession: e.target.checked })}
-                  />
-                  {t('Close the session after the loop cycle ends')}
-                  <Hint text={t('When enabled, the parent session tab closes as soon as the loop opens its next iteration')} />
-                </label>
-              )}
-            </section>
-          )}
-          {tab === 'advanced' && (
-            <section className="settings-section">
-              <h3>{t('Kanban')}</h3>
-              <label className="settings-check">
-                <input
-                  type="checkbox"
-                  checked={draft.kanbanEnabled}
-                  onChange={(e) => update({ kanbanEnabled: e.target.checked })}
-                />
-                {t('Enable kanban boards (agent tools and the boards panel)')}
-                <Hint text={t(KANBAN_EXPLANATION)} />
-              </label>
-            </section>
-          )}
-          {tab === 'advanced' && (
-            <section className="settings-section">
-              <h3>{t('Browser')}</h3>
-              <label className="settings-check">
-                <input
-                  type="checkbox"
-                  checked={draft.browserEnabled}
-                  onChange={(e) => update({ browserEnabled: e.target.checked })}
-                />
-                {t('Enable the browser panel (embedded Chromium in an isolated session)')}
-                <Hint text={t(BROWSER_EXPLANATION)} />
-              </label>
-              {draft.browserEnabled && (
-                <label className="settings-check">
-                  <input
-                    type="checkbox"
-                    checked={draft.browserAgentPanel}
-                    onChange={(e) => update({ browserAgentPanel: e.target.checked })}
-                  />
-                  {t('Let the agent open the browser panel itself (browser_open_panel tool)')}
-                  <Hint text={t(BROWSER_AGENT_PANEL_EXPLANATION)} />
-                </label>
-              )}
-            </section>
-          )}
-          {tab === 'advanced' && (
-            <section className="settings-section">
-              <h3>{t('Database')}</h3>
-              <label className="settings-check">
-                <input
-                  type="checkbox"
-                  checked={draft.dbSqlPreview}
-                  onChange={(e) => update({ dbSqlPreview: e.target.checked })}
-                />
-                {t('Show SQL preview before applying table changes')}
-                <Hint text={t('When enabled, the green arrow button opens a preview of the generated INSERT/UPDATE/DELETE statements before they run')} />
-              </label>
-            </section>
-          )}
-          {tab === 'advanced' && (
-            <section className="settings-section">
-              <h3>{t('Background sessions')}</h3>
-              <label className="settings-check">
-                <input
-                  type="checkbox"
-                  checked={draft.backgroundSessions}
-                  onChange={(e) => update({ backgroundSessions: e.target.checked })}
-                />
-                {t('Run sessions in the background daemon')}
-                <Hint text={t(BACKGROUND_SESSIONS_EXPLANATION)} />
-              </label>
-              {draft.backgroundSessions && (
-                <label>
-                  {t('Grace before stopping a background session, min')}
-                  <input
-                    type="number"
-                    min={0}
-                    max={1440}
-                    value={draft.notifications.backgroundGraceMinutes}
-                    onChange={(e) => {
-                      const n = Number(e.target.value)
-                      if (Number.isFinite(n)) update({ notifications: { ...draft.notifications, backgroundGraceMinutes: Math.min(1440, Math.max(0, Math.round(n))) } })
-                    }}
-                  />
-                </label>
-              )}
-              {draft.backgroundSessions && (
-                <p className="settings-hint">
-                  {t('After a background turn or dialog the agent waits this long, then its process is stopped. 0 — stop right after the notification.')}
-                </p>
-              )}
-            </section>
-          )}
-          {tab === 'advanced' && (
-            <section className="settings-section">
-              <h3>{t('Idle session process')}</h3>
-              <label>
-                {t('Stop the pi process after idle, min')}
-                <input
-                  type="number"
-                  min={0}
-                  max={1440}
-                  value={draft.idleProcessMinutes}
-                  onChange={(e) => {
-                    const n = Number(e.target.value)
-                    if (Number.isFinite(n)) update({ idleProcessMinutes: Math.min(1440, Math.max(0, Math.round(n))) })
-                  }}
-                />
-              </label>
-              <p className="settings-hint">
-                {t('After a turn ends and the session is idle, the pi process stops after this many minutes if no new prompt arrives and no background subagents are running. The tab and transcript stay; the next prompt starts the process again. 0 — stop right after the turn.')}
-              </p>
-            </section>
+            <AdvancedFeatures
+              values={projectMode && project !== null ? {
+                loopsEnabled: advancedFlag(settings, project, 'loopsEnabled'),
+                loopCloseSession: advancedFlag(settings, project, 'loopCloseSession'),
+                kanbanEnabled: advancedFlag(settings, project, 'kanbanEnabled'),
+                browserEnabled: advancedFlag(settings, project, 'browserEnabled'),
+                browserAgentPanel: advancedFlag(settings, project, 'browserAgentPanel'),
+                dbSqlPreview: advancedFlag(settings, project, 'dbSqlPreview'),
+                backgroundSessions: advancedFlag(settings, project, 'backgroundSessions'),
+                autoSessionRename: advancedFlag(settings, project, 'autoSessionRename'),
+                handoffEnabled: advancedFlag(settings, project, 'handoffEnabled')
+              } : {
+                loopsEnabled: draft.loopsEnabled,
+                loopCloseSession: draft.loopCloseSession,
+                kanbanEnabled: draft.kanbanEnabled,
+                browserEnabled: draft.browserEnabled,
+                browserAgentPanel: draft.browserAgentPanel,
+                dbSqlPreview: draft.dbSqlPreview,
+                backgroundSessions: draft.backgroundSessions,
+                autoSessionRename: draft.autoSessionRename,
+                handoffEnabled: draft.handoffEnabled
+              }}
+              onToggle={projectMode ? toggleProject : (key, checked) => update({ [key]: checked })}
+              numbers={projectMode ? null : {
+                grace: draft.notifications.backgroundGraceMinutes,
+                idle: draft.idleProcessMinutes,
+                onGrace: (n) => update({ notifications: { ...draft.notifications, backgroundGraceMinutes: n } }),
+                onIdle: (n) => update({ idleProcessMinutes: n })
+              }}
+              sync={projectMode ? { disabled: !hasOverrides, run: syncProject } : null}
+            />
           )}
         </div>
       </div>
@@ -410,6 +344,150 @@ const BROWSER_AGENT_PANEL_EXPLANATION =
 
 const BACKGROUND_SESSIONS_EXPLANATION =
   'Sessions run in a separate background daemon: they keep working after the app is closed and survive its restart, and the “Stop session” buttons become available. When off, sessions live in the app process (as in 0.5.0) and stop together with it, and the stop buttons are hidden. New sessions pick up the toggle immediately; a restart is recommended after switching.'
+
+const AUTO_SESSION_RENAME_EXPLANATION =
+  'When enabled, the first prompt of a new session asks the model for a 2–3 word title and renames the session. When off, the session keeps its default title until you rename it. Manual rename and the agent rename_session tool stay available.'
+
+const HANDOFF_EXPLANATION =
+  'When enabled, the chat header shows a handoff button and new sessions get the handoff tool, which opens a linked session with a prompt. When off, the button is hidden and the tool is not loaded. A session that is already running keeps the tool until it restarts.'
+
+function AdvancedFeatures({
+  values,
+  onToggle,
+  numbers,
+  sync
+}: {
+  values: Record<AdvancedKey, boolean>
+  onToggle: (key: AdvancedKey, checked: boolean) => void
+  numbers: {
+    grace: number
+    idle: number
+    onGrace: (n: number) => void
+    onIdle: (n: number) => void
+  } | null
+  sync: { disabled: boolean; run: () => void } | null
+}): React.JSX.Element {
+  const t = useT()
+  return (
+    <>
+      {sync !== null && (
+        <section className="settings-section">
+          <button className="ghost" disabled={sync.disabled} onClick={sync.run}>
+            {t('Sync with global')}
+          </button>
+        </section>
+      )}
+      <section className="settings-section">
+        <h3>{t('Loops')}</h3>
+        <label className="settings-check">
+          <input type="checkbox" checked={values.loopsEnabled} onChange={(e) => onToggle('loopsEnabled', e.target.checked)} />
+          {t('Enable loops (the Loop checkbox near the prompt field and in Remote)')}
+          <Hint text={t(LOOPS_EXPLANATION)} />
+        </label>
+        {values.loopsEnabled && (
+          <label className="settings-check">
+            <input type="checkbox" checked={values.loopCloseSession} onChange={(e) => onToggle('loopCloseSession', e.target.checked)} />
+            {t('Close the session after the loop cycle ends')}
+            <Hint text={t('When enabled, the parent session tab closes as soon as the loop opens its next iteration')} />
+          </label>
+        )}
+      </section>
+      <section className="settings-section">
+        <h3>{t('Kanban')}</h3>
+        <label className="settings-check">
+          <input type="checkbox" checked={values.kanbanEnabled} onChange={(e) => onToggle('kanbanEnabled', e.target.checked)} />
+          {t('Enable kanban boards (agent tools and the boards panel)')}
+          <Hint text={t(KANBAN_EXPLANATION)} />
+        </label>
+      </section>
+      <section className="settings-section">
+        <h3>{t('Browser')}</h3>
+        <label className="settings-check">
+          <input type="checkbox" checked={values.browserEnabled} onChange={(e) => onToggle('browserEnabled', e.target.checked)} />
+          {t('Enable the browser panel (embedded Chromium in an isolated session)')}
+          <Hint text={t(BROWSER_EXPLANATION)} />
+        </label>
+        {values.browserEnabled && (
+          <label className="settings-check">
+            <input type="checkbox" checked={values.browserAgentPanel} onChange={(e) => onToggle('browserAgentPanel', e.target.checked)} />
+            {t('Let the agent open the browser panel itself (browser_open_panel tool)')}
+            <Hint text={t(BROWSER_AGENT_PANEL_EXPLANATION)} />
+          </label>
+        )}
+      </section>
+      <section className="settings-section">
+        <h3>{t('Database')}</h3>
+        <label className="settings-check">
+          <input type="checkbox" checked={values.dbSqlPreview} onChange={(e) => onToggle('dbSqlPreview', e.target.checked)} />
+          {t('Show SQL preview before applying table changes')}
+          <Hint text={t('When enabled, the green arrow button opens a preview of the generated INSERT/UPDATE/DELETE statements before they run')} />
+        </label>
+      </section>
+      <section className="settings-section">
+        <h3>{t('Background sessions')}</h3>
+        <label className="settings-check">
+          <input type="checkbox" checked={values.backgroundSessions} onChange={(e) => onToggle('backgroundSessions', e.target.checked)} />
+          {t('Run sessions in the background daemon')}
+          <Hint text={t(BACKGROUND_SESSIONS_EXPLANATION)} />
+        </label>
+        {numbers !== null && values.backgroundSessions && (
+          <>
+            <label>
+              {t('Grace before stopping a background session, min')}
+              <input
+                type="number"
+                min={0}
+                max={1440}
+                value={numbers.grace}
+                onChange={(e) => {
+                  const n = Number(e.target.value)
+                  if (Number.isFinite(n)) numbers.onGrace(Math.min(1440, Math.max(0, Math.round(n))))
+                }}
+              />
+            </label>
+            <p className="settings-hint">
+              {t('After a background turn or dialog the agent waits this long, then its process is stopped. 0 — stop right after the notification.')}
+            </p>
+          </>
+        )}
+      </section>
+      <section className="settings-section">
+        <h3>{t('Sessions')}</h3>
+        <label className="settings-check">
+          <input type="checkbox" checked={values.autoSessionRename} onChange={(e) => onToggle('autoSessionRename', e.target.checked)} />
+          {t('Automatic session titles')}
+          <Hint text={t(AUTO_SESSION_RENAME_EXPLANATION)} />
+        </label>
+        <label className="settings-check">
+          <input type="checkbox" checked={values.handoffEnabled} onChange={(e) => onToggle('handoffEnabled', e.target.checked)} />
+          {t('Session handoff')}
+          <Hint text={t(HANDOFF_EXPLANATION)} />
+        </label>
+      </section>
+      {numbers !== null && (
+        <section className="settings-section">
+          <h3>{t('Idle session process')}</h3>
+          <label>
+            {t('Stop the pi process after idle, min')}
+            <input
+              type="number"
+              min={0}
+              max={1440}
+              value={numbers.idle}
+              onChange={(e) => {
+                const n = Number(e.target.value)
+                if (Number.isFinite(n)) numbers.onIdle(Math.min(1440, Math.max(0, Math.round(n))))
+              }}
+            />
+          </label>
+          <p className="settings-hint">
+            {t('After a turn ends and the session is idle, the pi process stops after this many minutes if no new prompt arrives and no background subagents are running. The tab and transcript stay; the next prompt starts the process again. 0 — stop right after the turn.')}
+          </p>
+        </section>
+      )}
+    </>
+  )
+}
 
 /** Иконка «?» с тултипом: поповер позиционируется fixed, чтобы не обрезался скроллом модалки настроек. */
 function Hint({ text }: { text: string }): React.JSX.Element {

@@ -14,6 +14,7 @@ import type {
 } from '../../shared/ipc-contracts'
 import { PLAN_WIDGET_KEY, TODO_WIDGET_KEY } from '../../shared/todo'
 import { splitWorktreeHostDir } from '../../shared/worktree'
+import { advancedFlag, advancedFlagAny } from '../../shared/advanced'
 import type { SessionHost } from '../pi/session-host'
 import type { PiHost } from '../pi/pi-host'
 import type { LoopController } from '../pi/loop-controller'
@@ -520,7 +521,7 @@ export class RemoteBridge {
     this.socketSessions.set(socket.seq, remote.id)
     remote.sockets.push(socket)
     remote.unread = false
-    socket.send(JSON.stringify(attachedFrame(remote.id, remote.title, remote.projectName, remote.host.telegramEnabled, this.getSettings().loopsEnabled)))
+    socket.send(JSON.stringify(attachedFrame(remote.id, remote.title, remote.projectName, remote.host.telegramEnabled, advancedFlag(this.getSettings(), remote.host.project, 'loopsEnabled'))))
     // Открытие сессии с телефона = открытие вкладки на ПК (sessions:open): ленивая сессия
     // поднимается, иначе снапшот и статус модели недоступны.
     void remote.host.ensureStarted().catch(() => {})
@@ -631,7 +632,7 @@ export class RemoteBridge {
   private startLoopFromPrompt(socket: RemoteSocket, remote: RemoteSession, frame: PiJsonObject, text: string): void {
     const raw = frame['loop']
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return
-    if (!this.getSettings().loopsEnabled || this.loops === undefined) {
+    if (!advancedFlag(this.getSettings(), remote.host.project, 'loopsEnabled') || this.loops === undefined) {
       socket.send(JSON.stringify(errorFrame('Loops are disabled in settings')))
       return
     }
@@ -795,7 +796,7 @@ export class RemoteBridge {
         boards.push({ project: basename(project.dir), boardId: board.id, name: board.name, columns: board.columns, cards: board.cards })
       }
     }
-    socket.send(JSON.stringify(kanbanBoardsFrame(boards, this.getSettings().loopsEnabled, requestId)))
+    socket.send(JSON.stringify(kanbanBoardsFrame(boards, advancedFlagAny(this.getSettings(), 'loopsEnabled'), requestId)))
   }
 
   private async kanbanOpen(socket: RemoteSocket, frame: PiJsonObject): Promise<void> {
@@ -854,11 +855,11 @@ export class RemoteBridge {
 
   /** Петля колонки: 'while' — пока в колонке есть задачи, 'count' — по числу задач сейчас. */
   private async kanbanLoop(socket: RemoteSocket, frame: PiJsonObject): Promise<void> {
-    if (!this.getSettings().loopsEnabled || this.loops === undefined) {
+    const project = this.kanbanProject(frameString(frame, 'project'))
+    if (project === null || !advancedFlag(this.getSettings(), project, 'loopsEnabled') || this.loops === undefined) {
       socket.send(JSON.stringify(errorFrame('Loops are disabled in settings')))
       return
     }
-    const project = this.kanbanProject(frameString(frame, 'project'))
     const boardId = frameString(frame, 'boardId')
     const columnId = frameString(frame, 'columnId')
     const mode = normalizeLoopMode(frame['mode'])

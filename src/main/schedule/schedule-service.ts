@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto'
 import type { PiEventMessage, PiStatus, ScheduledPrompt, SchedulePromptInput, Settings } from '../../shared/ipc-contracts'
 import type { PiHost } from '../pi/pi-host'
 import type { LoopController } from '../pi/loop-controller'
+import { advancedFlag } from '../../shared/advanced'
 
 interface ScheduleFile {
   version: 1
@@ -157,7 +158,7 @@ export class ScheduleService {
     // Петля поднимается до отправки: prompt резолвится уже после agent_start первого хода,
     // и контроллер не увидел бы его начала (та же последовательность, что в ChatView.send).
     const existingLoop = this.loops.get(item.targetHostId)
-    const startingLoop = item.loop !== null && this.getSettings().loopsEnabled && (existingLoop === null || !existingLoop.active)
+    const startingLoop = item.loop !== null && advancedFlag(this.getSettings(), target.project, 'loopsEnabled') && (existingLoop === null || !existingLoop.active)
     if (startingLoop && item.loop !== null) {
       this.loops.start(item.targetHostId, item.text, item.loop.maxIterations, item.loop.exitCondition)
     }

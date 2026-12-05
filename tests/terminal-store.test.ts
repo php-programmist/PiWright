@@ -29,6 +29,8 @@ const baseSettings: Settings = {
   browserEnabled: false,
   browserAgentPanel: false,
   backgroundSessions: false,
+  autoSessionRename: false,
+  handoffEnabled: false,
   idleProcessMinutes: 10,
   kanbanTheme: 'slate',
   language: 'en',
@@ -57,7 +59,8 @@ const baseSettings: Settings = {
     remote: { enabled: false, port: 7690, staticPin: '' },
     backgroundGraceMinutes: 10
   },
-  projects: [], piPathSsh: '', sshServers: [], projectDbConnections: {}, projectDeployTargets: {}, projectBrowserProfiles: {}
+  projects: [], piPathSsh: '', sshServers: [], projectDbConnections: {}, projectDeployTargets: {}, projectBrowserProfiles: {},
+  projectAdvanced: {}
 }
 
 function seedState(settings: Settings | null): void {

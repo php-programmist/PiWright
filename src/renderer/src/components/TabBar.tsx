@@ -4,7 +4,8 @@
  *  закрыть все: <тип>, слева/справа; для сессий сверху «Переименовать»;
  *  для вкладок с путём — копировать абсолютный и, если путь от корня проекта, относительный. */
 import { useEffect, useRef, useState } from 'react'
-import { useSessionsStore } from '../stores/sessions'
+import { projectKey, useSessionsStore } from '../stores/sessions'
+import { advancedFlag } from '../../../shared/advanced'
 import { useChatStore } from '../stores/chat'
 import { parentTabKey, tabId, useCenterProject, useTabsStore, type ProjectTab, type TabKind } from '../stores/tabs'
 import { useFilesStore } from '../stores/files'
@@ -196,7 +197,13 @@ export function TabBar(): React.JSX.Element | null {
   const activeProjectKey = useTabsStore((s) => s.activeProjectKey)
   const activeHostId = useSessionsStore((s) => s.activeHostId)
   const activeAll = useSessionsStore((s) => s.active)
-  const backgroundSessions = useSessionsStore((s) => s.settings?.backgroundSessions ?? false)
+  const settings = useSessionsStore((s) => s.settings)
+  const projects = useSessionsStore((s) => s.projects)
+  const backgroundSessions = settings !== null && advancedFlag(
+    settings,
+    projects.find((p) => projectKey(p.project) === activeProjectKey)?.project ?? null,
+    'backgroundSessions'
+  )
   const chatHosts = useChatStore((s) => s.hosts)
   const deploySyncStates = useDeploySyncStore((s) => s.byTab)
   const entry = useTabsStore((s) => (s.activeProjectKey !== null ? s.byProject[s.activeProjectKey] : undefined))

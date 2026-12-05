@@ -13,6 +13,7 @@ import { SshProjectDialog } from './SshProjectDialog'
 import { LocalDirDialog } from './LocalDirDialog'
 import { renameDialog } from './RenameDialog'
 import { sameProjectDir, splitWorktreeHostDir } from '../../../shared/worktree'
+import { advancedFlag } from '../../../shared/advanced'
 import type { BackendMode, DaemonStatus, ProjectEntry, SessionSummary } from '../../../shared/ipc-contracts'
 
 const DOT_CLASS: Record<string, string> = {
@@ -241,7 +242,7 @@ function ProjectRow({
   const renameProject = useSessionsStore((s) => s.renameProject)
   const refreshHistory = useSessionsStore((s) => s.refreshHistory)
   const setShowAll = useSessionsStore((s) => s.setShowAll)
-  const backgroundSessions = useSessionsStore((s) => s.settings?.backgroundSessions ?? false)
+  const backgroundSessions = useSessionsStore((s) => s.settings !== null && advancedFlag(s.settings, row.project, 'backgroundSessions'))
   const t = useT()
   const [menuOpen, setMenuOpen] = useState(false)
   const [projRenaming, setProjRenaming] = useState(false)
@@ -410,6 +411,23 @@ function ProjectRow({
           <button className="icon" title={t('Project menu')} onClick={() => setMenuOpen((v) => !v)}>⋯</button>
           {menuOpen && (
             <div className="project-menu">
+              {(row.project.kind === 'native' || row.project.kind === 'wsl') && (
+                <button
+                  className="project-menu-item"
+                  onClick={() => {
+                    setMenuOpen(false)
+                    useSessionsStore.getState().openProjectSettings(row.project)
+                  }}
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
+                    <path
+                      d="M9.4 1.1c-.4-1.4-2.4-1.4-2.8 0l-.1.3a1.5 1.5 0 0 1-2.1.9l-.3-.2c-1.3-.7-2.7.7-2 2l.2.3a1.5 1.5 0 0 1-.9 2.1l-.3.1c-1.4.4-1.4 2.4 0 2.8l.3.1a1.5 1.5 0 0 1 .9 2.1l-.2.3c-.7 1.3.7 2.7 2 2l.3-.2a1.5 1.5 0 0 1 2.1.9l.1.3c.4 1.4 2.4 1.4 2.8 0l.1-.3a1.5 1.5 0 0 1 2.1-.9l.3.2c1.3.7 2.7-.7 2-2l-.2-.3a1.5 1.5 0 0 1 .9-2.1l.3-.1c1.4-.4 1.4-2.4 0-2.8l-.3-.1a1.5 1.5 0 0 1-.9-2.1l.2-.3c.7-1.3-.7-2.7-2-2l-.3.2a1.5 1.5 0 0 1-2.1-.9l-.1-.3zM8 10.9a2.9 2.9 0 1 1 0-5.8 2.9 2.9 0 0 1 0 5.8z"
+                      fill="currentColor"
+                    />
+                  </svg>
+                  {t('Settings')}
+                </button>
+              )}
               <button
                 className="project-menu-item"
                 onClick={() => {

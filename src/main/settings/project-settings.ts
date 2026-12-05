@@ -11,6 +11,7 @@ import { isValidGitRepoRel } from '../../shared/git-repos'
 import { mergeProjectTabs, type ProjectTabsSnapshot } from '../../shared/project-tabs'
 import { mergePinnedBranches } from '../../shared/pinned-branches'
 import { mergeDbConnections, mergeDeployTargets, mergeExpandedProjects, mergeTerminalTabs, type TerminalTabsSnapshot } from './settings-sanitize'
+import { readAdvancedOverrides, type AdvancedOverrides } from '../../shared/advanced'
 
 /** Плоский файл настроек проекта; version — на будущие миграции формата. */
 export interface ProjectSettingsFile {
@@ -29,6 +30,8 @@ export interface ProjectSettingsFile {
   browserProfile?: string
   /** Выбранный репозиторий git-панели/шапки (rel из GitRepoInfo). */
   gitRepo?: string
+  /** Переопределения расширенных фич. Нет ключа — глобальное значение. */
+  advanced?: AdvancedOverrides
 }
 
 const PROJECT_DIR_NAME = '.piwright'
@@ -78,6 +81,8 @@ export function mergeProjectSettingsFile(raw: unknown): ProjectSettingsFile {
     out.browserProfile = browserProfile
   }
   if (isValidGitRepoRel(value['gitRepo'])) out.gitRepo = value['gitRepo']
+  const advanced = readAdvancedOverrides(value['advanced'])
+  if (Object.keys(advanced).length > 0) out.advanced = advanced
   return out
 }
 

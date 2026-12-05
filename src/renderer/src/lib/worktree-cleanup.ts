@@ -4,6 +4,7 @@ import { confirmDialog } from '../components/ConfirmDialog'
 import { useSessionsStore } from '../stores/sessions'
 import { tFor, type TFunc } from './i18n'
 import { sameProjectDir, splitWorktreeHostDir } from '../../../shared/worktree'
+import { advancedFlag } from '../../../shared/advanced'
 
 function translator(): TFunc {
   return tFor(useSessionsStore.getState().settings?.language ?? 'en')
@@ -20,7 +21,8 @@ function translator(): TFunc {
 export async function closeSessionAndSweepWorktree(hostId: string, askCleanup = true): Promise<void> {
   const sessions = useSessionsStore.getState()
   const row = sessions.active.find((r) => r.hostId === hostId)
-  if (row !== undefined && !row.background && row.dot !== 'idle' && sessions.settings?.backgroundSessions === true) {
+  const backgroundOn = sessions.settings !== null && row !== undefined && advancedFlag(sessions.settings, row.project, 'backgroundSessions')
+  if (row !== undefined && !row.background && row.dot !== 'idle' && backgroundOn) {
     void window.piwright.backgroundSession(hostId)
     sessions.setBackground(hostId, true)
     return

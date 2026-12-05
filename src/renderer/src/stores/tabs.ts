@@ -6,6 +6,7 @@ import type { ProjectEntry, SessionSummary } from '../../../shared/ipc-contracts
 import type { ProjectTabKind, SavedProjectTab } from '../../../shared/project-tabs'
 import { setProjectTabs } from '../../../shared/project-tabs'
 import { projectKey, projectForKey, useSessionsStore } from './sessions'
+import { advancedFlag } from '../../../shared/advanced'
 import { splitWorktreeHostDir } from '../../../shared/worktree'
 
 /** Проект центрального контента: активная сессия, иначе проект активной вкладки
@@ -244,7 +245,8 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       } else {
         const snap = useSessionsStore.getState().settings?.projectTabs[key]
         if (snap !== undefined) {
-          const kanbanOn = useSessionsStore.getState().settings?.kanbanEnabled ?? false
+          const settingsNow = useSessionsStore.getState().settings
+          const kanbanOn = settingsNow !== null && advancedFlag(settingsNow, projectForKey(key), 'kanbanEnabled')
           const restored = snap.tabs.map((t) => ({
             kind: t.kind,
             project: projectForKey(key),
@@ -414,8 +416,10 @@ export const useTabsStore = create<TabsState>((set, get) => ({
   },
 
   purgeKanbanTabs: () => {
-    if (useSessionsStore.getState().settings?.kanbanEnabled ?? false) return
+    const settingsNow = useSessionsStore.getState().settings
+    if (settingsNow === null) return
     for (const [key, entry] of Object.entries(get().byProject)) {
+      if (advancedFlag(settingsNow, projectForKey(key), 'kanbanEnabled')) continue
       for (const kind of ['kanban', 'task'] as const) {
         if (entry.tabs.some((t) => t.kind === kind)) get().closeAllOfType(projectForKey(key), kind)
       }

@@ -4,6 +4,7 @@ import type { KanbanBoard, KanbanCard, KanbanColumn, KanbanWorkflow } from '../.
 import type { KanbanMutationResult } from '../../../../shared/ipc-contracts'
 import { draftMap, loopExitMap, useChatStore } from '../../stores/chat'
 import { useSessionsStore, projectKey } from '../../stores/sessions'
+import { advancedFlag } from '../../../../shared/advanced'
 import { parentTabKey, useTabsStore } from '../../stores/tabs'
 import { useKanbanStore } from '../../stores/kanban'
 import type { ProjectTab } from '../../stores/tabs'
@@ -52,7 +53,7 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const [columnRenameText, setColumnRenameText] = useState('')
   const [addingCardColumnId, setAddingCardColumnId] = useState<string | null>(null)
   const [newCardTitle, setNewCardTitle] = useState('')
-  const loopsEnabled = useSessionsStore((s) => s.settings?.loopsEnabled ?? false)
+  const loopsEnabled = useSessionsStore((s) => s.settings !== null && advancedFlag(s.settings, tab.project, 'loopsEnabled'))
   const [columnMenu, setColumnMenu] = useState<{ columnId: string; x: number; y: number } | null>(null)
   const columnMenuRef = useRef<HTMLDivElement | null>(null)
   const [moveCardsFrom, setMoveCardsFrom] = useState<string | null>(null)

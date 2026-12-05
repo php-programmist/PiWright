@@ -30,6 +30,7 @@ import { injectIntoPrompt, onPromptInject } from '../../lib/prompt-inject'
 import { onAttachmentInject } from '../../lib/attachment-inject'
 import { formatBrowserGrab } from '../../../../shared/browser-grab'
 import { sameProjectDir, splitWorktreeHostDir } from '../../../../shared/worktree'
+import { advancedFlag } from '../../../../shared/advanced'
 import { slashTokenOf, filterSlashCommands } from '../../../../shared/slash-commands'
 import type { DialogAnswer } from '../../../../shared/agent-events'
 import type { PiSlashCommand } from '../../../../shared/protocol-types'
@@ -330,8 +331,9 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
   const activeHostId = useSessionsStore((s) => s.activeHostId)
   const placement = useSessionsStore((s) => s.settings?.selectorPlacement ?? 'top')
   const sendOnEnter = useSessionsStore((s) => s.settings?.sendOnEnter ?? true)
-  const loopsEnabled = useSessionsStore((s) => s.settings?.loopsEnabled ?? false)
-  const backgroundSessions = useSessionsStore((s) => s.settings?.backgroundSessions ?? false)
+  const loopsEnabled = useSessionsStore((s) => s.settings !== null && advancedFlag(s.settings, s.active.find((r) => r.hostId === s.activeHostId)?.project ?? null, 'loopsEnabled'))
+  const backgroundSessions = useSessionsStore((s) => s.settings !== null && advancedFlag(s.settings, s.active.find((r) => r.hostId === s.activeHostId)?.project ?? null, 'backgroundSessions'))
+  const handoffEnabled = useSessionsStore((s) => s.settings !== null && advancedFlag(s.settings, s.active.find((r) => r.hostId === s.activeHostId)?.project ?? null, 'handoffEnabled'))
   const autoCopySelection = useSessionsStore((s) => s.settings?.autoCopySelection ?? false)
   const t = useT()
   const status = chat?.status ?? null
@@ -1298,6 +1300,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
             </svg>
           )}
         </button>
+        {handoffEnabled && (
         <button
           className="icon"
           title={t('Handoff to a new session')}
@@ -1314,6 +1317,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
             />
           </svg>
         </button>
+        )}
       </header>
       {bannerError !== null && (
         <div className="error-banner">
@@ -1385,7 +1389,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
           {t('Copied')}
         </div>
       )}
-      {handoffOpen && status !== null && (
+      {handoffEnabled && handoffOpen && status !== null && (
         <HandoffDialog
           models={status.models}
           modelKey={status.model}

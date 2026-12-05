@@ -19,6 +19,7 @@ import { decodeAskQaPairs } from '../../shared/ask-questions'
 import { ensureAskExtension } from './ask-extension'
 import { ensureSessionToolsExtension } from './session-tools-extension'
 import { ensureHandoffExtension } from './handoff-extension'
+import { advancedFlag } from '../../shared/advanced'
 import { ensureLoopStopExtension } from './loop-stop-extension'
 import { ensureModelsRefreshExtension, MODELS_REFRESH_COMMAND } from './models-refresh-extension'
 import { ensureKanbanExtension } from './kanban-extension'
@@ -108,12 +109,12 @@ function ensurePiwrightExtensions(project: ProjectEntry, settings: Settings): Pr
   const extensions = [
     ensureAskExtension(project, settings),
     ensureSessionToolsExtension(project, settings),
-    ensureHandoffExtension(project, settings),
     ensureModelsRefreshExtension(project, settings),
     ensureSubagentBridgeExtension(project, settings),
-    ...(settings.loopsEnabled ? [ensureLoopStopExtension(project, settings)] : []),
-    ...(settings.kanbanEnabled ? [ensureKanbanExtension(project, settings)] : []),
-    ...(settings.browserEnabled ? [ensureBrowserExtension(project, settings)] : [])
+    ...(advancedFlag(settings, project, 'handoffEnabled') ? [ensureHandoffExtension(project, settings)] : []),
+    ...(advancedFlag(settings, project, 'loopsEnabled') ? [ensureLoopStopExtension(project, settings)] : []),
+    ...(advancedFlag(settings, project, 'kanbanEnabled') ? [ensureKanbanExtension(project, settings)] : []),
+    ...(advancedFlag(settings, project, 'browserEnabled') ? [ensureBrowserExtension(project, settings)] : [])
   ]
   return Promise.all(extensions)
 }
@@ -444,10 +445,15 @@ export class SessionHost {
         this.trackSubagents(kind, id)
         this.emit({ type: 'subagents_activity', kind, id })
       },
-      onHandoffRequest: (signal) => this.listener.onHandoffRequest(signal),
+      onHandoffRequest: (signal) => {
+        if (!advancedFlag(this.getSettings(), this.project, 'handoffEnabled')) {
+          this.emit({ type: 'notify', message: 'Handoff is disabled in settings', isError: true })
+          return
+        }
+        this.listener.onHandoffRequest(signal)
+      },
       onBrowserOpenPanel: () => {
-        // Фича «агент открывает панель браузера»: без настройки запрос молча игнорируется.
-        if (this.getSettings().browserAgentPanel) this.emit({ type: 'browser_open_panel' })
+        if (advancedFlag(this.getSettings(), this.project, 'browserAgentPanel')) this.emit({ type: 'browser_open_panel' })
       }
     })
     const conn = new PiConnection(created.backend.spawner, {
@@ -1469,6 +1475,7 @@ export class SessionHost {
   /** Первое сообщение новой сессии: одноразовый pi с той же моделью придумывает название 2-3 слова,
    *  затем оно ставится через rename (set_session_name). Любая неудача — промпт уходит без названия. */
   private async maybeGenerateTitle(message: string): Promise<void> {
+    if (!advancedFlag(this.getSettings(), this.project, 'autoSessionRename')) return
     if (this.titleGenerated || this.sessionName !== null || this.firstUserText !== null) return
     this.titleGenerated = true
     const model = modelKey(this.handshake?.model)

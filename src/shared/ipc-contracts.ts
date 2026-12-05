@@ -4,6 +4,7 @@ import type { PiModelInfo, PiSlashCommand } from './protocol-types'
 import type { ProjectTabsSnapshot } from './project-tabs'
 import type { KanbanBoard, KanbanCommitRef, KanbanSessionRef } from './kanban'
 import type { KanbanTheme } from './kanban-theme'
+import type { AdvancedOverrides } from './advanced'
 
 /** Бэкенд проекта: нативный pi на Windows, pi в WSL-дистрибутиве или pi на удалённом сервере по SSH. */
 export type BackendMode = 'native' | 'wsl' | 'ssh'
@@ -228,6 +229,10 @@ export interface Settings {
   browserAgentPanel: boolean
   /** Фоновые сессии: демон-хост (сессии переживают закрытие приложения) + кнопки остановки в UI. */
   backgroundSessions: boolean
+  /** Автоназвание новой сессии по первому промпту (одноразовый pi). Ручной rename и rename_session не трогает. */
+  autoSessionRename: boolean
+  /** Кнопка передачи эстафеты и инструмент handoff в новых сессиях. */
+  handoffEnabled: boolean
   /** Минуты, сколько держать процесс pi после хода в idle. 0 — остановить сразу. */
   idleProcessMinutes: number
   /** Id темы оформления досок (дефолт 'slate'); id пользовательской темы — из kanban-themes.json. */
@@ -286,6 +291,8 @@ export interface Settings {
   projectGitRepos: Record<string, string>
   /** Превью SQL перед применением правок таблицы БД (зелёная стрелка). */
   dbSqlPreview: boolean
+  /** Переопределения расширенных фич по projectKey (native/wsl). Нет ключа — глобальное значение. */
+  projectAdvanced: Record<string, AdvancedOverrides>
 }
 
 /** Зелёная точка на задаче после закрытия сессии: sessions — pi session id с непрочитанным

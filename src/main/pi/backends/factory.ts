@@ -11,6 +11,7 @@ import { buildSshSpec, resolveSshPi } from './ssh'
 import { errorMessage } from '../../../shared/errors'
 import { createDaemonSpawner } from '../../daemon/spawner'
 import { getSshService } from '../../ssh/ssh-service'
+import { advancedFlag } from '../../../shared/advanced'
 
 export type CreateBackendResult = { backend: PiBackend; error: null } | { backend: null; error: string }
 
@@ -32,7 +33,10 @@ export async function createPiBackend(project: ProjectEntry, settings: Settings)
     return {
       backend: {
         displayName: 'Native (host)',
-        spawner: createDaemonSpawner({ buildSpec: (req) => buildNativeSpec(piPath, req) })
+        spawner: createDaemonSpawner({
+          buildSpec: (req) => buildNativeSpec(piPath, req),
+          useDaemon: () => advancedFlag(settings, project, 'backgroundSessions')
+        })
       },
       error: null
     }
@@ -52,7 +56,10 @@ export async function createPiBackend(project: ProjectEntry, settings: Settings)
       return {
         backend: {
           displayName: `SSH: ${server.name}`,
-          spawner: createDaemonSpawner({ buildSpec: (req) => buildSshSpec(server, secret, piPath, req) })
+          spawner: createDaemonSpawner({
+            buildSpec: (req) => buildSshSpec(server, secret, piPath, req),
+            useDaemon: () => advancedFlag(settings, project, 'backgroundSessions')
+          })
         },
         error: null
       }
@@ -75,7 +82,10 @@ export async function createPiBackend(project: ProjectEntry, settings: Settings)
   return {
     backend: {
       displayName: `WSL: ${distro}`,
-      spawner: createDaemonSpawner({ buildSpec: (req) => buildWslSpec(distro, piPath, req) })
+      spawner: createDaemonSpawner({
+        buildSpec: (req) => buildWslSpec(distro, piPath, req),
+        useDaemon: () => advancedFlag(settings, project, 'backgroundSessions')
+      })
     },
     error: null
   }

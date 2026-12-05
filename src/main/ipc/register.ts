@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs'
 import { win32, join } from 'node:path'
 import type { RpcRouter } from './router'
 import { errorMessage } from '../../shared/errors'
+import { advancedFlag, mergeProjectAdvancedMap } from '../../shared/advanced'
 import { TERMINAL_PROFILE_IDS } from '../../shared/ipc-contracts'
 import {
   ATTACHMENTS_CHOOSE_CHANNEL,
@@ -696,11 +697,23 @@ export function registerIpc(
       if (typeof raw['browserEnabled'] === 'boolean') {
         safe.browserEnabled = raw['browserEnabled']
       }
+      if (typeof raw['browserAgentPanel'] === 'boolean') {
+        safe.browserAgentPanel = raw['browserAgentPanel']
+      }
       if (typeof raw['backgroundSessions'] === 'boolean') {
         safe.backgroundSessions = raw['backgroundSessions']
       }
+      if (typeof raw['autoSessionRename'] === 'boolean') {
+        safe.autoSessionRename = raw['autoSessionRename']
+      }
+      if (typeof raw['handoffEnabled'] === 'boolean') {
+        safe.handoffEnabled = raw['handoffEnabled']
+      }
       if (typeof raw['dbSqlPreview'] === 'boolean') {
         safe.dbSqlPreview = raw['dbSqlPreview']
+      }
+      if (raw['projectAdvanced'] !== null && typeof raw['projectAdvanced'] === 'object' && !Array.isArray(raw['projectAdvanced'])) {
+        safe.projectAdvanced = mergeProjectAdvancedMap(raw['projectAdvanced'])
       }
       if (typeof raw['kanbanTheme'] === 'string' && raw['kanbanTheme'].trim().length > 0) {
         safe.kanbanTheme = raw['kanbanTheme'].trim().slice(0, 32)
@@ -796,7 +809,7 @@ export function registerIpc(
       }
     }
     const next = settings.set(safe)
-    if (!next.loopsEnabled) loops.stopAll()
+    loops.stopWhere((project) => !advancedFlag(next, project, 'loopsEnabled'))
     notifications?.onSettingsChanged(next)
     // Секреты удалённых SSH-серверов чистим (id больше нет в списке).
     try {
@@ -1202,7 +1215,11 @@ export function registerIpc(
   })
 
   router.handle(SESSIONS_BACKGROUND_CHANNEL, (hostId: unknown) => {
-    if (settings.get().backgroundSessions !== true) return { ok: false, error: 'Background sessions are disabled' }
+    const session = typeof hostId === 'string' ? host(piHost, hostId) : null
+    const enabled = session !== null
+      ? advancedFlag(settings.get(), session.project, 'backgroundSessions')
+      : settings.get().backgroundSessions === true
+    if (!enabled) return { ok: false, error: 'Background sessions are disabled' }
     if (typeof hostId === 'string') piHost.background(hostId)
     return { ok: true, error: null }
   })
@@ -1307,7 +1324,11 @@ export function registerIpc(
   })
 
   router.handle(LOOP_START_CHANNEL, (hostId: unknown, prompt: unknown, maxIterations: unknown, exitCondition: unknown) => {
-    if (!settings.get().loopsEnabled) return { ok: false, error: 'Loops are disabled in settings' }
+    const session = typeof hostId === 'string' ? host(piHost, hostId) : null
+    const loopsOn = session !== null
+      ? advancedFlag(settings.get(), session.project, 'loopsEnabled')
+      : settings.get().loopsEnabled
+    if (!loopsOn) return { ok: false, error: 'Loops are disabled in settings' }
     if (typeof hostId !== 'string' || typeof prompt !== 'string' || prompt.trim().length === 0 || typeof maxIterations !== 'number') {
       return { ok: false, error: 'Invalid loop request' }
     }
@@ -1325,7 +1346,11 @@ export function registerIpc(
   })
 
   router.handle(LOOP_RESUME_CHANNEL, (hostId: unknown) => {
-    if (!settings.get().loopsEnabled) return { ok: false, error: 'Loops are disabled in settings' }
+    const session = typeof hostId === 'string' ? host(piHost, hostId) : null
+    const loopsOn = session !== null
+      ? advancedFlag(settings.get(), session.project, 'loopsEnabled')
+      : settings.get().loopsEnabled
+    if (!loopsOn) return { ok: false, error: 'Loops are disabled in settings' }
     if (typeof hostId !== 'string') return { ok: false, error: 'Invalid loop request' }
     const info = loops.resume(hostId)
     return info === null ? { ok: false, error: 'Loop is not found' } : { ok: true, error: null }

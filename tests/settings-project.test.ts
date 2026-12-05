@@ -295,4 +295,32 @@ describe('ProjectSettingsStore + мигратор', () => {
     rmSync(projDir, { recursive: true, force: true })
     rmSync(settingsDir, { recursive: true, force: true })
   })
+
+  it('переопределения расширенных фич пишутся в файл проекта и сбрасываются пустой картой', () => {
+    const settingsDir = tempSettingsDir()
+    const projDir = tempProject()
+    const file = join(settingsDir, 'settings.json')
+    const service = new SettingsService(file)
+    service.set({ projects: [{ kind: 'native', dir: projDir }], kanbanEnabled: true, handoffEnabled: false })
+    const pk = projectKeyOf({ kind: 'native', dir: projDir })
+
+    service.set({ projectAdvanced: { [pk]: { kanbanEnabled: false, handoffEnabled: true } } })
+    expect(readJson(projectSettingsPath(projDir))['advanced']).toEqual({ kanbanEnabled: false, handoffEnabled: true })
+    expect(readJson(file)['projectAdvanced']).toEqual({})
+    expect(readJson(file)['kanbanEnabled']).toBe(true)
+    expect(service.get().projectAdvanced[pk]).toEqual({ kanbanEnabled: false, handoffEnabled: true })
+    expect(service.get().kanbanEnabled).toBe(true)
+
+    service.set({ projectAdvanced: {} })
+    expect(readJson(projectSettingsPath(projDir))['advanced']).toBeUndefined()
+    expect(service.get().projectAdvanced).toEqual({})
+
+    const restarted = new SettingsService(file)
+    expect(restarted.get().kanbanEnabled).toBe(true)
+    expect(restarted.get().handoffEnabled).toBe(false)
+    expect(restarted.get().autoSessionRename).toBe(false)
+
+    rmSync(projDir, { recursive: true, force: true })
+    rmSync(settingsDir, { recursive: true, force: true })
+  })
 })

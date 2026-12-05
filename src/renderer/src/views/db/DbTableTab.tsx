@@ -11,6 +11,7 @@ import type { DbPendingChange, DbTableDataResult, DbTableOrder } from '../../../
 import type { ProjectTab } from '../../stores/tabs'
 import { dbTableKey, useDbStore } from '../../stores/db'
 import { useSessionsStore } from '../../stores/sessions'
+import { advancedFlag } from '../../../../shared/advanced'
 import { DbGrid, type DbCellTarget } from './DbGrid'
 
 const PAGE_SIZES = [50, 100, 200]
@@ -55,7 +56,7 @@ export function DbTableTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const pending = useDbStore((s) => s.pendingByTable[pendingKey])
   const dbPendingSet = useDbStore((s) => s.dbPendingSet)
   const dbPendingClear = useDbStore((s) => s.dbPendingClear)
-  const sqlPreview = useSessionsStore((s) => s.settings?.dbSqlPreview ?? true)
+  const sqlPreview = useSessionsStore((s) => (s.settings === null ? true : advancedFlag(s.settings, tab.project, 'dbSqlPreview')))
   const [pageSize, setPageSize] = useState(PAGE_SIZES[0])
   const [offset, setOffset] = useState(0)
   const [orderBy, setOrderBy] = useState<DbTableOrder | null>(null)

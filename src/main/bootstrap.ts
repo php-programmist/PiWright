@@ -22,6 +22,7 @@ import {
 import type { DaemonSkewInfo, DaemonStatus, DaemonStopResult, PiStatus, ProjectEntry, Settings } from '../shared/ipc-contracts'
 import type { RpcPlatform } from '../shared/rpc-transport'
 import { normalizeDir, splitWorktreeHostDir } from '../shared/worktree'
+import { advancedFlag, advancedFlagAny } from '../shared/advanced'
 import { registerIpc, type IpcHost } from './ipc/register'
 import { RpcRouter } from './ipc/router'
 import { EventBroadcaster } from './ipc/events'
@@ -148,7 +149,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     appVersion: host.appVersion,
     getTelegramToken: () => tokenStore.read(),
     // Настройка «Фоновые сессии» выключена — демон не подключается/не запускается, спавны локальные.
-    isEnabled: () => settings.get().backgroundSessions,
+    isEnabled: () => advancedFlagAny(settings.get(), 'backgroundSessions'),
     nodeHost: host.nodeHost === true,
     onVersionSkew: (info) => {
       daemonSkew = info
@@ -199,7 +200,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     // Тогглы сессии (telegram/shared) восстанавливаются по файлу при открытии существующей сессии;
     // там же возвращается петля, отвязанная вместе с вкладкой (или пережавшая рестарт в настройках).
     (created, sessionFile) => {
-      if (settings.get().loopsEnabled) loopController?.reattach(sessionFile, created.id)
+      if (advancedFlag(settings.get(), created.project, 'loopsEnabled')) loopController?.reattach(sessionFile, created.id)
       const toggles = settings.get().sessionToggles[sessionFile]
       if (toggles === undefined) return
       if (toggles.telegram && !created.telegramEnabled) {
@@ -231,14 +232,14 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     // До спавна: pi читает mcp.json на старте и раздаёт env дочерним MCP-серверам.
     async (project) => {
       const current = settings.get()
-      const endpoint = current.browserEnabled ? browserCdp.endpoint() : null
+      const endpoint = advancedFlag(current, project, 'browserEnabled') ? browserCdp.endpoint() : null
       await syncBrowserMcp(project, current, endpoint).catch(() => null)
       if (endpoint === null) return null
       const env: Record<string, string> = {
         PIWRIGHT_BROWSER_CDP: endpoint,
         PLAYWRIGHT_MCP_CDP_ENDPOINT: `http://${endpoint}`
       }
-      if (current.browserAgentPanel) env['PIWRIGHT_BROWSER_PANEL'] = '1'
+      if (advancedFlag(current, project, 'browserAgentPanel')) env['PIWRIGHT_BROWSER_PANEL'] = '1'
       return env
     }
   )
@@ -333,7 +334,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
   browserCdp.onAgentCommand((tabId) => {
     events.emit(BROWSER_AGENT_ACTIVITY_CHANNEL, { tabId })
   })
-  browserCdp.applyEnabled(settings.get().browserEnabled)
+  browserCdp.applyEnabled(advancedFlagAny(settings.get(), 'browserEnabled'))
   const httpService = new HttpService(() => settings.get(), (url) => host.ipc.openExternal(url))
   registerIpc(router, settings, piHost, gitService, fileService, terminalService, browserService, browserInspect, browserDraw, browserHistory, browserProfiles, browserZoom, loopController, kanbanService, kanbanThemes, dbService, httpService, host.ipc, {
     tokenStore,
@@ -342,15 +343,16 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     onSettingsChanged: (next) => {
       bridge?.applySettings(next)
       deployService.syncWatchers()
-      if (!next.browserEnabled) void browserInspect?.disableAll()
-      browserCdp.applyEnabled(next.browserEnabled)
+      const browserOn = advancedFlagAny(next, 'browserEnabled')
+      if (!browserOn) void browserInspect?.disableAll()
+      browserCdp.applyEnabled(browserOn)
       host.onSettingsChanged?.(next)
     }
   }, scheduledService, statsService, host.updateInfo, browserCdp)
   // Каналы демона: статус (индикатор «N в фоне»), остановка фоновых, решение version-skew.
   router.handle(DAEMON_STATUS_CHANNEL, async (): Promise<DaemonStatus> => {
     // Настройка «Фоновые сессии» выключена — индикатор фона скрыт, даже если старый демон ещё жив.
-    if (!settings.get().backgroundSessions) return { alive: false, background: 0, skew: daemonSkew, sessions: [] }
+    if (!advancedFlagAny(settings.get(), 'backgroundSessions')) return { alive: false, background: 0, skew: daemonSkew, sessions: [] }
     const client = getDaemonClient()
     if (client === null || !client.connectedNow) return { alive: false, background: 0, skew: daemonSkew, sessions: [] }
     try {
@@ -372,7 +374,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
     }
   })
   router.handle(DAEMON_STOP_BACKGROUND_CHANNEL, async (): Promise<DaemonStopResult> => {
-    if (!settings.get().backgroundSessions) return { ok: false, stopped: 0, error: 'Background sessions are disabled in settings' }
+    if (!advancedFlagAny(settings.get(), 'backgroundSessions')) return { ok: false, stopped: 0, error: 'Background sessions are disabled in settings' }
     const client = getDaemonClient()
     if (client === null || !client.connectedNow) return { ok: false, stopped: 0, error: 'Daemon is not running' }
     try {
@@ -420,10 +422,10 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
   // Прерванные убийством демона ходы (записи пишет демон на agent_start): хосты возобновления
   // создаются вместе с вкладками, промпт «Continue» уйдёт после первого sessions:list.
   // Файл расходуется сразу: без демона (настройка выключена) записи устаревшие.
-  if (settings.get().backgroundSessions) {
+  if (advancedFlagAny(settings.get(), 'backgroundSessions')) {
     for (const entry of loadResumeEntries(host.userDataPath)) {
       const project = settings.get().projects.find((p) => p.dir === entry.projectDir)
-      if (project === undefined) continue
+      if (project === undefined || !advancedFlag(settings.get(), project, 'backgroundSessions')) continue
       const existing = piHost.bySessionFile(entry.sessionFile)
       piHost.queueContinue((existing ?? piHost.create(project, entry.sessionFile)).id)
     }

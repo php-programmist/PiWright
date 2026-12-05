@@ -1,0 +1,110 @@
+/** Включаемые фичи «Расширенных возможностей». Числа (idle, grace) и тема канбана сюда не входят.
+ *  Переопределение проекта — разреженный набор: нет ключа = значение глобальное. */
+import { normalizeDir, splitWorktreeHostDir } from './worktree'
+
+export const ADVANCED_KEYS = [
+  'loopsEnabled',
+  'loopCloseSession',
+  'kanbanEnabled',
+  'browserEnabled',
+  'browserAgentPanel',
+  'dbSqlPreview',
+  'backgroundSessions',
+  'autoSessionRename',
+  'handoffEnabled'
+] as const
+
+export type AdvancedKey = (typeof ADVANCED_KEYS)[number]
+
+export type AdvancedOverrides = Partial<Record<AdvancedKey, boolean>>
+
+/** Глобальные флаги + карта переопределений. Структурный тип, чтобы не циклиться с ipc-contracts. */
+export interface AdvancedSource {
+  loopsEnabled: boolean
+  loopCloseSession: boolean
+  kanbanEnabled: boolean
+  browserEnabled: boolean
+  browserAgentPanel: boolean
+  dbSqlPreview: boolean
+  backgroundSessions: boolean
+  autoSessionRename: boolean
+  handoffEnabled: boolean
+  projectAdvanced: Record<string, AdvancedOverrides>
+}
+
+export function readAdvancedOverrides(raw: unknown): AdvancedOverrides {
+  const out: AdvancedOverrides = {}
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return out
+  const rec = raw as Record<string, unknown>
+  for (const key of ADVANCED_KEYS) {
+    if (typeof rec[key] === 'boolean') out[key] = rec[key]
+  }
+  return out
+}
+
+/** Карта projectKey → overrides. Пустые объекты не храним. */
+export function mergeProjectAdvancedMap(raw: unknown): Record<string, AdvancedOverrides> {
+  const out: Record<string, AdvancedOverrides> = {}
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return out
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (key.length === 0 || key.length > 512) continue
+    const overrides = readAdvancedOverrides(value)
+    if (Object.keys(overrides).length > 0) out[key] = overrides
+  }
+  return out
+}
+
+/** Ключ переопределений: worktree сидит на настройках корневого проекта. SSH файла не имеет. */
+export function advancedProjectKey(project: { kind: string; dir: string }): string {
+  const root = splitWorktreeHostDir(project.dir)?.root ?? project.dir
+  return `${project.kind}\u0000${normalizeDir(root)}`
+}
+
+function projectFileBacked(project: { kind: string; dir: string }): boolean {
+  return project.kind === 'native' || project.kind === 'wsl'
+}
+
+/** Эффективный флаг. SSH и неизвестный проект — только глобальное значение. */
+export function advancedFlag(settings: AdvancedSource, project: { kind: string; dir: string } | null | undefined, key: AdvancedKey): boolean {
+  const global = settings[key]
+  if (project === undefined || project === null || !projectFileBacked(project)) return global
+  const override = settings.projectAdvanced[advancedProjectKey(project)]?.[key]
+  return override ?? global
+}
+
+/** Сервис на процесс (демон, CDP): жив, если глобально включён или хотя бы один проект явно включил.
+ *  Явный false проекта глобальный сервис не гасит — он ещё нужен остальным. */
+export function advancedFlagAny(settings: AdvancedSource, key: AdvancedKey): boolean {
+  if (settings[key]) return true
+  for (const overrides of Object.values(settings.projectAdvanced)) {
+    if (overrides[key] === true) return true
+  }
+  return false
+}
+
+/** Одно переопределение. Совпадение с глобальным снимает ключ, пустой набор снимает проект. */
+export function withAdvancedOverride(
+  settings: AdvancedSource,
+  project: { kind: string; dir: string },
+  key: AdvancedKey,
+  value: boolean
+): Record<string, AdvancedOverrides> {
+  const map: Record<string, AdvancedOverrides> = { ...settings.projectAdvanced }
+  const id = advancedProjectKey(project)
+  const current: AdvancedOverrides = { ...(map[id] ?? {}) }
+  if (value === settings[key]) delete current[key]
+  else current[key] = value
+  if (Object.keys(current).length === 0) delete map[id]
+  else map[id] = current
+  return map
+}
+
+/** Сброс всех переопределений проекта. Остальные проекты карты не трогает. */
+export function clearProjectAdvanced(
+  settings: AdvancedSource,
+  project: { kind: string; dir: string }
+): Record<string, AdvancedOverrides> {
+  const map: Record<string, AdvancedOverrides> = { ...settings.projectAdvanced }
+  delete map[advancedProjectKey(project)]
+  return map
+}

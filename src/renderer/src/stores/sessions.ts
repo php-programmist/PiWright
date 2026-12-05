@@ -46,7 +46,10 @@ interface SessionsState {
   setSidebarWidth: (width: number) => void
   setSidebarCollapsed: (collapsed: boolean) => void
   settingsOpen: boolean
+  /** null — глобальные настройки. Проект — модалка только с расширенными фичами. */
+  settingsProject: ProjectEntry | null
   openSettings: () => void
+  openProjectSettings: (project: ProjectEntry) => void
   closeSettings: () => void
   load: () => Promise<void>
   applyStatus: (status: import('../../../shared/ipc-contracts').PiStatus) => void
@@ -126,12 +129,14 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
   sidebarWidth: 280,
   sidebarCollapsed: false,
   settingsOpen: false,
+  settingsProject: null,
   settings: null,
 
   setSidebarWidth: (width) => set({ sidebarWidth: Math.min(Math.max(Math.round(width), 220), 480) }),
   setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
-  openSettings: () => set({ settingsOpen: true }),
-  closeSettings: () => set({ settingsOpen: false }),
+  openSettings: () => set({ settingsOpen: true, settingsProject: null }),
+  openProjectSettings: (project) => set({ settingsOpen: true, settingsProject: project }),
+  closeSettings: () => set({ settingsOpen: false, settingsProject: null }),
   load: async () => {
     const [snapshot, settings] = await Promise.all([window.piwright.listSessions(), window.piwright.getSettings()])
     set((state) => ({

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import type { KanbanSessionRef } from '../../../shared/kanban'
 import type { ProjectEntry, SessionSummary } from '../../../shared/ipc-contracts'
 import { projectKey, useSessionsStore } from '../stores/sessions'
+import { advancedFlag } from '../../../shared/advanced'
 import { parentTabKey, useTabsStore } from '../stores/tabs'
 import { useLang, useT } from '../lib/i18n'
 
@@ -155,7 +156,7 @@ export function SessionTaskChips({
   project: ProjectEntry | null
   sessionId: string | null
 }): React.JSX.Element | null {
-  const kanbanEnabled = useSessionsStore((s) => s.settings?.kanbanEnabled ?? false)
+  const kanbanEnabled = useSessionsStore((s) => s.settings !== null && advancedFlag(s.settings, project, 'kanbanEnabled'))
   const scope = `${project?.dir ?? ''}\u0000${sessionId ?? ''}`
   const [found, setFound] = useState<{ scope: string; refs: SessionTaskRef[] } | null>(null)
 

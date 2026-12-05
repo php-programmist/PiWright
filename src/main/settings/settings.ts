@@ -7,6 +7,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { type DbConnectionEntry, type NotificationSettings, type PersistedLoop, type ProjectEntry, type SessionToggles, type Settings, type SavedSessionTab, type SshAuthType, type SshServerEntry } from '../../shared/ipc-contracts'
+import { mergeProjectAdvancedMap } from '../../shared/advanced'
 import { KANBAN_DEFAULT_THEME_ID } from '../../shared/kanban-theme'
 import { mergeKanbanCardAttention } from '../../shared/kanban'
 import { mergeProjectTabs } from '../../shared/project-tabs'
@@ -47,6 +48,8 @@ export const DEFAULT_SETTINGS: Settings = {
   browserEnabled: false,
   browserAgentPanel: false,
   backgroundSessions: false,
+  autoSessionRename: false,
+  handoffEnabled: false,
   idleProcessMinutes: 10,
   dbSqlPreview: true,
   kanbanTheme: KANBAN_DEFAULT_THEME_ID,
@@ -76,7 +79,8 @@ export const DEFAULT_SETTINGS: Settings = {
   projectDbConnections: {},
   projectDeployTargets: {},
   projectBrowserProfiles: {},
-  projectGitRepos: {}
+  projectGitRepos: {},
+  projectAdvanced: {}
 }
 
 /** Границы размера шрифта чата (санитайзер settings:set). */
@@ -341,7 +345,8 @@ const PROJECT_SETTING_SPECS = [
   { settings: 'projectDbConnections', flat: 'dbConnections', prefixed: false },
   { settings: 'projectDeployTargets', flat: 'deployTargets', prefixed: false },
   { settings: 'projectBrowserProfiles', flat: 'browserProfile', prefixed: false },
-  { settings: 'projectGitRepos', flat: 'gitRepo', prefixed: false }
+  { settings: 'projectGitRepos', flat: 'gitRepo', prefixed: false },
+  { settings: 'projectAdvanced', flat: 'advanced', prefixed: false }
 ] as const
 
 const KANBAN_SETTING_SPECS = [
@@ -405,6 +410,9 @@ export class SettingsService {
       merged.projectDbConnections = mergeProjectDbConnections((raw as Partial<Settings>)['projectDbConnections'])
       merged.projectDeployTargets = mergeProjectDeployTargets((raw as Partial<Settings>)['projectDeployTargets'])
       merged.projectBrowserProfiles = mergeProjectBrowserProfiles((raw as Partial<Settings>)['projectBrowserProfiles'])
+      merged.projectAdvanced = mergeProjectAdvancedMap((raw as Partial<Settings>)['projectAdvanced'])
+      if (typeof merged.autoSessionRename !== 'boolean') merged.autoSessionRename = false
+      if (typeof merged.handoffEnabled !== 'boolean') merged.handoffEnabled = false
       // Глобальные dbConnections (до per-project) больше не поддерживаются — выбрасываем.
       delete (merged as Record<string, unknown>)['dbConnections']
       merged.idleProcessMinutes =
@@ -531,6 +539,7 @@ export class SettingsService {
     merged.projectDeployTargets = { ...this.global.projectDeployTargets }
     merged.projectBrowserProfiles = { ...this.global.projectBrowserProfiles }
     merged.projectGitRepos = { ...this.global.projectGitRepos }
+    merged.projectAdvanced = { ...this.global.projectAdvanced }
     for (const { key, project } of fileProjectsOf(this.global.projects)) {
       const ps = this.projectStore.read(key, project.dir)
       if (ps.expanded !== undefined) merged.expandedProjects[key] = ps.expanded
@@ -549,6 +558,7 @@ export class SettingsService {
       if (ps.deployTargets !== undefined) merged.projectDeployTargets[key] = ps.deployTargets
       if (ps.browserProfile !== undefined) merged.projectBrowserProfiles[key] = ps.browserProfile
       if (ps.gitRepo !== undefined) merged.projectGitRepos[key] = ps.gitRepo
+      if (ps.advanced !== undefined) merged.projectAdvanced[key] = ps.advanced
     }
     return merged
   }

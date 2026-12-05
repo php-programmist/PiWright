@@ -10,7 +10,7 @@ import type { UiEvent } from '../src/shared/agent-events'
 import { ScriptedChild } from './helpers/fake-child'
 import { buildTitlePrompt, cleanSessionTitle, fallbackTitle, truncateTitleMessage } from '../src/main/pi/session-title'
 
-const SETTINGS: Settings = { ...DEFAULT_SETTINGS }
+const SETTINGS: Settings = { ...DEFAULT_SETTINGS, autoSessionRename: true }
 const PROJECT = { kind: 'native' as const, dir: 'C:\\proj' }
 const SESSION_FILE = 'C:\\proj\\.pi\\sessions\\a.jsonl'
 
@@ -64,7 +64,8 @@ function titleChild(title: string | null): ScriptedChild {
 
 function makeHost(
   children: ScriptedChild[],
-  listProviderExtensions: (project: ProjectEntry, settings: Settings) => Promise<string[]> = async () => []
+  listProviderExtensions: (project: ProjectEntry, settings: Settings) => Promise<string[]> = async () => [],
+  settings: Settings = SETTINGS
 ): {
   host: SessionHost
   events: UiEvent[]
@@ -89,7 +90,7 @@ function makeHost(
     }
   }
   const created: CreateBackendResult = { backend, error: null }
-  const host = new SessionHost(() => SETTINGS, listener, PROJECT, {
+  const host = new SessionHost(() => settings, listener, PROJECT, {
     createBackend: async () => created,
     installExtensions: async () => [],
     listProviderExtensions
@@ -127,6 +128,16 @@ describe('session title generation', () => {
     expect(fallbackTitle('Fix the authentication token expiry check')).toBe('Fix the authenticati')
     expect(fallbackTitle('  spaced   out   words  ')).toBe('spaced out words')
     expect(fallbackTitle('   ')).toBe('')
+  })
+
+  it('does not generate a title when automatic titles are off', async () => {
+    const real = realChild()
+    const { host, spawnArgs } = makeHost([real], async () => [], { ...DEFAULT_SETTINGS, autoSessionRename: false })
+    const result = await host.prompt('please fix the login bug')
+    expect(result.ok).toBe(true)
+    expect(spawnArgs).toHaveLength(1)
+    expect(real.sent.some((c) => String(c['type']) === 'set_session_name')).toBe(false)
+    host.dispose()
   })
 
   it('first prompt generates a title via one-shot pi and renames before sending the prompt', async () => {

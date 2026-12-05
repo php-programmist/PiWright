@@ -61,6 +61,7 @@ import { useKanbanThemeStore } from './stores/kanban-theme'
 import { KANBAN_DEFAULT_THEME_ID, resolveKanbanTheme } from '../../shared/kanban-theme'
 import { useT } from './lib/i18n'
 import { playNotificationSound } from './lib/sounds'
+import { advancedFlag } from '../../shared/advanced'
 
 export function App(): React.JSX.Element {
   const t = useT()
@@ -114,7 +115,9 @@ export function App(): React.JSX.Element {
   }, [])
 
   // Тема канбана: своя палитра колонок/карточек в CSS-переменных; при выключенном канбане — системные цвета.
-  const kanbanEnabled = settings?.kanbanEnabled ?? false
+  const centerProject = useCenterProject()
+  const kanbanEnabled = settings !== null && advancedFlag(settings, centerProject, 'kanbanEnabled')
+  const browserEnabled = settings !== null && advancedFlag(settings, centerProject, 'browserEnabled')
   const kanbanThemeId = settings?.kanbanTheme ?? KANBAN_DEFAULT_THEME_ID
   const customKanbanThemes = useKanbanThemeStore((s) => s.custom)
   useEffect(() => {
@@ -126,8 +129,8 @@ export function App(): React.JSX.Element {
 
   // Канбан выключен — убрать канбан-вкладки из всех проектов.
   useEffect(() => {
-    if (settings !== null && !settings.kanbanEnabled) useTabsStore.getState().purgeKanbanTabs()
-  }, [settings?.kanbanEnabled])
+    if (settings !== null) useTabsStore.getState().purgeKanbanTabs()
+  }, [settings])
 
   useEffect(() => {
     if (settings === null || hydratedRef.current) return
@@ -363,7 +366,6 @@ export function App(): React.JSX.Element {
     if (project !== null) void useGitLogStore.getState().refresh(project)
   }
   const chat = useChatStore((s) => (activeHostId !== null ? s.hosts[activeHostId] : undefined))
-  const centerProject = useCenterProject()
   // Фоновые сессии (вкладка закрыта) не считаются активным контентом чата.
   const sessionRows = activeProjectKey !== null ? activeAll.filter((r) => !r.background && parentTabKey(r.project) === activeProjectKey) : []
   const sessionActive = sessionRows.some((r) => r.hostId === activeHostId) && (tabEntry?.activeId ?? null) === null
@@ -394,9 +396,10 @@ export function App(): React.JSX.Element {
         const st = useSessionsStore.getState()
         if (st.activeHostId === message.event.previousHostId) st.setActive(message.hostId)
         // Чекбокс «Закрывать сессию после завершения цикла»: родительская вкладка закрывается.
-        if (st.settings?.loopCloseSession === true) {
+        if (st.settings !== null) {
           const prev = message.event.previousHostId
-          void closeSessionAndSweepWorktree(prev, false)
+          const prevProject = st.active.find((r) => r.hostId === prev)?.project ?? null
+          if (advancedFlag(st.settings, prevProject, 'loopCloseSession')) void closeSessionAndSweepWorktree(prev, false)
         }
       }
       // Handoff: main создал сессию-наследника — открыть вкладку и активировать её.
@@ -564,10 +567,10 @@ export function App(): React.JSX.Element {
               <div className="right-side">
                 {gitOpen && <GitPanel />}
                 {filesOpen && <FilesPanel />}
-                {settings?.kanbanEnabled && kanbanOpen && <KanbanPanel />}
+                {kanbanEnabled && kanbanOpen && <KanbanPanel />}
                 {dbOpen && <DBPanel />}
                 {deployOpen && <DeployPanel />}
-                {settings?.browserEnabled && browserOpen && <BrowserPanel />}
+                {browserEnabled && browserOpen && <BrowserPanel />}
               </div>
             </div>
             {termOpen && <TerminalPanel />}
@@ -592,7 +595,7 @@ export function App(): React.JSX.Element {
                 />
               </svg>
             </button>
-            {settings?.kanbanEnabled && (
+            {kanbanEnabled && (
               <button className={kanbanOpen ? 'active' : ''} title={t('Kanban')} onClick={toggleKanban}>
                 <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
                   <rect x="1.5" y="2.5" width="3.6" height="11" rx="1" fill="none" stroke="currentColor" strokeWidth="1.3" />
@@ -614,7 +617,7 @@ export function App(): React.JSX.Element {
                 <path d="M2.5 9.5v3c0 .6.4 1 1 1h9c.6 0 1-.4 1-1v-3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
               </svg>
             </button>
-            {settings?.browserEnabled && (
+            {browserEnabled && (
               <button className={browserOpen ? 'active' : ''} title={t('Browser')} onClick={toggleBrowser} data-testid="browser-toggle">
                 <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
                   <circle cx="8" cy="8" r="6.2" fill="none" stroke="currentColor" strokeWidth="1.3" />

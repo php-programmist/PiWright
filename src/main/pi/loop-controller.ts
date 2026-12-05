@@ -328,16 +328,28 @@ export class LoopController {
 
   /** Настройка «Петли» выключена — гасим все активные петли, включая отвязанные. */
   stopAll(): void {
+    this.stopWhere(() => true)
+  }
+
+  /** Гасит петли только тех проектов, для которых предикат истинен. */
+  stopWhere(disabled: (project: ProjectEntry) => boolean): void {
+    let changed = false
     for (const [hostId, state] of this.states) {
+      if (!disabled(state.project)) continue
       this.clearCheckTimer(state)
       this.clearResolveWatchdog(state)
       if (!state.active) continue
       state.active = false
       state.reason = 'user'
       this.emitState(hostId, state, null)
+      changed = true
     }
-    if (this.detached.size > 0) this.detached.clear()
-    this.persistNow()
+    for (const [file, state] of this.detached) {
+      if (!disabled(state.project)) continue
+      this.detached.delete(file)
+      changed = true
+    }
+    if (changed) this.persistNow()
   }
 
   onEvent(message: PiEventMessage): void {

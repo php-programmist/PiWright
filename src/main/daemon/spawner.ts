@@ -9,6 +9,8 @@ import { DaemonUnavailableError, getDaemonClient } from './client'
 
 export interface DaemonSpawnerOptions {
   buildSpec: (req: PiSpawnRequest) => PiSpawnSpec | Promise<PiSpawnSpec>
+  /** false — спавн в процессе приложения, демон не трогаем (фича выключена у этого проекта). */
+  useDaemon?: () => boolean
   /** Локальный спавн (фолбэк); по умолчанию — общий spawnFromSpec. */
   spawnLocal?: (spec: PiSpawnSpec) => Promise<PiChildProcess>
 }
@@ -17,6 +19,7 @@ export function createDaemonSpawner(options: DaemonSpawnerOptions): PiSpawner {
   const spawnLocal = options.spawnLocal ?? spawnFromSpec
   return async (req: PiSpawnRequest): Promise<PiChildProcess> => {
     const spec = await options.buildSpec(req)
+    if (options.useDaemon !== undefined && !options.useDaemon()) return spawnLocal(spec)
     const client = getDaemonClient()
     if (client === null) return spawnLocal(spec)
     try {

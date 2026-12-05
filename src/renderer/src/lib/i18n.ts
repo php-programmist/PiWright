@@ -415,6 +415,13 @@ const RU: Record<string, string> = {
   'Notifications': 'Уведомления',
   'Models': 'Модели',
   'Advanced features': 'Расширенные возможности',
+  'Sync with global': 'Синхронизировать с глобальными',
+  'Automatic session titles': 'Автоматическое название сессий',
+  'Session handoff': 'Передача эстафеты',
+  'When enabled, the first prompt of a new session asks the model for a 2–3 word title and renames the session. When off, the session keeps its default title until you rename it. Manual rename and the agent rename_session tool stay available.':
+    'Когда включено, первый промпт новой сессии просит модель придумать название из 2–3 слов и переименовывает сессию. Когда выключено, сессия остаётся с названием по умолчанию, пока вы не переименуете её сами. Ручное переименование и инструмент агента rename_session остаются.',
+  'When enabled, the chat header shows a handoff button and new sessions get the handoff tool, which opens a linked session with a prompt. When off, the button is hidden and the tool is not loaded. A session that is already running keeps the tool until it restarts.':
+    'Когда включено, в шапке чата есть кнопка передачи эстафеты, а новые сессии получают инструмент handoff: он открывает связанную сессию с промптом. Когда выключено, кнопка скрыта и инструмент не загружается. Уже запущенная сессия сохраняет инструмент до перезапуска.',
 
   // Настройки — Расширенные возможности
   'Loops': 'Петли',
