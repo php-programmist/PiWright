@@ -484,8 +484,12 @@ function reduceEvent(hostId: string, host: HostChat, event: UiEvent): HostChat {
     case 'loop_state':
       return { ...host, loop: event.info }
     case 'replay_batch': {
-      // Реплей из истории: складываем в ленту одним прогодом, дельты флушим в конце.
-      let next = host
+      // Реплей — полный снимок транскрипта хоста, а не дополнение: при подъёме процесса после
+      // idle-stop/краха история легла бы вторично поверх живой ленты (дубли промптов и ответов,
+      // новый промпт уезжал бы вверх за окно ленты). Буферы дельт и счётчик эхо обнуляем:
+      // только что отправленный промпт в снимке ещё не записан — его эхо должно напечататься.
+      resetBuffers(hostId)
+      let next: HostChat = { ...host, entries: [] }
       for (const ev of event.events) next = reduceEvent(hostId, next, ev)
       return { ...withFlushed(hostId, next), restored: true }
     }

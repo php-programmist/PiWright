@@ -362,4 +362,43 @@ describe('chat store transcript', () => {
     useChatStore.getState().resetTranscript(HOST)
     expect(useChatStore.getState().hosts[HOST]?.restored).toBe(false)
   })
+
+  it('replay_batch replaces the live feed with the transcript snapshot (no second copy after a process restart)', () => {
+    const store = useChatStore.getState()
+    store.applyEvent({ hostId: HOST, event: { type: 'turn_start' } })
+    store.addUserMessage(HOST, 'first question')
+    store.applyEvent({ hostId: HOST, event: { type: 'assistant_delta', text: 'first answer' } })
+    store.applyEvent({ hostId: HOST, event: { type: 'turn_end' } })
+    // Подъём процесса после idle-stop: тот же транскрипт приходит реплеем заново.
+    store.applyEvent({
+      hostId: HOST,
+      event: {
+        type: 'replay_batch',
+        events: [
+          { type: 'injected_user_message', text: 'first question' },
+          { type: 'assistant_delta', text: 'first answer' }
+        ]
+      }
+    })
+    const list = entries()
+    expect(list.map((e) => e.kind)).toEqual(['user', 'text'])
+    expect(list.map((e) => (e.kind === 'user' || e.kind === 'text' ? e.text : e.kind))).toEqual(['first question', 'first answer'])
+  })
+
+  it('prompt sent right before the restart prints once after the snapshot (its echo is not swallowed)', () => {
+    const store = useChatStore.getState()
+    store.applyEvent({ hostId: HOST, event: { type: 'turn_start' } })
+    store.addUserMessage(HOST, 'first question')
+    store.applyEvent({ hostId: HOST, event: { type: 'turn_end' } })
+    store.addUserMessage(HOST, 'restart the tunnel')
+    store.applyEvent({
+      hostId: HOST,
+      event: { type: 'replay_batch', events: [{ type: 'injected_user_message', text: 'first question' }] }
+    })
+    store.applyEvent({ hostId: HOST, event: { type: 'user_message', text: 'restart the tunnel' } })
+    const prompts = entries()
+      .filter((e): e is Extract<Entry, { kind: 'user' }> => e.kind === 'user')
+      .map((e) => e.text)
+    expect(prompts).toEqual(['first question', 'restart the tunnel'])
+  })
 })

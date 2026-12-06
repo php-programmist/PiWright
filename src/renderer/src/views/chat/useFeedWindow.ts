@@ -34,8 +34,9 @@ export function useFeedWindow(items: readonly unknown[], containerRef: RefObject
   })
 
   // Реплей/замена ленты пачкой: окно обратно на хвост, пока кадр не закоммичен.
+  // Укорочение тоже (снимок транскрипта короче живой ленты) — иначе окно стартует за концом.
   const [prevLen, setPrevLen] = useState(items.length)
-  if (items.length - prevLen > 5) {
+  if (Math.abs(items.length - prevLen) > 5) {
     setPrevLen(items.length)
     setWindowStart(Math.max(0, items.length - RESTORE_WINDOW))
   }
