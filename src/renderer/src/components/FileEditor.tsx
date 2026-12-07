@@ -22,6 +22,8 @@ export function FileEditor({ project, path, content, wordWrap, language, onSave,
   const containerRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
   const modelRef = useRef<monaco.editor.ITextModel | null>(null)
+  const flashRef = useRef<monaco.editor.IEditorDecorationsCollection | null>(null)
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const saveContent = useFilesStore((s) => s.saveContent)
   const pendingRef = useRef<{ project: ProjectEntry; path: string; value: string } | null>(null)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -117,8 +119,28 @@ export function FileEditor({ project, path, content, wordWrap, language, onSave,
     editor.setPosition({ lineNumber, column: Math.max(1, jump.column) })
     editor.revealLineInCenter(lineNumber)
     editor.focus()
+    flashRef.current?.clear()
+    if (flashTimerRef.current !== null) clearTimeout(flashTimerRef.current)
+    flashRef.current = editor.createDecorationsCollection([
+      {
+        range: new monaco.Range(lineNumber, 1, lineNumber, 1),
+        options: { isWholeLine: true, className: 'find-line-flash', zIndex: 5 }
+      }
+    ])
+    flashTimerRef.current = setTimeout(() => {
+      flashRef.current?.clear()
+      flashRef.current = null
+      flashTimerRef.current = null
+    }, 2000)
     useFilesStore.getState().clearJump()
   }, [loaded, jump, content])
+
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== null) clearTimeout(flashTimerRef.current)
+      flashRef.current?.clear()
+    }
+  }, [])
 
   return <div ref={containerRef} className="file-editor" />
 }

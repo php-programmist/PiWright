@@ -8579,3 +8579,13 @@ pre.code-block {
   color: inherit;
   border-radius: 2px;
 }
+
+.monaco-editor .find-line-flash {
+  background-color: color-mix(in srgb, var(--yellow) 55%, transparent);
+  animation: find-line-fade 2s ease-out forwards;
+}
+
+@keyframes find-line-fade {
+  from { background-color: color-mix(in srgb, var(--yellow) 55%, transparent); }
+  to { background-color: transparent; }
+}
