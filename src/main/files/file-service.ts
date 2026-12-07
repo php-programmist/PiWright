@@ -8,7 +8,8 @@ import * as chokidar from 'chokidar'
 import { buildWslUncPath, parseWslUnc } from '../pi/backends/shell'
 import { getProjectFs, type ProjectFs } from '../fs/project-fs'
 import { imageMimeTypeForExtension } from '../../shared/attachments'
-import type { FileListResult, FileReadImageResult, FileReadResult, FileRenameResult, FilesSearchResult, FileWriteResult, ProjectEntry, Settings } from '../../shared/ipc-contracts'
+import type { ContentSearchQuery, ContentSearchResult, FileListResult, FileReadImageResult, FileReadResult, FileRenameResult, FilesSearchResult, FileWriteResult, ProjectEntry, Settings } from '../../shared/ipc-contracts'
+import { compileContentQuery, CONTENT_SEARCH_BUDGET_MS, fileMaskMatches, hitsInText, isSkippedBinaryName, MAX_CONTENT_FILES, MAX_CONTENT_HITS } from './content-search'
 import { errorMessage } from '../../shared/errors'
 
 const MAX_READ_BYTES = 2 * 1024 * 1024
@@ -154,6 +155,70 @@ export class FileService {
     await walk('')
     files.sort((a, b) => a.localeCompare(b))
     return { ok: true, error: null, files }
+  }
+
+  /** Поиск по содержимому. Тот же обход, что searchFiles: ProjectFs, без dot-каталогов и тяжёлых имён. */
+  async contentSearch(project: ProjectEntry, query: ContentSearchQuery): Promise<ContentSearchResult> {
+    if (query.text.trim() === '') return { ok: true, error: null, hits: [], truncated: false }
+    if (query.text.length > 500 || query.fileMask.length > 500) {
+      return { ok: false, error: 'Query is too long', hits: [], truncated: false }
+    }
+    const compiled = compileContentQuery(query)
+    if (!compiled.ok) return { ok: false, error: compiled.error, hits: [], truncated: false }
+    const pfs = this.pfs(project)
+    const root =
+      pfs.backend === 'host'
+        ? process.platform === 'win32'
+          ? win32.normalize(project.dir)
+          : posix.normalize(project.dir)
+        : posix.normalize(project.dir)
+    const hits: ContentSearchResult['hits'] = []
+    let filesScanned = 0
+    let truncated = false
+    const started = Date.now()
+    const overBudget = (): boolean => Date.now() - started > CONTENT_SEARCH_BUDGET_MS
+    const walk = async (rel: string): Promise<void> => {
+      if (truncated || hits.length >= MAX_CONTENT_HITS || filesScanned >= MAX_CONTENT_FILES || overBudget()) {
+        truncated = true
+        return
+      }
+      const abs = rel === '' ? root : pfs.join(root, ...rel.split('/'))
+      let dirents
+      try {
+        dirents = await pfs.readdir(abs)
+      } catch {
+        return
+      }
+      for (const d of dirents) {
+        if (truncated || hits.length >= MAX_CONTENT_HITS || filesScanned >= MAX_CONTENT_FILES || overBudget()) {
+          truncated = true
+          return
+        }
+        if (d.isDir) {
+          if (d.name.startsWith('.') || SEARCH_SKIP_DIRS.has(d.name)) continue
+          await walk(rel === '' ? d.name : `${rel}/${d.name}`)
+          continue
+        }
+        const relPath = rel === '' ? d.name : `${rel}/${d.name}`
+        if (isSkippedBinaryName(d.name) || d.size > MAX_READ_BYTES || !fileMaskMatches(relPath, query.fileMask)) continue
+        filesScanned += 1
+        let buffer: Buffer
+        try {
+          buffer = await pfs.readFile(pfs.join(abs, d.name))
+        } catch {
+          continue
+        }
+        if (buffer.includes(0)) continue
+        const found = hitsInText(relPath, buffer.toString('utf8'), compiled.re, MAX_CONTENT_HITS - hits.length, overBudget)
+        hits.push(...found.hits)
+        if (found.stopped) {
+          truncated = true
+          return
+        }
+      }
+    }
+    await walk('')
+    return { ok: true, error: null, hits, truncated }
   }
 
   async read(project: ProjectEntry, relPath: string): Promise<FileReadResult> {

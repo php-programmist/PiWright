@@ -13,6 +13,7 @@ import {
   ATTACHMENTS_PUT_CHANNEL,
   FILES_LIST_CHANNEL,
   FILES_SEARCH_CHANNEL,
+  FILES_CONTENT_SEARCH_CHANNEL,
   FS_LIST_DIR_CHANNEL,
   FILES_READ_CHANNEL,
   FILES_READ_IMAGE_CHANNEL,
@@ -231,6 +232,7 @@ import {
   WORKTREE_CREATE_CHANNEL,
   WORKTREE_REMOVE_CHANNEL
 } from '../../shared/ipc-contracts'
+import type { ContentSearchQuery } from '../../shared/ipc-contracts'
 import type { DialogAnswer } from '../../shared/agent-events'
 import type { BackendMode, ChangelogResult, GitLogFilter, KanbanCardCreateInput, KanbanCardMoveInput, KanbanCardUpdateInput, KanbanChecklistInput, KanbanColumnCardsMoveInput, KanbanCommentInput, KanbanCommentUpdateInput, PanelPrefs, ProjectEntry, SchedulePromptInput, ScheduledTrigger, Settings, StatsQuery, TerminalProfileId, UpdateInfo, UpdateStatus } from '../../shared/ipc-contracts'
 import { fetchChangelog } from '../changelog'
@@ -332,6 +334,18 @@ function isDialogAnswer(value: unknown): value is DialogAnswer {
   if (kind === 'confirmed') return typeof (value as Record<string, unknown>)['confirmed'] === 'boolean'
   if (kind === 'value') return typeof (value as Record<string, unknown>)['value'] === 'string'
   return kind === 'cancelled'
+}
+
+function isContentSearchQuery(value: unknown): value is ContentSearchQuery {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const q = value as Record<string, unknown>
+  return (
+    typeof q['text'] === 'string' &&
+    typeof q['matchCase'] === 'boolean' &&
+    typeof q['wholeWord'] === 'boolean' &&
+    typeof q['regex'] === 'boolean' &&
+    typeof q['fileMask'] === 'string'
+  )
 }
 
 function isProjectEntry(value: unknown): value is ProjectEntry {
@@ -1802,6 +1816,13 @@ export function registerIpc(
    if (!isProjectEntry(project)) return { ok: false, error: 'Invalid request', files: [] }
    return files.searchFiles(project)
  })
+
+  router.handle(FILES_CONTENT_SEARCH_CHANNEL, async (project: unknown, query: unknown) => {
+    if (!isProjectEntry(project) || !isContentSearchQuery(query)) {
+      return { ok: false, error: 'Invalid request', hits: [], truncated: false }
+    }
+    return files.contentSearch(project, query)
+  })
 
  router.handle(FILES_WATCH_CHANNEL, (project: unknown, paths: unknown) => {
     if (!isProjectEntry(project) || !isPathList(paths)) return { ok: false, error: 'Invalid request' }

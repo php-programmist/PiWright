@@ -50,6 +50,10 @@ interface FilesState extends FilesData {
   toggleWordWrap: () => void
   toggleMdPlain: () => void
   setHttpEnv: (path: string, env: string | null) => void
+  /** Одноразовый переход к строке (поиск по файлам). Сбрасывается, когда редактор его применил. */
+  jump: { path: string; line: number; column: number } | null
+  requestJump: (path: string, line: number, column: number) => void
+  clearJump: () => void
   /** Оптимистичная запись md-файла (live-preview): контент сразу в сторе, при ошибке — перечит. */
   saveContent: (project: ProjectEntry, path: string, content: string) => Promise<boolean>
   applyFileChanged: (project: ProjectEntry, path: string) => Promise<void>
@@ -76,6 +80,7 @@ export const useFilesStore = create<FilesState>((set, get) => ({
   width: 280,
   wordWrap: false,
   mdPlain: false,
+  jump: null,
   ...resetState(),
 
   setProject: (project) => {
@@ -116,6 +121,10 @@ export const useFilesStore = create<FilesState>((set, get) => ({
       if (value && key.startsWith(prefix)) await get().loadDir(project, key)
     }
   },
+
+  requestJump: (path, line, column) => set({ jump: { path, line, column } }),
+
+  clearJump: () => set({ jump: null }),
 
   openFile: async (project, path) => {
     if (projectKey(project) !== get().projectKey) return

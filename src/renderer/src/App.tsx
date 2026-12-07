@@ -38,6 +38,7 @@ import { ResolveConflictsDialog } from './components/ResolveConflictsDialog'
 import { PushDialog } from './components/PushDialog'
 import { TabSwitcherHost } from './components/TabSwitcher'
 import { SearchEverywhereHost } from './components/SearchEverywhere'
+import { FindHost } from './views/find/FindPanel'
 import { useChatStore, atBottomMap } from './stores/chat'
 import { useFilesStore } from './stores/files'
 import { useGitStore } from './stores/git'
@@ -576,6 +577,7 @@ export function App(): React.JSX.Element {
             {termOpen && <TerminalPanel />}
             {gitLogOpen && <GitLogPanel />}
             {transferLogOpen && <TransferLogPanel />}
+            <FindHost />
           </div>
           <div className="right-bar">
             <button className={gitOpen ? 'active' : ''} title={t('Git')} onClick={toggleGit}>

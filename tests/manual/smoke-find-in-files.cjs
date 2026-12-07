@@ -1,0 +1,73 @@
+/* Smoke: Ctrl+Shift+F opens the find dock, search hits a project file, click jumps, dock stays. */
+const { chromium } = require('playwright-core')
+
+const CDP = process.env.SMOKE_CDP || 'http://localhost:9223'
+
+async function main() {
+  const browser = await chromium.connectOverCDP(CDP)
+  const contexts = browser.contexts()
+  if (contexts.length === 0) throw new Error('no contexts')
+  let page = null
+  for (const ctx of contexts) {
+    for (const p of ctx.pages()) {
+      const url = p.url()
+      if (url.startsWith('file') || url.includes('index.html')) {
+        page = p
+        break
+      }
+    }
+    if (page) break
+  }
+  if (!page) throw new Error('main page not found')
+  await page.waitForSelector('.app', { timeout: 20000 })
+
+  await page.keyboard.press('Control+Shift+F')
+  await page.waitForSelector('.find-dock', { timeout: 5000 })
+  const hint = await page.locator('.find-dock .panel-hint').innerText()
+  if (!hint.includes('Type to search')) throw new Error('empty hint missing: ' + hint)
+  console.log('OK: Ctrl+Shift+F opens dock')
+
+  await page.locator('.find-query').fill('contentSearch')
+  await page.waitForSelector('.find-hit', { timeout: 20000 })
+  const hit = page.locator('.find-hit').filter({ hasText: 'file-service.ts' }).first()
+  await hit.waitFor({ timeout: 5000 })
+  const line = (await hit.locator('.find-line').innerText()).trim()
+  console.log('OK: hit', await hit.locator('.find-path').innerText(), 'line', line)
+
+  await page.keyboard.press('Escape')
+  await page.waitForTimeout(200)
+  if ((await page.locator('.find-dock').count()) !== 0) throw new Error('Escape did not close dock')
+  console.log('OK: Escape closes')
+
+  await page.keyboard.press('Control+Shift+F')
+  await page.waitForSelector('.find-dock', { timeout: 5000 })
+  await page.waitForSelector('.find-hit', { timeout: 20000 })
+  const again = page.locator('.find-hit').filter({ hasText: 'file-service.ts' }).first()
+  await again.click()
+  await page.waitForFunction(
+    (expected) => {
+      const current = document.querySelector('.active-line-number')
+      return current !== null && current.textContent.trim() === expected
+    },
+    line,
+    { timeout: 10000 }
+  )
+  if ((await page.locator('.find-dock').count()) !== 1) throw new Error('dock closed on click')
+  const tab = await page.locator('.tab-name', { hasText: 'file-service.ts' }).count()
+  if (tab < 1) throw new Error('file tab did not open')
+  console.log('OK: click opens file at line, dock stays')
+
+  await page.locator('.find-dock .term-collapse').click()
+  await page.waitForTimeout(200)
+  if ((await page.locator('.find-dock').count()) !== 0) throw new Error('collapse did not close dock')
+  console.log('OK: collapse closes')
+
+  await page.screenshot({ path: 'tests/manual/out-find-in-files.png' })
+  await browser.close()
+  console.log('SMOKE PASS')
+}
+
+main().catch((err) => {
+  console.error(err)
+  process.exit(1)
+})

@@ -8507,3 +8507,75 @@ pre.code-block {
 .tab-dot.sync-error {
   background: var(--red);
 }
+
+.find-head {
+  flex-wrap: wrap;
+}
+
+.find-query,
+.find-mask {
+  background: var(--input-bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 3px 8px;
+  font: inherit;
+  font-size: 12px;
+  min-width: 0;
+}
+
+.find-query {
+  width: 220px;
+}
+
+.find-mask {
+  width: 120px;
+}
+
+.find-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.find-error {
+  color: var(--red);
+}
+
+.find-hit {
+  display: grid;
+  grid-template-columns: minmax(120px, 280px) 3.5em minmax(0, 1fr);
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-family: Consolas, monospace;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+
+.find-hit:hover {
+  background: var(--hover);
+}
+
+.find-path,
+.find-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.find-line {
+  color: var(--faint);
+  text-align: right;
+}
+
+.find-hit mark {
+  background: color-mix(in srgb, var(--yellow) 45%, transparent);
+  color: inherit;
+  border-radius: 2px;
+}

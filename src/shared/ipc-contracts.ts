@@ -753,6 +753,31 @@ export interface FilesSearchResult {
   files: string[]
 }
 
+/** Запрос поиска по содержимому файлов проекта (Ctrl+Shift+F). fileMask пустой — все файлы. */
+export interface ContentSearchQuery {
+  text: string
+  matchCase: boolean
+  wholeWord: boolean
+  regex: boolean
+  fileMask: string
+}
+
+export interface ContentSearchHit {
+  path: string
+  line: number
+  column: number
+  preview: string
+  matchStart: number
+  matchEnd: number
+}
+
+export interface ContentSearchResult {
+  ok: boolean
+  error: string | null
+  hits: ContentSearchHit[]
+  truncated: boolean
+}
+
 export interface FileRenameResult {
   ok: boolean
   error: string | null
@@ -1781,6 +1806,7 @@ export interface PiWrightApi {
   worktreeRemove(project: ProjectEntry, name: string, force: boolean, closeHostIds?: string[]): Promise<WorktreeRemoveResult>
   filesList(project: ProjectEntry, dir: string): Promise<FileListResult>
   filesSearch(project: ProjectEntry): Promise<FilesSearchResult>
+  filesContentSearch(project: ProjectEntry, query: ContentSearchQuery): Promise<ContentSearchResult>
   filesRead(project: ProjectEntry, path: string): Promise<FileReadResult>
   filesReadImage(project: ProjectEntry, path: string): Promise<FileReadImageResult>
   filesWrite(project: ProjectEntry, path: string, content: string): Promise<FileWriteResult>
@@ -2069,6 +2095,7 @@ export const WORKTREE_CREATE_CHANNEL = 'worktree:create'
 export const WORKTREE_REMOVE_CHANNEL = 'worktree:remove'
 export const FILES_LIST_CHANNEL = 'files:list'
 export const FILES_SEARCH_CHANNEL = 'files:search'
+export const FILES_CONTENT_SEARCH_CHANNEL = 'files:content-search'
 export const FILES_READ_CHANNEL = 'files:read'
 export const FILES_READ_IMAGE_CHANNEL = 'files:read-image'
 export const FILES_WRITE_CHANNEL = 'files:write'

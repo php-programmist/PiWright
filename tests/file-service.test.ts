@@ -49,6 +49,43 @@ describe('FileService.searchFiles', () => {
   })
 })
 
+describe('FileService.contentSearch', () => {
+  const query = { text: 'hello', matchCase: false, wholeWord: false, regex: false, fileMask: '' }
+
+  it('finds text and skips binary, huge files, dot-dirs and heavy dirs', async () => {
+    mkdirSync(join(dir, 'node_modules', 'pkg'), { recursive: true })
+    writeFileSync(join(dir, 'node_modules', 'pkg', 'x.js'), 'hello hidden')
+    writeFileSync(join(dir, '.secret'), 'hello dotfile')
+    const result = await service.contentSearch(project, query)
+    rmSync(join(dir, 'node_modules'), { recursive: true, force: true })
+    unlinkSync(join(dir, '.secret'))
+    expect(result.ok).toBe(true)
+    expect(result.truncated).toBe(false)
+    expect(result.hits.map((hit) => hit.path).sort()).toEqual(['.secret', 'a.txt'])
+    expect(result.hits.find((hit) => hit.path === 'a.txt')).toMatchObject({ line: 1, column: 1, preview: 'hello' })
+  })
+
+  it('does not read dot directories', async () => {
+    const result = await service.contentSearch(project, { ...query, text: 'ref' })
+    expect(result.hits.map((hit) => hit.path)).not.toContain('.git/head')
+  })
+
+  it('applies a file mask', async () => {
+    writeFileSync(join(dir, 'note.md'), 'hello md')
+    const result = await service.contentSearch(project, { ...query, fileMask: '*.md' })
+    unlinkSync(join(dir, 'note.md'))
+    expect(result.hits.map((hit) => hit.path)).toEqual(['note.md'])
+  })
+
+  it('rejects a broken regex and skips an empty query', async () => {
+    const broken = await service.contentSearch(project, { ...query, text: '(', regex: true })
+    expect(broken.ok).toBe(false)
+    expect(broken.hits).toEqual([])
+    const empty = await service.contentSearch(project, { ...query, text: '   ' })
+    expect(empty).toEqual({ ok: true, error: null, hits: [], truncated: false })
+  })
+})
+
 describe('FileService.listDir', () => {
   it('lists dirs first, hides .git, sorts by name', async () => {
     const result = await service.listDir(project, '')

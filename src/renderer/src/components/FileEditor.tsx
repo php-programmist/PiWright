@@ -87,10 +87,13 @@ export function FileEditor({ project, path, content, wordWrap, language, onSave,
     editorRef.current?.updateOptions({ wordWrap: wordWrap ? 'on' : 'off' })
   }, [wordWrap])
 
+  const jump = useFilesStore((s) => (s.jump?.path === path ? s.jump : null))
+  const loaded = useFilesStore((s) => s.contents[path] !== undefined)
+
   useEffect(() => {
     const editor = editorRef.current
     if (editor === null) return
-    const safePath = path.replace(/^[/\\]+/, '')
+    const safePath = path.replace(/^[\/\\]+/, '')
     const uri = monaco.Uri.parse(`inmemory://file/${safePath}`)
     if (modelRef.current?.uri.toString() !== uri.toString()) {
       flushRef.current()
@@ -104,6 +107,18 @@ export function FileEditor({ project, path, content, wordWrap, language, onSave,
       applyingRef.current = false
     }
   }, [path, content, language])
+
+  useEffect(() => {
+    if (!loaded || jump === null) return
+    const editor = editorRef.current
+    const model = editor?.getModel()
+    if (editor === null || model === null || model === undefined) return
+    const lineNumber = Math.min(Math.max(1, jump.line), model.getLineCount())
+    editor.setPosition({ lineNumber, column: Math.max(1, jump.column) })
+    editor.revealLineInCenter(lineNumber)
+    editor.focus()
+    useFilesStore.getState().clearJump()
+  }, [loaded, jump, content])
 
   return <div ref={containerRef} className="file-editor" />
 }
