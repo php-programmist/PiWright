@@ -28,7 +28,7 @@
 - **Prompt editing with fork**: edit a sent prompt and fork the session from that point, after any agent reply
 - **Rewind**: roll back to any assistant answer — the session forks to a new branch and the working directory is restored from a snapshot taken before the next prompt (current state saved to git stash as a safety net)
 - **Built-in `/loop`**: run the agent in iterations with an exit condition, `loop_stop` tool, loop flags in session names and icons; loops survive session detach/attach and app restart, a turn ending with a model error stops the loop; loops restored after a restart start paused and resume manually; Stop pauses the loop instead of letting it continue
-- **Handoff**: transfer a task to a new linked session with model, thinking level and project choice; the child session inherits the parent's enabled Telegram and share toggles
+- **Handoff**: transfer a task to a new linked session with model, thinking level and project choice; the child session inherits the parent's enabled Telegram and share toggles. Off until enabled in Settings → Advanced (Session handoff); a native or WSL project can override that flag
 - Per-call diff tab for edit and write tool blocks
 - Interactive question cards (ask_question) with options, free-text answers and multi-select; choices and drafts persist across tab switches
 - **Retry banner**: when pi auto-retries a failed request, a banner shows the countdown with Cancel and Retry now actions
@@ -36,7 +36,7 @@
 - Paste images and attach files (copied to `.pi/attachments` in the repo root so worktree sessions share them and survive worktree removal), with image previews and lightbox in the chat feed; click a pending attachment thumbnail to preview it before sending
 - Resizable composer: auto-growing prompt field, drag handle on the top edge, double-click to reset; after a drag the prompt field stretches with the block
 - Idle pi process: after a turn ends, the pi process stops once the session has been idle for N minutes (Settings → Advanced, default 10; 0 stops immediately). The tab and transcript stay; the next prompt starts pi again. A running background subagent keeps the process alive
-- Session history with subagent sessions nested under their parent, unread dots and busy badges per project; rename sessions via dialog, search across history
+- Session history with subagent sessions nested under their parent, unread dots and busy badges per project; rename sessions via dialog, search across history. Automatic titles from the first prompt are off until Settings → Advanced (Automatic session titles); manual rename and `rename_session` still work
 - Live tok/s during streaming, turn timer, per-bucket context token breakdown popover
 - Copy button on code blocks, view-diff button for write tool blocks, full command shown when a tool block is expanded
 - Copy from agent replies: copy button under the reply, right-click "Copy" menu on selected text, optional auto-copy-on-selection setting
@@ -70,6 +70,7 @@
 - Project and branch in the app header (IDE style): project switcher, branch popup, ahead/behind arrows with automatic fetch
 - Pi backends: native (Windows or Linux), WSL and SSH (per-project choice, auto-detection)
 - Per-project settings in `<project>/.piwright/settings.json`
+- Per-project Advanced overrides for native and WSL projects (project menu → Settings): a sparse `advanced` object, missing keys follow the global value, and Sync with global clears the set. SSH projects stay on the global flags. A disabled feature hides in that project and is not loaded for new sessions
 - **SSH backend**: run pi on a remote Linux server over SSH (password, key + passphrase or ssh-agent) — remote projects with file browsing, git, terminal and kanban over SFTP/exec; add projects via a remote directory browser, manage servers in Settings → SSH, including an optional working directory that replaces the login home for terminals
 - Git worktree support: create, reuse and delete worktrees, sessions grouped under the project
 
