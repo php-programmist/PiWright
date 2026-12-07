@@ -106,6 +106,12 @@ function forceArgs(forceWithLease: boolean, leaf: string, scopeToLeaf: boolean):
   return [`--force-with-lease=refs/heads/${leaf}`]
 }
 
+function branchRank(name: string): number {
+  if (name === 'main') return 0
+  if (name === 'master') return 1
+  return 2
+}
+
 function parsePushTags(stdout: string): GitPushTag[] {
   const tags: GitPushTag[] = []
   const seen = new Set<string>()
@@ -467,8 +473,55 @@ export class GitService {
     return result.code === 0 ? OK : { ok: false, error: errorOf(result, args) }
   }
 
-  /** Commits and tags a push of `branch` (or HEAD) would send. Tags point at commits in that
-   *  same range. No upstream — the whole branch, matching `push -u origin`. Commit rows cap at 100. */
+  /** Ревизии диапазона push без upstream. Есть `refs/remotes/origin` — коммиты, которых нет ни на одной
+   *  ветке origin (PHPStorm: `git log <ветка> --not --remotes=origin`). Иначе ближайшая другая
+   *  локальная ветка. Одна ветка — вся её история. */
+  private async revsWithoutUpstream(project: ProjectEntry, cwd: string, target: string): Promise<string[]> {
+    const remote = await this.run(
+      project,
+      ['for-each-ref', '--format=%(refname)', 'refs/remotes/origin'],
+      GIT_TIMEOUT_MS,
+      cwd
+    )
+    if (remote.code === 0 && remote.stdout.trim().length > 0) return [target, '--not', '--remotes=origin']
+    const parent = await this.closestLocalBranch(project, cwd, target)
+    return parent === null ? [target] : [target, '--not', parent]
+  }
+
+  private async closestLocalBranch(project: ProjectEntry, cwd: string, target: string): Promise<string | null> {
+    const listed = await this.run(
+      project,
+      ['for-each-ref', '--format=%(refname:short)', 'refs/heads'],
+      GIT_TIMEOUT_MS,
+      cwd
+    )
+    if (listed.code !== 0) return null
+    let self = target
+    if (target === 'HEAD') {
+      const current = await this.run(project, ['rev-parse', '--abbrev-ref', 'HEAD'], GIT_TIMEOUT_MS, cwd)
+      self = current.code === 0 ? current.stdout.trim() : target
+    }
+    const names = listed.stdout
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((name) => name.length > 0 && name !== self)
+    if (names.length === 0) return null
+    const counts = await Promise.all(
+      names.map(async (name) => {
+        const count = await this.run(project, ['rev-list', '--count', target, '--not', name], GIT_TIMEOUT_MS, cwd)
+        return { name, n: count.code === 0 ? Number.parseInt(count.stdout.trim(), 10) : Number.NaN }
+      })
+    )
+    let best: { name: string; n: number } | null = null
+    for (const row of counts) {
+      if (!Number.isFinite(row.n)) continue
+      if (best === null || row.n < best.n || (row.n === best.n && branchRank(row.name) < branchRank(best.name))) best = row
+    }
+    return best?.name ?? null
+  }
+
+  /** Коммиты и теги, которые уйдут при push `branch` (или HEAD). С upstream — `@{u}..ветка`.
+   *  Без upstream — `revsWithoutUpstream`. Строки коммитов обрезаны до 100. */
   async pushPreview(project: ProjectEntry, branch?: string, repo?: string): Promise<GitPushPreviewResult> {
     const empty = { commits: [] as GitPushCommit[], tags: [] as GitPushTag[], upstream: null, commitCount: 0 }
     const name = branch?.trim() ?? ''
@@ -485,17 +538,17 @@ export class GitService {
     )
     const upstreamName = upstream.code === 0 ? upstream.stdout.trim() : ''
     const hasUpstream = upstreamName.length > 0
-    const range = hasUpstream ? `${target}@{u}..${target}` : target
+    const revs = hasUpstream ? [`${target}@{u}..${target}`] : await this.revsWithoutUpstream(project, cwd, target)
     const pretty = '--pretty=format:%H%x1f%an%x1f%at%x1f%s%x1f%P%x1f%D%x1e'
     const [log, deco, count] = await Promise.all([
-      this.run(project, ['log', '-n', '100', range, pretty], GIT_TIMEOUT_MS, cwd),
+      this.run(project, ['log', '-n', '100', ...revs, pretty], GIT_TIMEOUT_MS, cwd),
       this.run(
         project,
-        ['log', range, '--decorate=short', '--simplify-by-decoration', '--pretty=format:%H%x1f%D%x1e'],
+        ['log', ...revs, '--decorate=short', '--simplify-by-decoration', '--pretty=format:%H%x1f%D%x1e'],
         GIT_TIMEOUT_MS,
         cwd
       ),
-      this.run(project, ['rev-list', '--count', range], GIT_TIMEOUT_MS, cwd)
+      this.run(project, ['rev-list', '--count', ...revs], GIT_TIMEOUT_MS, cwd)
     ])
     if (log.code !== 0) return { ok: false, error: errorOf(log, ['log']), ...empty }
     const commits = parseLogRich(log.stdout).map(({ hash, subject, author, date }) => ({ hash, subject, author, date }))

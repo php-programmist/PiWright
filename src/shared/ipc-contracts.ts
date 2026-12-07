@@ -684,7 +684,7 @@ export interface GitReposResult extends GitOpResult {
   repos: GitRepoInfo[]
 }
 
-/** Коммит, ожидающий push (вперёд upstream; при отсутствии upstream — вся ветка). */
+/** Коммит из диапазона push: вперёд upstream; без upstream — нет на origin, иначе нет в ближайшей локальной ветке. */
 export interface GitPushCommit {
   hash: string
   subject: string

@@ -1,0 +1,24 @@
+import { describe, expect, it } from 'vitest'
+import { canConfirmPush } from '../src/renderer/src/components/PushDialog'
+
+describe('canConfirmPush', () => {
+  const empty = { ok: true, upstream: null as string | null, commits: [] as unknown[] }
+
+  it('enables the first push when the new branch has no commits of its own', () => {
+    expect(canConfirmPush(empty, false)).toBe(true)
+  })
+
+  it('disables push when upstream exists and there is nothing to send', () => {
+    expect(canConfirmPush({ ...empty, upstream: 'origin/main' }, false)).toBe(false)
+  })
+
+  it('enables push when there are commits', () => {
+    expect(canConfirmPush({ ...empty, upstream: 'origin/main', commits: [{}] }, false)).toBe(true)
+  })
+
+  it('disables push while busy or before a successful preview', () => {
+    expect(canConfirmPush(empty, true)).toBe(false)
+    expect(canConfirmPush(null, false)).toBe(false)
+    expect(canConfirmPush({ ...empty, ok: false }, false)).toBe(false)
+  })
+})

@@ -14,6 +14,14 @@ type PushDialogValue = {
   forceWithLease: boolean
 }
 
+export function canConfirmPush(
+  preview: { ok: boolean; upstream: string | null; commits: readonly unknown[] } | null,
+  busy: boolean
+): boolean {
+  if (preview === null || !preview.ok || busy) return false
+  return preview.commits.length > 0 || preview.upstream === null
+}
+
 export function PushDialog(): React.JSX.Element | null {
   const project = useCenterProject()
   const dialog = useGitStore((s) => s.pushDialog)
@@ -94,7 +102,7 @@ function PushDialogBox({ dialog }: { dialog: PushDialogValue }): React.JSX.Eleme
     useGitStore.setState({ pushDialog: null })
   }
   const branchLabel = dialog.branch ?? 'HEAD'
-  const canPush = preview !== null && preview.ok && preview.commits.length > 0 && !busy
+  const canPush = canConfirmPush(preview, busy)
   const tags = preview?.ok ? preview.tags : []
 
   return (

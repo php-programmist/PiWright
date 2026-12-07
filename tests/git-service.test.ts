@@ -870,13 +870,17 @@ describe('GitService log filters and commit actions', () => {
   })
 
   it('pushBranch creates upstream when missing and pushes the current branch', async () => {
-    run('git branch sync-a')
-    run('git checkout -q sync-a')
+    run('git checkout -q -b sync-a origin/main')
+    run('git branch --unset-upstream')
+    writeFileSync(join(dir, 'sync-a.txt'), 'x')
+    run('git add .')
+    run('git commit -q -m sync-a-local-1')
     run('git tag sync-a-tag')
     const preview = await git.pushPreview(project, 'sync-a')
     expect(preview.ok).toBe(true)
     expect(preview.upstream).toBeNull()
-    expect(preview.tags.map((t) => t.name)).toContain('sync-a-tag')
+    expect(preview.commits.map((c) => c.subject)).toEqual(['sync-a-local-1'])
+    expect(preview.tags.map((t) => t.name)).toEqual(['sync-a-tag'])
     expect((await git.pushBranch(project, 'sync-a', false, undefined, ['sync-a-tag'])).ok).toBe(true)
     expect(execSync('git ls-remote --tags origin', { cwd: dir, encoding: 'utf8' })).toContain('refs/tags/sync-a-tag')
     let sync = await git.branchSync(project)
@@ -1079,5 +1083,106 @@ describe('GitService log filters and commit actions', () => {
   it('rebaseBranch rejects invalid branch names', async () => {
     expect((await git.rebaseBranch(project, '')).ok).toBe(false)
     expect((await git.rebaseBranch(project, 'a b')).ok).toBe(false)
+  })
+})
+
+describe('pushPreview without upstream', () => {
+  const created: string[] = []
+
+  function gitAt(cwd: string, command: string): void {
+    execSync(command, { cwd, stdio: 'pipe' })
+  }
+
+  function initRepo(): { dir: string; project: ProjectEntry } {
+    const repoDir = mkdtempSync(join(tmpdir(), 'piwright-push-preview-'))
+    created.push(repoDir)
+    gitAt(repoDir, 'git init -q -b main')
+    gitAt(repoDir, 'git config user.email test@test')
+    gitAt(repoDir, 'git config user.name test')
+    gitAt(repoDir, 'git config core.autocrlf false')
+    writeFileSync(join(repoDir, 'a.txt'), 'v1')
+    gitAt(repoDir, 'git add .')
+    gitAt(repoDir, 'git commit -q -m init')
+    return { dir: repoDir, project: { kind: 'native', dir: repoDir } }
+  }
+
+  function commitEmpty(cwd: string, message: string): void {
+    gitAt(cwd, `git commit -q --allow-empty -m "${message}"`)
+  }
+
+  afterAll(() => {
+    for (const path of created) rmSync(path, { recursive: true, force: true })
+  })
+
+  it('hides commits already on any origin branch', async () => {
+    const { dir: repoDir, project: entry } = initRepo()
+    const bare = mkdtempSync(join(tmpdir(), 'piwright-push-preview-bare-'))
+    created.push(bare)
+    gitAt(bare, 'git init -q --bare -b main')
+    gitAt(repoDir, `git remote add origin "${bare}"`)
+    gitAt(repoDir, 'git push -q -u origin main')
+    gitAt(repoDir, 'git checkout -q -b other')
+    commitEmpty(repoDir, 'on-other')
+    gitAt(repoDir, 'git push -q -u origin other')
+    gitAt(repoDir, 'git checkout -q -b feature other')
+    commitEmpty(repoDir, 'feature-only')
+    const preview = await git.pushPreview(entry, 'feature')
+    expect(preview.ok).toBe(true)
+    expect(preview.upstream).toBeNull()
+    expect(preview.commits.map((c) => c.subject)).toEqual(['feature-only'])
+    expect(preview.commitCount).toBe(1)
+  })
+
+  it('uses the closest local branch when origin has no remote-tracking refs', async () => {
+    const { dir: repoDir, project: entry } = initRepo()
+    gitAt(repoDir, 'git checkout -q -b parent')
+    commitEmpty(repoDir, 'parent-only')
+    gitAt(repoDir, 'git checkout -q -b feature')
+    commitEmpty(repoDir, 'feature-1')
+    commitEmpty(repoDir, 'feature-2')
+    gitAt(repoDir, 'git checkout -q main')
+    gitAt(repoDir, 'git checkout -q -b other')
+    commitEmpty(repoDir, 'other-1')
+    commitEmpty(repoDir, 'other-2')
+    const preview = await git.pushPreview(entry, 'feature')
+    expect(preview.ok).toBe(true)
+    expect(preview.upstream).toBeNull()
+    expect(preview.commits.map((c) => c.subject)).toEqual(['feature-2', 'feature-1'])
+  })
+
+  it('keeps the whole history of a lone branch', async () => {
+    const { dir: repoDir, project: entry } = initRepo()
+    commitEmpty(repoDir, 'second')
+    const preview = await git.pushPreview(entry, 'main')
+    expect(preview.upstream).toBeNull()
+    expect(preview.commits.map((c) => c.subject)).toEqual(['second', 'init'])
+  })
+
+  it('keeps @{u}..branch once an upstream exists', async () => {
+    const { dir: repoDir, project: entry } = initRepo()
+    const bare = mkdtempSync(join(tmpdir(), 'piwright-push-preview-bare-'))
+    created.push(bare)
+    gitAt(bare, 'git init -q --bare -b main')
+    gitAt(repoDir, `git remote add origin "${bare}"`)
+    gitAt(repoDir, 'git push -q -u origin main')
+    commitEmpty(repoDir, 'ahead')
+    const preview = await git.pushPreview(entry, 'main')
+    expect(preview.upstream).toBe('origin/main')
+    expect(preview.commits.map((c) => c.subject)).toEqual(['ahead'])
+  })
+
+  it('returns no commits for a new branch that matches origin', async () => {
+    const { dir: repoDir, project: entry } = initRepo()
+    const bare = mkdtempSync(join(tmpdir(), 'piwright-push-preview-bare-'))
+    created.push(bare)
+    gitAt(bare, 'git init -q --bare -b main')
+    gitAt(repoDir, `git remote add origin "${bare}"`)
+    gitAt(repoDir, 'git push -q -u origin main')
+    gitAt(repoDir, 'git checkout -q -b empty')
+    const preview = await git.pushPreview(entry, 'empty')
+    expect(preview.ok).toBe(true)
+    expect(preview.upstream).toBeNull()
+    expect(preview.commits).toEqual([])
+    expect(preview.commitCount).toBe(0)
   })
 })
