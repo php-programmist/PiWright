@@ -47,7 +47,17 @@ function CheckIcon(): React.JSX.Element {
 const codeHtmlCache = new Map<string, string>()
 const CODE_HTML_CACHE_MAX = 300
 
-function CodeBlock({ code, language }: { code: string; language: string | null }): React.JSX.Element {
+function CodeBlock({
+  code,
+  language,
+  lineStart,
+  lineEnd
+}: {
+  code: string
+  language: string | null
+  lineStart?: number
+  lineEnd?: number
+}): React.JSX.Element {
   const theme = useSessionsStore((s) => s.settings?.theme ?? 'dark')
   const t = useT()
   const [html, setHtml] = useState<string | null>(
@@ -91,16 +101,20 @@ function CodeBlock({ code, language }: { code: string; language: string | null }
     </button>
   )
 
+  const lineProps =
+    lineStart !== undefined && lineEnd !== undefined
+      ? { 'data-md-line': lineStart, 'data-md-line-end': lineEnd }
+      : {}
   if (html !== null) {
     return (
-      <div className="code-block-wrap">
+      <div className="code-block-wrap" {...lineProps}>
         <div className="code-block" dangerouslySetInnerHTML={{ __html: html }} />
         {button}
       </div>
     )
   }
   return (
-    <div className="code-block-wrap">
+    <div className="code-block-wrap" {...lineProps}>
       <pre className="code-block plain">
         <code>{code}</code>
       </pre>
@@ -130,9 +144,16 @@ const MarkdownEnvContext = createContext<MarkdownEnv>({})
 
 interface HastNodeProp {
   node?: {
-    position?: { start?: { line?: number } }
+    position?: { start?: { line?: number }; end?: { line?: number } }
     properties?: Record<string, unknown>
   }
+}
+
+function sourceLineProps(node: HastNodeProp['node']): { 'data-md-line': number; 'data-md-line-end': number } | undefined {
+  const start = node?.position?.start?.line
+  const end = node?.position?.end?.line
+  if (typeof start !== 'number' || typeof end !== 'number') return undefined
+  return { 'data-md-line': start, 'data-md-line-end': end }
 }
 
 /** Чекбокс GFM-задачи: отдельный компонент, чтобы useContext звать в теле компонента, а не в render-prop. */
@@ -257,21 +278,59 @@ function MdImage({ src, alt, title }: MdImageProps): React.JSX.Element {
   )
 }
 
-function MdPre({ children }: { children?: React.ReactNode }): React.JSX.Element {
+function MdPre({ node, children }: { node?: HastNodeProp['node']; children?: React.ReactNode }): React.JSX.Element {
   const extracted = extractCode(children)
+  const start = node?.position?.start?.line
+  const end = node?.position?.end?.line
   if (extracted !== null) {
-    return <CodeBlock key={`${extracted.language}:${extracted.code}`} code={extracted.code} language={extracted.language} />
+    return (
+      <CodeBlock
+        key={`${extracted.language}:${extracted.code}`}
+        code={extracted.code}
+        language={extracted.language}
+        lineStart={start}
+        lineEnd={end}
+      />
+    )
   }
-  return <pre>{children}</pre>
+  return <pre {...sourceLineProps(node)}>{children}</pre>
+}
+
+type LineTag = 'p' | 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6' | 'tr' | 'blockquote'
+
+function withSourceLine(tag: LineTag): (props: React.JSX.IntrinsicElements[LineTag] & HastNodeProp) => React.JSX.Element {
+  const Comp = ({ node, children, ...rest }: React.JSX.IntrinsicElements[LineTag] & HastNodeProp): React.JSX.Element => {
+    const Tag = tag
+    return (
+      <Tag {...(rest as object)} {...sourceLineProps(node)}>
+        {children}
+      </Tag>
+    )
+  }
+  return Comp
+}
+
+const MdP = withSourceLine('p')
+const MdH1 = withSourceLine('h1')
+const MdH2 = withSourceLine('h2')
+const MdH3 = withSourceLine('h3')
+const MdH4 = withSourceLine('h4')
+const MdH5 = withSourceLine('h5')
+const MdH6 = withSourceLine('h6')
+const MdTr = withSourceLine('tr')
+const MdQuote = withSourceLine('blockquote')
+
+function MdHr({ node, ...rest }: React.JSX.IntrinsicElements['hr'] & HastNodeProp): React.JSX.Element {
+  return <hr {...rest} {...sourceLineProps(node)} />
 }
 
 function MdLi({ node, children, ...rest }: React.JSX.IntrinsicElements['li'] & HastNodeProp): React.JSX.Element {
   const className = node?.properties?.className
   const isTask = Array.isArray(className) && className.includes('task-list-item')
   const line = node?.position?.start?.line
-  if (!isTask || typeof line !== 'number') return <li {...rest}>{children}</li>
+  if (!isTask || typeof line !== 'number') return <li {...rest} {...sourceLineProps(node)}>{children}</li>
   return (
-    <li {...rest}>
+    <li {...rest} {...sourceLineProps(node)}>
       <CheckboxLineContext.Provider value={line}>{children}</CheckboxLineContext.Provider>
     </li>
   )
@@ -287,7 +346,17 @@ const MD_COMPONENTS = {
   li: MdLi,
   input: MdInput,
   a: MdLink,
-  img: MdImage
+  img: MdImage,
+  p: MdP,
+  h1: MdH1,
+  h2: MdH2,
+  h3: MdH3,
+  h4: MdH4,
+  h5: MdH5,
+  h6: MdH6,
+  tr: MdTr,
+  blockquote: MdQuote,
+  hr: MdHr
 }
 
 /** Markdown ассистента: GFM, fenced-блоки — через Shiki. */

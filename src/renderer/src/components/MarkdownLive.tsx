@@ -7,6 +7,25 @@ import { continueListItem } from '../../../shared/markdown-enter'
 import { useFilesStore } from '../stores/files'
 import { Markdown } from './Markdown'
 
+function flashElement(root: HTMLElement, blockIndex: number, lineInPiece: number): HTMLElement | null {
+  const block = root.querySelector<HTMLElement>(`[data-md-block="${blockIndex}"]`)
+  if (block === null) return null
+  let best: HTMLElement | null = null
+  let bestSpan = Infinity
+  for (const node of block.querySelectorAll<HTMLElement>('[data-md-line]')) {
+    const start = Number(node.dataset.mdLine)
+    const end = Number(node.dataset.mdLineEnd)
+    if (!Number.isFinite(start) || !Number.isFinite(end)) continue
+    if (lineInPiece < start || lineInPiece > end) continue
+    const span = end - start
+    if (span < bestSpan) {
+      best = node
+      bestSpan = span
+    }
+  }
+  return best ?? block
+}
+
 function offsetOfLine(text: string, lineInPiece: number): number {
   if (lineInPiece <= 1) return 0
   let line = 1
@@ -83,7 +102,7 @@ export function MarkdownLive({ project, path, content, wordWrap }: MarkdownLiveP
     const el =
       target.kind === 'front'
         ? root.querySelector<HTMLElement>('.md-frontmatter')
-        : root.querySelector<HTMLElement>(`[data-md-block="${target.index}"]`)
+        : flashElement(root, target.index, target.lineInPiece)
     if (el === null) return
     flashElRef.current?.classList.remove('md-flash')
     if (flashTimerRef.current !== null) clearTimeout(flashTimerRef.current)

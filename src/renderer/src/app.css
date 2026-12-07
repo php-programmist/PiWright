@@ -6143,6 +6143,12 @@ pre.code-block {
   animation: find-line-fade 2s ease-out forwards;
 }
 
+tr.md-flash > td,
+tr.md-flash > th {
+  background-color: color-mix(in srgb, var(--yellow) 55%, transparent);
+  animation: find-line-fade 2s ease-out forwards;
+}
+
 .md-flash:focus {
   outline: none;
 }

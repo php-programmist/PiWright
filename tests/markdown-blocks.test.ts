@@ -88,6 +88,16 @@ describe('splitMarkdownDoc/joinMarkdownDoc', () => {
     expect(joinMarkdownDoc(doc)).toBe('')
   })
 
+  it('does not shift lines when a heading sticks to the next table', () => {
+    const src = 'para\n## Title\n| a |\n| --- |\n| DeepSeek |\n\nnext\n'
+    const doc = splitMarkdownDoc(src)
+    expect(joinMarkdownDoc(doc)).toBe(src)
+    expect(markdownTargetAtLine(doc, 1)).toEqual({ kind: 'block', index: 0, lineInPiece: 1 })
+    expect(markdownTargetAtLine(doc, 2)).toEqual({ kind: 'block', index: 1, lineInPiece: 1 })
+    expect(markdownTargetAtLine(doc, 5)).toEqual({ kind: 'block', index: 2, lineInPiece: 3 })
+    expect(doc.blocks[2].startsWith('| a |')).toBe(true)
+  })
+
   it('maps a source line onto the live-preview block', () => {
     const paras = splitMarkdownDoc('one two\nthree\n\nfour')
     expect(markdownTargetAtLine(paras, 1)).toEqual({ kind: 'block', index: 0, lineInPiece: 1 })

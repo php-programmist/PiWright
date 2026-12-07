@@ -143,6 +143,7 @@ export function splitMarkdownDoc(text: string): MarkdownDoc {
       continue
     }
     if (pendingStart >= 0) flushPending()
+    else if (sawBlock) seps.push('')
     const e = collectBlock(k)
     blocks.push(text.slice(lines[k].start, lines[e].end + lines[e].nl))
     sawBlock = true
