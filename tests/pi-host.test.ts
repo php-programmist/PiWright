@@ -327,30 +327,10 @@ describe('PiHost', () => {
       if (type === 'get_messages') return { messages: [{ role: 'user', content: [{ type: 'text', text: 'earlier' }] }] }
       return null
     })
-    const titleChild = new ScriptedChild((type) => {
-      if (type === 'get_state') {
-        return {
-          sessionId: 's-t',
-          sessionFile: 'C:\\proj\\title.jsonl',
-          model: { provider: 'p', id: 'm', name: 'm', contextWindow: 1000, reasoning: true, input: ['text'] },
-          thinkingLevel: 'off',
-          autoCompactionEnabled: false
-        }
-      }
-      if (type === 'get_available_models') return { models: [] }
-      if (type === 'get_commands') return { commands: [] }
-      if (type === 'get_available_thinking_levels') return { levels: ['off'] }
-      if (type === 'prompt') {
-        queueMicrotask(() => {
-          titleChild.emitData('{"type":"agent_settled","aborted":false}\n')
-        })
-        return { disposition: 'started' }
-      }
-      return null
-    })
-    const { piHost, events, statuses } = makePiHost([child, titleChild, forkChild])
+    const { piHost, events, statuses } = makePiHost([child, forkChild])
     const parent = piHost.create(PROJECT)
     await parent.prompt('ping')
+    child.emitData(JSON.stringify({ type: 'message_end', message: { role: 'user', content: [{ type: 'text', text: 'ping' }] } }) + '\n')
     await vi.waitFor(() => {
       expect(parent.lastStatus()?.state).toBe('ready')
     })
@@ -358,7 +338,7 @@ describe('PiHost', () => {
     expect(forked).not.toBeNull()
     await forked!.ensureStarted()
     expect(forkChild.sent.some((c) => c['type'] === 'clone')).toBe(true)
-    // Название не сгенерировалось — родитель получил запасное из первых слов, форк наследует его.
+    // Auto titles are off by default: the parent title comes from the echoed first user message, the fork inherits it.
     expect(forked!.lastStatus()?.title).toBe('(fork) ping')
     expect(forked!.lastStatus()?.sessionFile).toBe('C:\\proj\\branch.jsonl')
     expect(events.filter((e) => e.hostId === forked!.id).length).toBeGreaterThan(0)

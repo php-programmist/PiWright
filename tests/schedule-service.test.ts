@@ -76,7 +76,7 @@ function makeHost(id: string, streaming = false): FakeHost {
 }
 
 function settings(loopsEnabled = true): () => Settings {
-  return () => ({ loopsEnabled }) as unknown as Settings
+  return () => ({ loopsEnabled, projectAdvanced: {} } as unknown as Settings)
 }
 
 function turnEnd(hostId: string, check = false): PiEventMessage {

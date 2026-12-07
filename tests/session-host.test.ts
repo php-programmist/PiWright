@@ -187,7 +187,7 @@ describe('SessionHost', () => {
       return null
     })
     currentChild = first
-    const { host, spawnArgs, statuses, events } = makeHost([first, nullTitleChild(), second])
+    const { host, spawnArgs, statuses, events } = makeHost([first, nullTitleChild(), second], { ...SETTINGS, autoSessionRename: true })
     await host.prompt('one')
     first.closeWith(1)
     await vi.waitFor(() => {
