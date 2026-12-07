@@ -4081,8 +4081,12 @@ pre.code-block {
   color: var(--text);
 }
 
-.right-bar .gitlog-toggle {
+.right-bar .find-toggle {
   margin-top: auto;
+}
+
+.right-bar .gitlog-toggle {
+  margin-top: 0;
 }
 
 .right-bar .term-toggle {
