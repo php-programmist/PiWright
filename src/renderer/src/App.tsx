@@ -78,6 +78,7 @@ export function App(): React.JSX.Element {
   const filesOpen = useFilesStore((s) => s.open)
   const termOpen = useTerminalStore((s) => s.open)
   const gitLogOpen = useGitLogStore((s) => s.open)
+  const findOpen = useFindStore((s) => s.open)
   const transferLogOpen = useTransferLogStore((s) => s.open)
   const kanbanOpen = useKanbanStore((s) => s.open)
   const dbOpen = useDbStore((s) => s.open)
@@ -656,6 +657,16 @@ export function App(): React.JSX.Element {
                   strokeWidth="1.3"
                   strokeLinejoin="round"
                 />
+              </svg>
+            </button>
+            <button
+              className={`find-toggle${findOpen ? ' active' : ''}`}
+              title={t('Find in Files')}
+              onClick={() => useFindStore.getState().toggle()}
+            >
+              <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="6.5" cy="6.5" r="4" fill="none" stroke="currentColor" strokeWidth="1.3" />
+                <line x1="9.4" y1="9.4" x2="13.2" y2="13.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
               </svg>
             </button>
             <button

@@ -69,6 +69,12 @@ async function main() {
   if ((await page.locator('.find-dock').count()) !== 0) throw new Error('collapse did not close dock')
   console.log('OK: collapse closes')
 
+  await page.locator('.find-toggle').click()
+  await page.waitForSelector('.find-dock', { timeout: 5000 })
+  if ((await page.locator('.find-hit').count()) === 0) throw new Error('reopen lost hits')
+  console.log('OK: magnifier restores hits')
+  await page.locator('.find-dock .term-collapse').click()
+
   await page.locator('.term-toggle').click()
   await page.waitForSelector('.terminal-dock:not(.find-dock):not(.gitlog-dock)', { timeout: 5000 })
   await page.locator('.gitlog-toggle').click()

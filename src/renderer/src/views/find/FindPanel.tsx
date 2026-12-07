@@ -1,5 +1,5 @@
 /** Нижний док поиска по файлам проекта. Ctrl+Shift+F открывает, Esc и «свернуть» закрывают. */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
 import type { ContentSearchHit } from '../../../../shared/ipc-contracts'
 import { useT } from '../../lib/i18n'
 import { useFilesStore } from '../../stores/files'
@@ -8,6 +8,13 @@ import { useTabsStore, useCenterProject } from '../../stores/tabs'
 
 export function FindHost(): React.JSX.Element | null {
   const open = useFindStore((s) => s.open)
+  const project = useCenterProject()
+  const text = useFindStore((s) => s.text)
+  const matchCase = useFindStore((s) => s.matchCase)
+  const wholeWord = useFindStore((s) => s.wholeWord)
+  const regex = useFindStore((s) => s.regex)
+  const fileMask = useFindStore((s) => s.fileMask)
+  const seq = useRef(0)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -20,6 +27,28 @@ export function FindHost(): React.JSX.Element | null {
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [])
+
+  useEffect(() => {
+    const id = ++seq.current
+    if (project === null || text.trim() === '') {
+      useFindStore.setState({ hits: [], error: null, truncated: false, loading: false })
+      return
+    }
+    useFindStore.setState({ loading: true })
+    const handle = setTimeout(() => {
+      void window.piwright
+        .filesContentSearch(project, { text, matchCase, wholeWord, regex, fileMask })
+        .then((result) => {
+          if (seq.current !== id) return
+          if (!result.ok) {
+            useFindStore.setState({ hits: [], error: result.error, truncated: false, loading: false })
+            return
+          }
+          useFindStore.setState({ hits: result.hits, error: null, truncated: result.truncated, loading: false })
+        })
+    }, 300)
+    return () => clearTimeout(handle)
+  }, [project, text, matchCase, wholeWord, regex, fileMask])
 
   if (!open) return null
   return <FindPanel />
@@ -35,47 +64,16 @@ function FindPanel(): React.JSX.Element {
   const wholeWord = useFindStore((s) => s.wholeWord)
   const regex = useFindStore((s) => s.regex)
   const fileMask = useFindStore((s) => s.fileMask)
+  const hits = useFindStore((s) => s.hits)
+  const loading = useFindStore((s) => s.loading)
+  const error = useFindStore((s) => s.error)
+  const truncated = useFindStore((s) => s.truncated)
   const inputRef = useRef<HTMLInputElement | null>(null)
-  const [hits, setHits] = useState<ContentSearchHit[]>([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [truncated, setTruncated] = useState(false)
-  const seq = useRef(0)
 
   useEffect(() => {
     inputRef.current?.focus()
     inputRef.current?.select()
   }, [focusNonce])
-
-  useEffect(() => {
-    const id = ++seq.current
-    if (project === null || text.trim() === '') {
-      setHits([])
-      setError(null)
-      setTruncated(false)
-      setLoading(false)
-      return
-    }
-    setLoading(true)
-    const handle = setTimeout(() => {
-      void window.piwright
-        .filesContentSearch(project, { text, matchCase, wholeWord, regex, fileMask })
-        .then((result) => {
-          if (seq.current !== id) return
-          setLoading(false)
-          if (!result.ok) {
-            setHits([])
-            setError(result.error)
-            setTruncated(false)
-            return
-          }
-          setHits(result.hits)
-          setError(null)
-          setTruncated(result.truncated)
-        })
-    }, 300)
-    return () => clearTimeout(handle)
-  }, [project, text, matchCase, wholeWord, regex, fileMask])
 
   const startResize = (down: React.MouseEvent): void => {
     down.preventDefault()
