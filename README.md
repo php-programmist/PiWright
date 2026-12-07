@@ -70,6 +70,7 @@
 - Project and branch in the app header (IDE style): project switcher, branch popup, ahead/behind arrows with automatic fetch
 - Pi backends: native (Windows or Linux), WSL and SSH (per-project choice, auto-detection)
 - Per-project settings in `<project>/.piwright/settings.json`
+- **Per-project advanced feature overrides**: the project `⋯` menu → Settings → Advanced features turns each feature on or off for that project without changing the global defaults (native and WSL projects; SSH keeps the global settings). A disabled feature hides its UI in that project and is not loaded for its sessions. Automatic session titles and session handoff are new toggles, off by default
 - Per-project Advanced overrides for native and WSL projects (project menu → Settings): a sparse `advanced` object, missing keys follow the global value, and Sync with global clears the set. SSH projects stay on the global flags. A disabled feature hides in that project and is not loaded for new sessions
 - **SSH backend**: run pi on a remote Linux server over SSH (password, key + passphrase or ssh-agent) — remote projects with file browsing, git, terminal and kanban over SFTP/exec; add projects via a remote directory browser, manage servers in Settings → SSH, including an optional working directory that replaces the login home for terminals
 - Git worktree support: create, reuse and delete worktrees, sessions grouped under the project
