@@ -3,25 +3,16 @@
 ## v0.10.1 (2026-12-07)
 
 ### Added
-- Per-project advanced feature overrides: the project `⋯` menu → Settings opens an "Advanced features" tab (native and WSL projects only; SSH has no own settings file). Each feature toggle can be turned on or off for that project without changing the global defaults. Overrides are sparse and live in `<project>/.piwright/settings.json` under `advanced`: no key means the global value, a value equal to the global one drops the key, and "Sync with global" clears the whole set (d488421)
+- Per-project advanced feature overrides: the project `⋯` menu → Settings opens an "Advanced features" tab (native and WSL projects only; SSH has no own settings file). Each feature toggle can be turned on or off for that project without changing the global defaults. Overrides are sparse and live in `<project>/.piwright/settings.json` under `advanced`: no key means the global value, a value equal to the global one drops the key, and "Sync with global" clears the whole set; SSH projects keep the global flags (d488421)
 - Two new advanced toggles, off by default globally and as per-project overrides: "Automatic session titles" (disables only the title generated from the first prompt — manual rename and the `rename_session` tool keep working) and "Session handoff" (when off, the handoff button is hidden and the tool is not installed for new sessions; an already running session keeps the tool until it restarts) (d488421)
 - A feature disabled for a project hides its UI in that project and is not loaded as an extension for that project's sessions (handoff, loops, kanban, browser). A per-process service (daemon, browser CDP) stays alive when the feature is on globally or in at least one project (d488421)
+
+### BC
+- Automatic session titles and Session handoff are Settings → Advanced toggles and stay off until enabled. Manual rename and `rename_session` still work. A session already running keeps the handoff tool until it restarts (d488421)
 
 ### Fix
 - Chat: after the idle pi process is restarted, the replayed history is now a snapshot — entries replace the feed and the pending-echo counter resets — so prompts and answers no longer print a second time below the new prompt, and the just-sent prompt no longer jumps above the replayed history and looks lost. The feed window also resets to the tail when the list shrinks (017c79f)
 - Settings: the global "Agent can open the browser panel" checkbox is now saved (it was missing from the allowed `settings:set` keys) (d488421)
-
-## v0.10.1 (2026-12-07)
-
-### Added
-- Native and WSL projects can override Advanced feature flags from the project menu (⋯ → Settings) without changing the global defaults. Overrides are a sparse `advanced` object in `.piwright/settings.json`: a missing key follows the global value, a value equal to the global value drops the key, and Sync with global clears the set. SSH projects stay on the global flags. A disabled feature hides in that project's UI and is not loaded for new sessions; a process-wide service (background daemon, browser CDP) stays up when the feature is on globally or for any one project (d488421)
-
-### BC
-- Automatic session titles and Session handoff are now Settings → Advanced toggles and stay off until enabled. Manual rename and `rename_session` still work. A session already running keeps the handoff tool until it restarts (d488421)
-
-### Fix
-- Chat: after the idle pi process stops, the next prompt no longer reprints the whole transcript under the new prompt. The replay replaces the feed and resets the pending-echo counter, and the feed window resets when the list shrinks (017c79f)
-- Settings: the global checkbox that lets the agent open the browser panel now persists (`browserAgentPanel` was missing from the settings whitelist) (d488421)
 
 ## v0.10.0 (2026-12-04)
 
