@@ -45,6 +45,7 @@ import { useGitStore } from './stores/git'
 import { useSessionsStore, projectKey } from './stores/sessions'
 import { parentTabKey, tabId, useTabsStore, useCenterProject } from './stores/tabs'
 import { useTerminalStore } from './stores/terminal'
+import { useFindStore } from './stores/find'
 import { useGitLogStore } from './stores/gitlog'
 import { useTransferLogStore } from './stores/transfer-log'
 import { useKanbanStore } from './stores/kanban'
@@ -343,6 +344,7 @@ export function App(): React.JSX.Element {
       useTransferLogStore.getState().toggleOpen()
       persistPanel('transferlog', { open: false })
     }
+    if (useTerminalStore.getState().open) useFindStore.getState().hide()
     persistPanel('terminal', { open: useTerminalStore.getState().open })
     // Первое открытие терминала на проекте: сохранённые вкладки (фича 37) или дефолтная (фича 36).
     if (!useTerminalStore.getState().open) return
@@ -360,6 +362,7 @@ export function App(): React.JSX.Element {
       useTransferLogStore.getState().toggleOpen()
       persistPanel('transferlog', { open: false })
     }
+    if (useGitLogStore.getState().open) useFindStore.getState().hide()
     persistPanel('gitlog', { open: useGitLogStore.getState().open })
     if (!useGitLogStore.getState().open) return
     const st = useSessionsStore.getState()
@@ -670,7 +673,10 @@ export function App(): React.JSX.Element {
             <button
               className={`tlog-toggle${transferLogOpen ? ' active' : ''}`}
               title={t('File Transfer')}
-              onClick={() => useTransferLogStore.getState().toggleOpen()}
+              onClick={() => {
+                useTransferLogStore.getState().toggleOpen()
+                if (useTransferLogStore.getState().open) useFindStore.getState().hide()
+              }}
               data-testid="tlog-toggle"
             >
               <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">

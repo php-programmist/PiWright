@@ -2,10 +2,21 @@
  *  открывает его исходник в textarea, уход фокуса/Escape/Ctrl+S — запись в файл. */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ProjectEntry } from '../../../shared/ipc-contracts'
-import { joinMarkdownDoc, splitMarkdownDoc } from '../../../shared/markdown-blocks'
+import { joinMarkdownDoc, markdownTargetAtLine, splitMarkdownDoc } from '../../../shared/markdown-blocks'
 import { continueListItem } from '../../../shared/markdown-enter'
 import { useFilesStore } from '../stores/files'
 import { Markdown } from './Markdown'
+
+function offsetOfLine(text: string, lineInPiece: number): number {
+  if (lineInPiece <= 1) return 0
+  let line = 1
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) !== 10) continue
+    line++
+    if (line === lineInPiece) return i + 1
+  }
+  return text.length
+}
 
 interface MarkdownLiveProps {
   project: ProjectEntry
@@ -22,7 +33,12 @@ export function MarkdownLive({ project, path, content, wordWrap }: MarkdownLiveP
   const draftRef = useRef('')
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const caretRef = useRef<number | null>(null)
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const flashElRef = useRef<HTMLElement | null>(null)
   const saveContent = useFilesStore((s) => s.saveContent)
+  const jump = useFilesStore((s) => (s.jump?.path === path ? s.jump : null))
+  const loaded = useFilesStore((s) => s.contents[path] !== undefined)
 
   useLayoutEffect(() => {
     const pos = caretRef.current
@@ -56,6 +72,49 @@ export function MarkdownLive({ project, path, content, wordWrap }: MarkdownLiveP
     setActiveIdx(i)
   }
 
+  useEffect(() => {
+    if (!loaded || jump === null) return
+    const target = markdownTargetAtLine(doc, jump.line)
+    const root = rootRef.current
+    if (target === null || root === null) {
+      useFilesStore.getState().clearJump()
+      return
+    }
+    const el =
+      target.kind === 'front'
+        ? root.querySelector<HTMLElement>('.md-frontmatter')
+        : root.querySelector<HTMLElement>(`[data-md-block="${target.index}"]`)
+    if (el === null) return
+    flashElRef.current?.classList.remove('md-flash')
+    if (flashTimerRef.current !== null) clearTimeout(flashTimerRef.current)
+    if (el instanceof HTMLTextAreaElement) {
+      const pos = offsetOfLine(el.value, target.lineInPiece)
+      el.focus()
+      el.setSelectionRange(pos, pos)
+    } else {
+      el.tabIndex = -1
+      el.focus({ preventScroll: true })
+    }
+    el.scrollIntoView({ block: 'center', inline: 'nearest' })
+    el.classList.remove('md-flash')
+    void el.offsetWidth
+    el.classList.add('md-flash')
+    flashElRef.current = el
+    flashTimerRef.current = setTimeout(() => {
+      el.classList.remove('md-flash')
+      if (flashElRef.current === el) flashElRef.current = null
+      flashTimerRef.current = null
+    }, 2000)
+    useFilesStore.getState().clearJump()
+  }, [loaded, jump, content, doc])
+
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== null) clearTimeout(flashTimerRef.current)
+      flashElRef.current?.classList.remove('md-flash')
+    }
+  }, [])
+
   const toggleCheckbox = (i: number, line: number): void => {
     const lines = doc.blocks[i].split('\n')
     const idx = line - 1
@@ -72,6 +131,7 @@ export function MarkdownLive({ project, path, content, wordWrap }: MarkdownLiveP
 
   return (
     <div
+      ref={rootRef}
       className={`md-live${wordWrap ? ' wrap' : ''}`}
       onMouseDown={() => {
         if (activeRef.current !== null) commit()
@@ -83,6 +143,7 @@ export function MarkdownLive({ project, path, content, wordWrap }: MarkdownLiveP
           <textarea
             key={i}
             ref={textareaRef}
+            data-md-block={i}
             className="md-edit"
             value={draft}
             autoFocus
@@ -116,6 +177,7 @@ export function MarkdownLive({ project, path, content, wordWrap }: MarkdownLiveP
         ) : (
           <div
             key={i}
+            data-md-block={i}
             className="md-block"
             onMouseDown={(e) => {
               e.preventDefault()

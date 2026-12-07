@@ -69,6 +69,30 @@ async function main() {
   if ((await page.locator('.find-dock').count()) !== 0) throw new Error('collapse did not close dock')
   console.log('OK: collapse closes')
 
+  await page.locator('.term-toggle').click()
+  await page.waitForSelector('.terminal-dock:not(.find-dock):not(.gitlog-dock)', { timeout: 5000 })
+  await page.locator('.gitlog-toggle').click()
+  await page.waitForSelector('.gitlog-dock', { timeout: 5000 })
+  await page.keyboard.press('Control+Shift+F')
+  await page.waitForSelector('.find-dock', { timeout: 5000 })
+  if ((await page.locator('.terminal-dock:not(.find-dock)').count()) !== 0) {
+    throw new Error('terminal or git log stayed open')
+  }
+  console.log('OK: find closes terminal and git log')
+
+  await page.locator('.find-query').fill('Background sessions')
+  const mdHit = page.locator('.find-hit').filter({ hasText: 'README.md' }).first()
+  await mdHit.waitFor({ timeout: 20000 })
+  await mdHit.click()
+  const mdFlash = page.locator('.md-flash')
+  await mdFlash.first().waitFor({ timeout: 10000 })
+  const mdBox = await mdFlash.first().boundingBox()
+  if (mdBox === null || mdBox.height < 8) throw new Error('md flash has no box: ' + JSON.stringify(mdBox))
+  console.log('OK: markdown live flash', Math.round(mdBox.width), Math.round(mdBox.height))
+  await page.waitForTimeout(2300)
+  if ((await page.locator('.md-flash').count()) !== 0) throw new Error('md flash did not fade out')
+  console.log('OK: markdown flash gone after 2s')
+
   await page.screenshot({ path: 'tests/manual/out-find-in-files.png' })
   await browser.close()
   console.log('SMOKE PASS')

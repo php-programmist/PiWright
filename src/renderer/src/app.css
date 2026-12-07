@@ -6138,6 +6138,15 @@ pre.code-block {
   background: var(--hover);
 }
 
+.md-flash {
+  background-color: color-mix(in srgb, var(--yellow) 55%, transparent);
+  animation: find-line-fade 2s ease-out forwards;
+}
+
+.md-flash:focus {
+  outline: none;
+}
+
 .md-edit {
   display: block;
   width: 100%;

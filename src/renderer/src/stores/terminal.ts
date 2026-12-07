@@ -94,12 +94,19 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     set({ height: Math.min(Math.max(height, TERMINAL_DOCK_MIN), window.innerHeight - TERMINAL_DOCK_MAX_RESERVE) }),
 
   spawn: async (project, profileId, opts) => {
+    const wasOpen = get().open
+    let closedWhileSpawning = false
+    const unsub = useTerminalStore.subscribe((state) => {
+      if (wasOpen && !state.open) closedWhileSpawning = true
+    })
     let result: Awaited<ReturnType<typeof window.piwright.termCreate>>
     try {
       result = await window.piwright.termCreate(project, profileId ?? null, opts?.serverId ?? null)
     } catch (e) {
       set({ error: e instanceof Error ? e.message : String(e) })
       return null
+    } finally {
+      unsub()
     }
     if (!result.ok || result.terminal === null) {
       set({ error: result.error })
@@ -109,13 +116,14 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
     const key = parentTabKey(project)
     set((state) => {
       const current = state.projects[key] ?? { ids: [], activeId: null }
-      // Терминал и история Git делят нижний док: спавн терминала закрывает историю.
-      if (useGitLogStore.getState().open) {
+      const open = closedWhileSpawning ? state.open : true
+      // Терминал и история Git делят нижний док: показ терминала закрывает историю.
+      if (open && useGitLogStore.getState().open) {
         useGitLogStore.getState().toggleOpen()
         persistPanel('gitlog', { open: false })
       }
       return {
-        open: true,
+        open,
         error: null,
         terms: {
           ...state.terms,

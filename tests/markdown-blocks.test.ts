@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { joinMarkdownDoc, splitMarkdownDoc } from '../src/shared/markdown-blocks'
+import { joinMarkdownDoc, markdownTargetAtLine, splitMarkdownDoc } from '../src/shared/markdown-blocks'
 
 const LOSSLESS_FIXTURES = [
   'hello world',
@@ -86,6 +86,21 @@ describe('splitMarkdownDoc/joinMarkdownDoc', () => {
     const doc = splitMarkdownDoc('')
     expect(doc.blocks).toEqual([])
     expect(joinMarkdownDoc(doc)).toBe('')
+  })
+
+  it('maps a source line onto the live-preview block', () => {
+    const paras = splitMarkdownDoc('one two\nthree\n\nfour')
+    expect(markdownTargetAtLine(paras, 1)).toEqual({ kind: 'block', index: 0, lineInPiece: 1 })
+    expect(markdownTargetAtLine(paras, 2)).toEqual({ kind: 'block', index: 0, lineInPiece: 2 })
+    expect(markdownTargetAtLine(paras, 4)).toEqual({ kind: 'block', index: 1, lineInPiece: 1 })
+
+    const front = splitMarkdownDoc('---\nname: x\n---\n\nbody')
+    expect(markdownTargetAtLine(front, 2)).toEqual({ kind: 'front', index: 0, lineInPiece: 2 })
+    expect(markdownTargetAtLine(front, 5)?.kind).toBe('block')
+
+    const lead = splitMarkdownDoc('\n\n\nblock\n\n\n')
+    expect(markdownTargetAtLine(lead, 1)).toEqual({ kind: 'block', index: 0, lineInPiece: 1 })
+    expect(markdownTargetAtLine(lead, 4)).toEqual({ kind: 'block', index: 0, lineInPiece: 1 })
   })
 
   it('editing one block preserves the rest byte-for-byte', () => {

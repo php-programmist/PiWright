@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useGitLogStore } from '../../stores/gitlog'
 import { useGitStore } from '../../stores/git'
 import { useTerminalStore } from '../../stores/terminal'
+import { useFindStore } from '../../stores/find'
 import { useTabsStore, useCenterProject } from '../../stores/tabs'
 import { persistPanel } from '../../stores/panels-prefs'
 import { useLang, useT } from '../../lib/i18n'
@@ -394,6 +395,7 @@ export function GitLogPanel(): React.JSX.Element {
     setResetHash(null)
     const id = await useTerminalStore.getState().spawn(project)
     if (id !== null) {
+      useFindStore.getState().hide()
       const cd = repo.length > 0 ? `cd ${JSON.stringify(repo)} && ` : ''
       window.piwright.termInput(id, `${cd}git rebase -i ${menuEntry.hash}\n`)
     }

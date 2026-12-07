@@ -153,6 +153,54 @@ export function splitMarkdownDoc(text: string): MarkdownDoc {
   return { lead, frontMatter, blocks, seps, tail }
 }
 
+/** Сколько исходных строк занимает кусок (перевод строки — граница, как в поиске по файлам). */
+function lineSpan(chunk: string): number {
+  if (chunk.length === 0) return 0
+  let newlines = 0
+  for (let i = 0; i < chunk.length; i++) if (chunk.charCodeAt(i) === 10) newlines++
+  return chunk.endsWith('\n') ? newlines : newlines + 1
+}
+
+export interface MarkdownLineTarget {
+  kind: 'front' | 'block'
+  index: number
+  /** 1-based строка внутри куска (front matter или блока). */
+  lineInPiece: number
+}
+
+/** Строка файла (1-based) → блок live-preview. Пустые строки между блоками относятся к следующему. */
+export function markdownTargetAtLine(doc: MarkdownDoc, line: number): MarkdownLineTarget | null {
+  if (line < 1) return null
+  let at = 1
+  const take = (chunk: string): { hit: boolean; lineInPiece: number } => {
+    const span = lineSpan(chunk)
+    if (span === 0) return { hit: false, lineInPiece: 1 }
+    const lineInPiece = line - at + 1
+    const hit = line >= at && line < at + span
+    at += span
+    return { hit, lineInPiece }
+  }
+  if (doc.frontMatter !== null) {
+    const front = take(doc.frontMatter)
+    if (front.hit) return { kind: 'front', index: 0, lineInPiece: front.lineInPiece }
+  }
+  if (take(doc.lead).hit) {
+    if (doc.blocks.length > 0) return { kind: 'block', index: 0, lineInPiece: 1 }
+    if (doc.frontMatter !== null) return { kind: 'front', index: 0, lineInPiece: 1 }
+    return null
+  }
+  for (let i = 0; i < doc.blocks.length; i++) {
+    const block = take(doc.blocks[i] ?? '')
+    if (block.hit) return { kind: 'block', index: i, lineInPiece: block.lineInPiece }
+    if (i < doc.seps.length && take(doc.seps[i] ?? '').hit) {
+      return { kind: 'block', index: Math.min(i + 1, doc.blocks.length - 1), lineInPiece: 1 }
+    }
+  }
+  if (doc.blocks.length > 0) return { kind: 'block', index: doc.blocks.length - 1, lineInPiece: 1 }
+  if (doc.frontMatter !== null) return { kind: 'front', index: 0, lineInPiece: 1 }
+  return null
+}
+
 export function joinMarkdownDoc(doc: MarkdownDoc): string {
   let out = (doc.frontMatter ?? '') + doc.lead
   for (let i = 0; i < doc.blocks.length; i++) {
