@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import type { ProjectEntry } from '../src/shared/ipc-contracts'
 import {
   approveMrArgs,
+  checkoutMrArgs,
   commentMrArgs,
   createMrArgs,
+  diffMrArgs,
   mergeMrArgs,
   noteListArgs,
   parseCreateMrOptions,
@@ -11,19 +13,22 @@ import {
   parseMergeRequestDetail,
   parseMrNotes,
   parseRepoDefaultBranch,
+  parseUnifiedDiff,
   viewMrArgs
 } from '../src/shared/gitlab-mr'
 import {
   approveMergeRequest,
+  checkoutMergeRequest,
   commentMergeRequest,
   createMergeRequest,
   defaultBranchOf,
+  diffMergeRequest,
   mergeMergeRequest,
   viewMergeRequest
 } from '../src/main/gitlab/gitlab-mr'
 import type { GlabJsonResult, GlabRunResult } from '../src/main/gitlab/gitlab-service'
 import { useSessionsStore } from '../src/renderer/src/stores/sessions'
-import { useTabsStore } from '../src/renderer/src/stores/tabs'
+import { tabId, useTabsStore } from '../src/renderer/src/stores/tabs'
 
 const project: ProjectEntry = { kind: 'native', dir: 'D:/proj' }
 
@@ -236,6 +241,80 @@ describe('create merge request', () => {
   })
 })
 
+const PATCH = [
+  'Merge request !4',
+  'diff --git a/src/a.ts b/src/a.ts',
+  'index 111..222 100644',
+  '--- a/src/a.ts',
+  '+++ b/src/a.ts',
+  '@@ -1,2 +1,2 @@',
+  ' same',
+  '-old',
+  '+new',
+  'diff --git a/old.ts b/new.ts',
+  'rename from old.ts',
+  'rename to new.ts',
+  '--- a/old.ts',
+  '+++ b/new.ts',
+  '@@ -1 +1 @@',
+  '-a',
+  '\\ No newline at end of file',
+  '+b',
+  'diff --git a/pic.bin b/pic.bin',
+  'Binary files a/pic.bin and b/pic.bin differ',
+  'diff --git "a/my file.ts" "b/my file.ts"',
+  '--- "a/my file.ts"',
+  '+++ "b/my file.ts"',
+  '@@ -0,0 +1 @@',
+  '+hi'
+].join('\n')
+
+describe('merge request checkout and diff', () => {
+  it('checkout stays on the repo branch and diff asks for a raw patch', () => {
+    expect(checkoutMrArgs(4)).toEqual(['mr', 'checkout', '4'])
+    expect(diffMrArgs(4)).toEqual(['mr', 'diff', '4', '--raw'])
+    expect(checkoutMrArgs(4).join(' ')).not.toMatch(/worktree|force|stash|clean/)
+  })
+
+  it('splits a raw patch into files and treats an empty patch as no files', () => {
+    expect(parseUnifiedDiff('')).toEqual([])
+    expect(parseUnifiedDiff('\n\n')).toEqual([])
+    const files = parseUnifiedDiff(PATCH)
+    expect(files.map((file) => [file.oldPath, file.path, file.binary])).toEqual([
+      ['src/a.ts', 'src/a.ts', false],
+      ['old.ts', 'new.ts', false],
+      ['pic.bin', 'pic.bin', true],
+      ['my file.ts', 'my file.ts', false]
+    ])
+    expect(files[0]).toMatchObject({ original: 'same\nold\n', modified: 'same\nnew\n' })
+    expect(files[1]).toMatchObject({ original: 'a', modified: 'b\n' })
+    expect(files[2]).toMatchObject({ original: '', modified: '' })
+    expect(files[3]).toMatchObject({ original: '', modified: 'hi\n' })
+  })
+
+  it('keeps a non-zero glab exit and parses a successful patch', async () => {
+    const gitlab = {
+      async run(_project: ProjectEntry, _repo: string | undefined, args: string[]): Promise<GlabRunResult> {
+        if (args[1] === 'checkout') return runResult(1, '', 'local changes would be overwritten')
+        if (args.join(' ') === 'mr diff 4 --raw') return runResult(0, '')
+        return runResult(0, PATCH)
+      },
+      async runJson<T>(): Promise<GlabJsonResult<T>> {
+        return json(null, false, 'unused')
+      }
+    }
+    const denied = await checkoutMergeRequest(gitlab, project, 'web', 4)
+    expect(denied.ok).toBe(false)
+    expect(denied.error).toBe('local changes would be overwritten')
+    const empty = await diffMergeRequest(gitlab, project, undefined, 4)
+    expect(empty).toEqual({ ok: true, files: [], error: null })
+    const parsed = await diffMergeRequest(gitlab, project, 'web', 9)
+    expect(parsed.ok).toBe(true)
+    expect(parsed.files).toHaveLength(4)
+    expect(parsed.error).toBeNull()
+  })
+})
+
 describe('gitlab mr tab identity', () => {
   it('focuses the already open merge request and does not store iid in path', () => {
     useSessionsStore.setState({ settings: null })
@@ -251,5 +330,16 @@ describe('gitlab mr tab identity', () => {
     expect(entry?.tabs).toHaveLength(3)
     expect(entry?.activeId).toBe('gitlab-mr\u0000api\u00004')
     expect(entry?.tabs.every((tab) => tab.path === undefined && tab.kind === 'gitlab-mr')).toBe(true)
+  })
+
+  it('keeps a merge-request file diff apart from the working-tree diff of the same path', () => {
+    useSessionsStore.setState({ settings: null })
+    useTabsStore.setState({ mru: [], byProject: {}, activeProjectKey: null })
+    useTabsStore.getState().openTab(project, { kind: 'diff', path: 'src/a.ts' })
+    useTabsStore.getState().openTab(project, { kind: 'diff', path: 'src/a.ts', iid: 4, repo: 'web' })
+    const entry = Object.values(useTabsStore.getState().byProject)[0]
+    expect(entry?.tabs).toHaveLength(2)
+    expect(tabId({ kind: 'diff', path: 'src/a.ts', iid: 4, repo: 'web' })).toBe('diff\u0000web\u00004\u0000src/a.ts')
+    expect(entry?.activeId).toBe('diff\u0000web\u00004\u0000src/a.ts')
   })
 })

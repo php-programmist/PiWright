@@ -51,6 +51,28 @@ class FakeGlab {
       if (args.Contains("--remove-source-branch")) Console.WriteLine("remove-source-branch");
       return 0;
     }
+    if (args.Length >= 2 && args[0] == "mr" && args[1] == "checkout") {
+      if (args.Any(arg => arg == "--worktree" || arg.StartsWith("--worktree="))) {
+        Console.Error.WriteLine("worktree refused");
+        return 2;
+      }
+      Console.WriteLine("Switched to branch feature/smoke");
+      return 0;
+    }
+    if (args.Length >= 2 && args[0] == "mr" && args[1] == "diff") {
+      if (!args.Contains("--raw")) {
+        Console.Error.WriteLine("needs --raw");
+        return 2;
+      }
+      if (args.Contains("8")) return 0;
+      Console.WriteLine("diff --git a/src/a.ts b/src/a.ts");
+      Console.WriteLine("--- a/src/a.ts");
+      Console.WriteLine("+++ b/src/a.ts");
+      Console.WriteLine("@@ -1 +1 @@");
+      Console.WriteLine("-old");
+      Console.WriteLine("+smoke-line");
+      return 0;
+    }
     if (args.Contains("approve")) {
       Console.WriteLine("approved");
       return 0;

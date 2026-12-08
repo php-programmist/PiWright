@@ -52,6 +52,7 @@ export const DEFAULT_SETTINGS: Settings = {
   handoffEnabled: false,
   gitlabEnabled: false,
   gitlabAgentMerge: false,
+  gitlabCheckoutDiff: false,
   idleProcessMinutes: 10,
   dbSqlPreview: true,
   kanbanTheme: KANBAN_DEFAULT_THEME_ID,
@@ -417,6 +418,7 @@ export class SettingsService {
       if (typeof merged.handoffEnabled !== 'boolean') merged.handoffEnabled = false
       if (typeof merged.gitlabEnabled !== 'boolean') merged.gitlabEnabled = false
       if (typeof merged.gitlabAgentMerge !== 'boolean') merged.gitlabAgentMerge = false
+      if (typeof merged.gitlabCheckoutDiff !== 'boolean') merged.gitlabCheckoutDiff = false
       // Глобальные dbConnections (до per-project) больше не поддерживаются — выбрасываем.
       delete (merged as Record<string, unknown>)['dbConnections']
       merged.idleProcessMinutes =

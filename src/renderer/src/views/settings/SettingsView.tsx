@@ -305,7 +305,8 @@ function SettingsForm({ settings, project, onClose }: { settings: Settings; proj
                 autoSessionRename: advancedFlag(settings, project, 'autoSessionRename'),
                 handoffEnabled: advancedFlag(settings, project, 'handoffEnabled'),
                 gitlabEnabled: advancedFlag(settings, project, 'gitlabEnabled'),
-                gitlabAgentMerge: advancedFlag(settings, project, 'gitlabAgentMerge')
+                gitlabAgentMerge: advancedFlag(settings, project, 'gitlabAgentMerge'),
+                gitlabCheckoutDiff: advancedFlag(settings, project, 'gitlabCheckoutDiff')
               } : {
                 loopsEnabled: draft.loopsEnabled,
                 loopCloseSession: draft.loopCloseSession,
@@ -317,7 +318,8 @@ function SettingsForm({ settings, project, onClose }: { settings: Settings; proj
                 autoSessionRename: draft.autoSessionRename,
                 handoffEnabled: draft.handoffEnabled,
                 gitlabEnabled: draft.gitlabEnabled,
-                gitlabAgentMerge: draft.gitlabAgentMerge
+                gitlabAgentMerge: draft.gitlabAgentMerge,
+                gitlabCheckoutDiff: draft.gitlabCheckoutDiff
               }}
               project={project}
               onToggle={projectMode ? toggleProject : (key, checked) => update({ [key]: checked })}
@@ -362,6 +364,9 @@ const GITLAB_EXPLANATION =
 
 const GITLAB_MERGE_EXPLANATION =
   'Lets the agent merge merge requests. The Merge button on the merge request tab does not depend on this checkbox. The tool is added only to new sessions, and only while GitLab is enabled.'
+
+const GITLAB_CHECKOUT_DIFF_EXPLANATION =
+  'Checks out the merge request branch in this repository with glab mr checkout. Does not use a worktree and does not clean or stash local changes. Diff runs glab mr diff --raw and opens each file in the diff view. Shown only while GitLab is enabled. Can be overridden per project.'
 
 function AdvancedFeatures({
   values,
@@ -447,6 +452,13 @@ function AdvancedFeatures({
             <input type="checkbox" checked={values.gitlabAgentMerge} onChange={(e) => onToggle('gitlabAgentMerge', e.target.checked)} />
             {t('Let the agent merge merge requests')}
             <Hint text={t(GITLAB_MERGE_EXPLANATION)} />
+          </label>
+        )}
+        {values.gitlabEnabled && (
+          <label className="settings-check">
+            <input type="checkbox" checked={values.gitlabCheckoutDiff} onChange={(e) => onToggle('gitlabCheckoutDiff', e.target.checked)} />
+            {t('Checkout merge requests and view their diffs')}
+            <Hint text={t(GITLAB_CHECKOUT_DIFF_EXPLANATION)} />
           </label>
         )}
       </section>

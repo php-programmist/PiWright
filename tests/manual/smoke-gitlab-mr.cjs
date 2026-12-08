@@ -1,5 +1,5 @@
 /* GitLab MR tab: detail, pipeline badge, merge checkboxes, approve, comment.
-   Needs a glab on PATH that answers mr view / note list / merge / approve / note create.
+   Needs a glab on PATH that answers mr view / note list / merge / approve / note create / checkout / diff.
    tests/manual/fake-glab.cs is enough: csc /nologo /out:glab.exe fake-glab.cs
    npm run build
    electron . --smoke --remote-debugging-port=9223 --user-data-dir=%TEMP%\piwright-smoke-mr
@@ -119,6 +119,50 @@ function fail(message) {
   await page.waitForSelector('[data-testid="gitlab-pipeline-tab"]');
   const pipeline = await page.evaluate(() => document.querySelector('[data-testid="gitlab-pipeline-tab"]')?.textContent ?? "");
   if (!pipeline.includes("90")) fail(`pipeline tab ${pipeline}`);
+
+  await page.evaluate(async (tabKey) => {
+    const current = await window.piwright.getSettings();
+    const snapshot = current.projectTabs[tabKey];
+    await window.piwright.setSettings({
+      ...current,
+      gitlabCheckoutDiff: false,
+      projectTabs: { ...current.projectTabs, [tabKey]: { ...snapshot, activeIndex: 0 } }
+    });
+  }, key);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector('[data-testid="gitlab-mr-tab"]', { timeout: 20000 });
+  const hidden = await page.evaluate(() => document.querySelector('[data-testid="gitlab-mr-checkout"]') !== null);
+  if (hidden) fail("checkout visible while flag is off");
+
+  await page.evaluate(async () => {
+    const current = await window.piwright.getSettings();
+    await window.piwright.setSettings({ ...current, gitlabCheckoutDiff: true });
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector('[data-testid="gitlab-mr-checkout"]', { timeout: 20000 });
+  await page.click('[data-testid="gitlab-mr-checkout"]');
+  await page.waitForFunction(() => (document.querySelector('[data-testid="gitlab-mr-output"]')?.textContent ?? "").includes("Switched to branch"));
+  try {
+    await page.waitForFunction(() => (document.querySelector(".branch-toggle-name")?.textContent?.trim() ?? "").length > 0, null, { timeout: 20000 });
+  } catch (err) {
+    const header = await page.evaluate(() => document.querySelector("header")?.textContent ?? "");
+    fail(`git branch did not refresh ${JSON.stringify(header).slice(0, 400)}`);
+  }
+
+  await page.click('[data-testid="gitlab-mr-diff"]');
+  await page.waitForSelector('[data-testid="gitlab-mr-diff-file"]');
+  const fileText = await page.evaluate(() => document.querySelector('[data-testid="gitlab-mr-diff-file"]')?.textContent ?? "");
+  if (!fileText.includes("src/a.ts")) fail(`diff file ${fileText}`);
+  const diffBox = await page.evaluate(() => {
+    const tab = document.querySelector(".gitlab-tab");
+    const box = tab.getBoundingClientRect();
+    const file = document.querySelector('[data-testid="gitlab-mr-diff-file"]').getBoundingClientRect();
+    return file.right > box.right + 1 || tab.scrollWidth > tab.clientWidth + 1;
+  });
+  if (diffBox) fail("diff file list overflows");
+  await page.click('[data-testid="gitlab-mr-diff-file"]');
+  await page.waitForSelector(".diff-overlay");
+  await page.waitForFunction(() => (document.querySelector(".diff-overlay")?.textContent ?? "").includes("smoke-line"), null, { timeout: 20000 });
 
   console.log("SMOKE OK");
   await browser.close();

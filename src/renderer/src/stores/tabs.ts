@@ -107,6 +107,7 @@ export function mruAlive(entry: MruEntry): boolean {
 export function tabId(tab: Pick<ProjectTab, 'kind' | 'path' | 'hash' | 'boardId' | 'taskId' | 'connectionId' | 'schema' | 'table' | 'repo'> & { iid?: number | string; pipelineId?: number | string }): string {
   if (tab.kind === 'gitlab-mr') return `${tab.kind}\u0000${tab.repo ?? ''}\u0000${tab.iid ?? ''}`
   if (tab.kind === 'gitlab-pipeline') return `${tab.kind}\u0000${tab.repo ?? ''}\u0000${tab.pipelineId ?? ''}`
+  if (tab.kind === 'diff' && tab.iid !== undefined) return `diff\u0000${tab.repo ?? ''}\u0000${tab.iid}\u0000${tab.path ?? ''}`
   // remote-file/deploy-sync: один и тот же путь может быть открыт с разных хостов — ключ по цели + путь.
   if ((tab.kind === 'remote-file' || tab.kind === 'deploy-sync') && tab.connectionId !== undefined && tab.path !== undefined) {
     return `${tab.kind}\u0000${tab.connectionId}\u0000${tab.path}`
@@ -137,7 +138,7 @@ function persist(key: string, tabs: ProjectTab[], activeId: string | null): void
       const settings = useSessionsStore.getState().settings
       if (settings === null) return
       const saved: SavedProjectTab[] = tabs
-        .filter((t) => t.kind !== 'transcript' && t.kind !== 'tool-diff' && t.kind !== 'remote-file' && t.kind !== 'remote-diff' && t.kind !== 'deploy-sync')
+        .filter((t) => t.kind !== 'transcript' && t.kind !== 'tool-diff' && t.kind !== 'remote-file' && t.kind !== 'remote-diff' && t.kind !== 'deploy-sync' && !(t.kind === 'diff' && t.iid !== undefined))
         .map((t): SavedProjectTab => {
           const savedTab: SavedProjectTab =
             t.path !== undefined ? { kind: t.kind as ProjectTabKind, path: t.path } : { kind: t.kind as ProjectTabKind }

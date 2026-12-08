@@ -6584,6 +6584,30 @@ tr.md-flash > th {
   gap: 8px;
 }
 
+.gitlab-mr-files {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gitlab-mr-files button {
+  background: transparent;
+  border: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  padding: 2px 0;
+}
+
+.gitlab-mr-files button:hover {
+  color: var(--accent);
+}
+
 .gitlab-mr-body,
 .gitlab-mr-comment-body,
 .gitlab-mr-output,

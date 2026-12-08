@@ -2,20 +2,24 @@ import type { ProjectEntry } from '../../shared/ipc-contracts'
 import { GLAB_UNEXPECTED_JSON } from '../../shared/gitlab-lists'
 import {
   approveMrArgs,
+  checkoutMrArgs,
   commentMrArgs,
   createMrArgs,
+  diffMrArgs,
   mergeMrArgs,
   noteListArgs,
   parseCreatedMrIid,
   parseMergeRequestDetail,
   parseMrNotes,
   parseRepoDefaultBranch,
+  parseUnifiedDiff,
   repoViewArgs,
   viewMrArgs,
   type GitLabDefaultBranchResult,
   type GitLabMrActionResult,
   type GitLabMrCreateOptions,
   type GitLabMrCreateResult,
+  type GitLabMrDiffResult,
   type GitLabMrMergeOptions,
   type GitLabMrViewResult
 } from '../../shared/gitlab-mr'
@@ -77,6 +81,28 @@ export async function mergeMergeRequest(
   options: GitLabMrMergeOptions
 ): Promise<GitLabMrActionResult> {
   return actionResult(await gitlab.run(project, repo, mergeMrArgs(iid, options)))
+}
+
+/** `glab mr checkout <iid>` in the repo cwd. Does not pass `--worktree` or `--force`. */
+export async function checkoutMergeRequest(
+  gitlab: Runner,
+  project: ProjectEntry,
+  repo: string | undefined,
+  iid: number
+): Promise<GitLabMrActionResult> {
+  return actionResult(await gitlab.run(project, repo, checkoutMrArgs(iid)))
+}
+
+/** `glab mr diff <iid> --raw`. Empty stdout is a successful empty file list. */
+export async function diffMergeRequest(
+  gitlab: Runner,
+  project: ProjectEntry,
+  repo: string | undefined,
+  iid: number
+): Promise<GitLabMrDiffResult> {
+  const result = await gitlab.run(project, repo, diffMrArgs(iid))
+  if (result.code !== 0) return { ok: false, files: [], error: failedRun(result) }
+  return { ok: true, files: parseUnifiedDiff(result.stdout), error: null }
 }
 
 /** `glab mr approve <iid>`. No confirmation flag — the command does not prompt. */

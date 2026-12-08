@@ -321,6 +321,7 @@ describe('ProjectSettingsStore + мигратор', () => {
     expect(restarted.get().handoffEnabled).toBe(false)
     expect(restarted.get().gitlabEnabled).toBe(false)
     expect(restarted.get().gitlabAgentMerge).toBe(false)
+    expect(restarted.get().gitlabCheckoutDiff).toBe(false)
     expect(restarted.get().autoSessionRename).toBe(false)
 
     rmSync(projDir, { recursive: true, force: true })

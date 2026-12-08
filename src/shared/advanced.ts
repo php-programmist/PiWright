@@ -13,7 +13,8 @@ export const ADVANCED_KEYS = [
   'autoSessionRename',
   'handoffEnabled',
   'gitlabEnabled',
-  'gitlabAgentMerge'
+  'gitlabAgentMerge',
+  'gitlabCheckoutDiff'
 ] as const
 
 export type AdvancedKey = (typeof ADVANCED_KEYS)[number]
@@ -33,6 +34,7 @@ export interface AdvancedSource {
   handoffEnabled: boolean
   gitlabEnabled: boolean
   gitlabAgentMerge: boolean
+  gitlabCheckoutDiff: boolean
   projectAdvanced: Record<string, AdvancedOverrides>
 }
 

@@ -11,7 +11,7 @@ import { GLAB_BAD_PROJECT, glabErrorResult } from '../../shared/glab-probe'
 import { GitLabService } from '../gitlab/gitlab-service'
 import { listMergeRequests, listPipelines } from '../gitlab/gitlab-lists'
 import { parseCreateMrOptions } from '../../shared/gitlab-mr'
-import { approveMergeRequest, commentMergeRequest, createMergeRequest, defaultBranchOf, mergeMergeRequest, viewMergeRequest } from '../gitlab/gitlab-mr'
+import { approveMergeRequest, checkoutMergeRequest, commentMergeRequest, createMergeRequest, defaultBranchOf, diffMergeRequest, mergeMergeRequest, viewMergeRequest } from '../gitlab/gitlab-mr'
 import { probeGlab } from '../gitlab/probe-glab'
 import { TERMINAL_PROFILE_IDS } from '../../shared/ipc-contracts'
 import {
@@ -74,7 +74,9 @@ import {
   GIT_DISCARD_CHANNEL,
   GITLAB_CI_LIST_CHANNEL,
   GITLAB_MR_APPROVE_CHANNEL,
+  GITLAB_MR_CHECKOUT_CHANNEL,
   GITLAB_MR_CREATE_CHANNEL,
+  GITLAB_MR_DIFF_CHANNEL,
   GITLAB_MR_LIST_CHANNEL,
   GITLAB_MR_MERGE_CHANNEL,
   GITLAB_MR_NOTE_CHANNEL,
@@ -743,6 +745,9 @@ export function registerIpc(
       }
       if (typeof raw['gitlabAgentMerge'] === 'boolean') {
         safe.gitlabAgentMerge = raw['gitlabAgentMerge']
+      }
+      if (typeof raw['gitlabCheckoutDiff'] === 'boolean') {
+        safe.gitlabCheckoutDiff = raw['gitlabCheckoutDiff']
       }
       if (typeof raw['dbSqlPreview'] === 'boolean') {
         safe.dbSqlPreview = raw['dbSqlPreview']
@@ -2253,6 +2258,32 @@ export function registerIpc(
     if (!parsed.ok) return emptyAction('Invalid repository.')
     if (id === null) return emptyAction('Invalid request.')
     return approveMergeRequest(gitlab, project, parsed.repo, id)
+  })
+
+  const emptyDiff = (error: string) => ({ ok: false, files: [], error })
+  const gitlabCheckoutOn = (project: ProjectEntry): boolean => {
+    const current = settings.get()
+    return advancedFlag(current, project, 'gitlabEnabled') && advancedFlag(current, project, 'gitlabCheckoutDiff')
+  }
+
+  router.handle(GITLAB_MR_CHECKOUT_CHANNEL, async (project: unknown, iid: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return emptyAction(GLAB_BAD_PROJECT)
+    const parsed = gitlabRepo(repo)
+    const id = gitlabIid(iid)
+    if (!parsed.ok) return emptyAction('Invalid repository.')
+    if (id === null) return emptyAction('Invalid request.')
+    if (!gitlabCheckoutOn(project)) return emptyAction('Checkout and diff are disabled.')
+    return checkoutMergeRequest(gitlab, project, parsed.repo, id)
+  })
+
+  router.handle(GITLAB_MR_DIFF_CHANNEL, async (project: unknown, iid: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return emptyDiff(GLAB_BAD_PROJECT)
+    const parsed = gitlabRepo(repo)
+    const id = gitlabIid(iid)
+    if (!parsed.ok) return emptyDiff('Invalid repository.')
+    if (id === null) return emptyDiff('Invalid request.')
+    if (!gitlabCheckoutOn(project)) return emptyDiff('Checkout and diff are disabled.')
+    return diffMergeRequest(gitlab, project, parsed.repo, id)
   })
 
   router.handle(GITLAB_MR_NOTE_CHANNEL, async (project: unknown, iid: unknown, message: unknown, repo: unknown) => {

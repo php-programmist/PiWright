@@ -26,6 +26,7 @@ function source(patch: Partial<AdvancedSource> = {}): AdvancedSource {
     handoffEnabled: false,
     gitlabEnabled: false,
     gitlabAgentMerge: false,
+    gitlabCheckoutDiff: false,
     projectAdvanced: {},
     ...patch
   }

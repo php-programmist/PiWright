@@ -7,7 +7,7 @@ import type { KanbanTheme } from './kanban-theme'
 import type { AdvancedOverrides } from './advanced'
 import type { GlabProbeResult } from './glab-probe'
 import type { GitLabCiListResult, GitLabMrListResult } from './gitlab-lists'
-import type { GitLabDefaultBranchResult, GitLabMrActionResult, GitLabMrCreateOptions, GitLabMrCreateResult, GitLabMrMergeOptions, GitLabMrViewResult } from './gitlab-mr'
+import type { GitLabDefaultBranchResult, GitLabMrActionResult, GitLabMrCreateOptions, GitLabMrCreateResult, GitLabMrDiffResult, GitLabMrMergeOptions, GitLabMrViewResult } from './gitlab-mr'
 
 /** Бэкенд проекта: нативный pi на Windows, pi в WSL-дистрибутиве или pi на удалённом сервере по SSH. */
 export type BackendMode = 'native' | 'wsl' | 'ssh'
@@ -240,6 +240,8 @@ export interface Settings {
   gitlabEnabled: boolean
   /** Agent may merge merge requests. The Merge button in the UI does not depend on this flag. */
   gitlabAgentMerge: boolean
+  /** Checkout and diff on the merge-request tab. Requires gitlabEnabled. Off: those buttons stay hidden. */
+  gitlabCheckoutDiff: boolean
   /** Минуты, сколько держать процесс pi после хода в idle. 0 — остановить сразу. */
   idleProcessMinutes: number
   /** Id темы оформления досок (дефолт 'slate'); id пользовательской темы — из kanban-themes.json. */
@@ -1756,6 +1758,10 @@ export interface PiWrightApi {
   gitlabMrMerge(project: ProjectEntry, iid: number, options: GitLabMrMergeOptions, repo?: string): Promise<GitLabMrActionResult>
   /** `glab mr approve <iid>`. */
   gitlabMrApprove(project: ProjectEntry, iid: number, repo?: string): Promise<GitLabMrActionResult>
+  /** `glab mr checkout <iid>` in the repo cwd. No worktree, no clean, no stash. */
+  gitlabMrCheckout(project: ProjectEntry, iid: number, repo?: string): Promise<GitLabMrActionResult>
+  /** `glab mr diff <iid> --raw`, split per file. */
+  gitlabMrDiff(project: ProjectEntry, iid: number, repo?: string): Promise<GitLabMrDiffResult>
   /** `glab mr note create <iid> -m`. */
   gitlabMrComment(project: ProjectEntry, iid: number, message: string, repo?: string): Promise<GitLabMrActionResult>
   /** `glab mr create --yes`. iid from JSON stdout, or from the text when JSON has none. */
@@ -2198,6 +2204,8 @@ export const GITLAB_CI_LIST_CHANNEL = 'gitlab:ci-list'
 export const GITLAB_MR_VIEW_CHANNEL = 'gitlab:mr-view'
 export const GITLAB_MR_MERGE_CHANNEL = 'gitlab:mr-merge'
 export const GITLAB_MR_APPROVE_CHANNEL = 'gitlab:mr-approve'
+export const GITLAB_MR_CHECKOUT_CHANNEL = 'gitlab:mr-checkout'
+export const GITLAB_MR_DIFF_CHANNEL = 'gitlab:mr-diff'
 export const GITLAB_MR_NOTE_CHANNEL = 'gitlab:mr-note'
 export const GITLAB_MR_CREATE_CHANNEL = 'gitlab:mr-create'
 export const GITLAB_REPO_DEFAULT_CHANNEL = 'gitlab:repo-default'

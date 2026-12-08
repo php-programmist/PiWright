@@ -77,6 +77,30 @@ export function approveMrArgs(iid: number): string[] {
   return ['mr', 'approve', String(iid)]
 }
 
+/** `glab mr checkout <iid>`. No `--worktree`, no `--force`: dirty files stay, glab's own exit is the result. */
+export function checkoutMrArgs(iid: number): string[] {
+  return ['mr', 'checkout', String(iid)]
+}
+
+/** `glab mr diff <iid> --raw`: unmodified patch, no color. */
+export function diffMrArgs(iid: number): string[] {
+  return ['mr', 'diff', String(iid), '--raw']
+}
+
+export interface GitLabMrDiffFile {
+  path: string
+  oldPath: string
+  binary: boolean
+  original: string
+  modified: string
+}
+
+export interface GitLabMrDiffResult {
+  ok: boolean
+  files: GitLabMrDiffFile[]
+  error: string | null
+}
+
 /** `--squash` and `--remove-source-branch` only when asked. Never `--auto-merge`. */
 export function mergeMrArgs(iid: number, options: GitLabMrMergeOptions): string[] {
   const args = ['mr', 'merge', String(iid), '--yes']
@@ -270,4 +294,144 @@ export function parseMrNotes(data: unknown): GitLabMrComment[] | null {
     }
   }
   return comments
+}
+
+const DIFF_GIT = 'diff --git '
+
+function unescapeGitPath(raw: string): string {
+  if (raw.length >= 2 && raw.startsWith('"') && raw.endsWith('"')) {
+    return raw
+      .slice(1, -1)
+      .replace(/\\([\\"])/g, '$1')
+      .replace(/\\n/g, '\n')
+      .replace(/\\t/g, '\t')
+  }
+  return raw
+}
+
+function stripAb(path: string): string {
+  if (path === '/dev/null') return path
+  if (path.startsWith('a/') || path.startsWith('b/')) return path.slice(2)
+  return path
+}
+
+function readQuoted(text: string, start: number): { value: string; next: number } | null {
+  if (text[start] !== '"') return null
+  let i = start + 1
+  let out = ''
+  while (i < text.length) {
+    const ch = text[i]
+    if (ch === '\\' && i + 1 < text.length) {
+      const next = text[i + 1]
+      out += next === 'n' ? '\n' : next === 't' ? '\t' : next
+      i += 2
+      continue
+    }
+    if (ch === '"') return { value: out, next: i + 1 }
+    out += ch
+    i += 1
+  }
+  return null
+}
+
+function headerPaths(line: string): { oldPath: string; newPath: string } | null {
+  const rest = line.slice(DIFF_GIT.length)
+  if (rest.startsWith('"')) {
+    const oldQuoted = readQuoted(rest, 0)
+    if (oldQuoted === null) return null
+    const neuQuoted = readQuoted(rest.slice(oldQuoted.next).trimStart(), 0)
+    if (neuQuoted === null) return null
+    return { oldPath: stripAb(oldQuoted.value), newPath: stripAb(neuQuoted.value) }
+  }
+  if (!rest.startsWith('a/')) return null
+  const splitAt = rest.lastIndexOf(' b/')
+  if (splitAt < 2) return null
+  return { oldPath: rest.slice(2, splitAt), newPath: rest.slice(splitAt + 3) }
+}
+
+function metaPath(line: string, prefix: string): string | null {
+  if (!line.startsWith(prefix)) return null
+  return stripAb(unescapeGitPath(line.slice(prefix.length).trim()))
+}
+
+function joinSide(lines: string[], trailingNewline: boolean): string {
+  if (lines.length === 0) return ''
+  const body = lines.join('\n')
+  return trailingNewline ? `${body}\n` : body
+}
+
+function parseDiffFile(lines: string[]): GitLabMrDiffFile | null {
+  const header = headerPaths(lines[0] ?? '')
+  let oldPath = header?.oldPath ?? ''
+  let newPath = header?.newPath ?? ''
+  let binary = false
+  let inHunk = false
+  const original: string[] = []
+  const modified: string[] = []
+  let originalNl = true
+  let modifiedNl = true
+  let last: 'old' | 'new' | 'both' | null = null
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i] ?? ''
+    if (!inHunk) {
+      const minus = metaPath(line, '--- ')
+      const plus = metaPath(line, '+++ ')
+      if (minus !== null) oldPath = minus
+      else if (plus !== null) newPath = plus
+      else if (line.startsWith('Binary files ') || line.startsWith('GIT binary patch')) binary = true
+      else if (line.startsWith('@@')) inHunk = true
+      continue
+    }
+    if (line.startsWith('@@')) continue
+    if (line.startsWith('\\')) {
+      if (last === 'old' || last === 'both') originalNl = false
+      if (last === 'new' || last === 'both') modifiedNl = false
+      continue
+    }
+    if (line.startsWith('+')) {
+      modified.push(line.slice(1))
+      last = 'new'
+      continue
+    }
+    if (line.startsWith('-')) {
+      original.push(line.slice(1))
+      last = 'old'
+      continue
+    }
+    if (line.startsWith(' ')) {
+      const body = line.slice(1)
+      original.push(body)
+      modified.push(body)
+      last = 'both'
+    }
+  }
+  const path = newPath === '/dev/null' || newPath.length === 0 ? oldPath : newPath
+  const from = oldPath === '/dev/null' || oldPath.length === 0 ? path : oldPath
+  if (path.length === 0 || path === '/dev/null') return null
+  return {
+    path,
+    oldPath: from,
+    binary,
+    original: binary ? '' : joinSide(original, originalNl),
+    modified: binary ? '' : joinSide(modified, modifiedNl)
+  }
+}
+
+/** Split a `git diff` / `glab mr diff --raw` patch into files. Text outside `diff --git` is ignored. */
+export function parseUnifiedDiff(text: string): GitLabMrDiffFile[] {
+  const lines = text.split(/\r?\n/)
+  const files: GitLabMrDiffFile[] = []
+  let index = 0
+  while (index < lines.length) {
+    if (!lines[index]?.startsWith(DIFF_GIT)) {
+      index += 1
+      continue
+    }
+    const start = index
+    index += 1
+    while (index < lines.length && !lines[index]?.startsWith(DIFF_GIT)) index += 1
+    const parsed = parseDiffFile(lines.slice(start, index))
+    if (parsed !== null) files.push(parsed)
+  }
+  return files
 }

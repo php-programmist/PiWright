@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import type { GitLabMrComment, GitLabMrDetail, GitLabMrViewResult } from '../../../../shared/gitlab-mr'
+import { advancedFlag } from '../../../../shared/advanced'
+import type { GitLabMrComment, GitLabMrDetail, GitLabMrDiffFile, GitLabMrViewResult } from '../../../../shared/gitlab-mr'
 import { useT } from '../../lib/i18n'
+import { useGitStore } from '../../stores/git'
+import { openMrFileDiff } from '../../stores/mr-diff'
+import { projectKey, useSessionsStore } from '../../stores/sessions'
 import { useTabsStore, type ProjectTab } from '../../stores/tabs'
 
 const PIPELINE_STATUSES = new Set([
@@ -18,7 +22,7 @@ const PIPELINE_STATUSES = new Set([
   'waiting_for_resource'
 ])
 
-const KNOWN_ERRORS = new Set(['glab failed', 'Invalid request.', 'Invalid repository.'])
+const KNOWN_ERRORS = new Set(['glab failed', 'Invalid request.', 'Invalid repository.', 'Checkout and diff are disabled.'])
 
 function statusClass(status: string): string {
   return PIPELINE_STATUSES.has(status) ? status.replaceAll('_', '-') : 'unknown'
@@ -67,7 +71,13 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const [notice, setNotice] = useState<{ scope: string; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [draft, setDraft] = useState('')
+  const [diffFiles, setDiffFiles] = useState<GitLabMrDiffFile[] | null>(null)
   const [mergeScope, setMergeScope] = useState<string | null>(null)
+  const localMr = useSessionsStore((s) => {
+    const settings = s.settings
+    if (settings === null) return false
+    return advancedFlag(settings, tab.project, 'gitlabEnabled') && advancedFlag(settings, tab.project, 'gitlabCheckoutDiff')
+  })
   const [squash, setSquash] = useState(false)
   const [removeSource, setRemoveSource] = useState(false)
   const alive = useRef(true)
@@ -164,6 +174,52 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
     await reload()
   }
 
+  const syncGitBranch = async (): Promise<void> => {
+    const repo = tab.repo ?? ''
+    const git = useGitStore.getState()
+    if (git.projectKey !== projectKey(tab.project)) return
+    if (git.repo !== repo) await git.setRepo(tab.project, repo)
+    else {
+      git.closeFile()
+      await git.refresh(tab.project)
+    }
+  }
+
+  const runCheckout = async (): Promise<void> => {
+    if (iid === undefined || busy || !localMr) return
+    setBusy(true)
+    setError(null)
+    const result = await window.piwright.gitlabMrCheckout(tab.project, iid, tab.repo)
+    if (!alive.current) return
+    setBusy(false)
+    if (!result.ok) {
+      setError(result.error ?? result.stderr)
+      return
+    }
+    const stdout = result.stdout.trim()
+    setNotice({ scope, text: stdout.length > 0 ? stdout : t('Checked out') })
+    await syncGitBranch()
+  }
+
+  const runDiff = async (): Promise<void> => {
+    if (iid === undefined || busy || !localMr) return
+    setBusy(true)
+    setError(null)
+    const result = await window.piwright.gitlabMrDiff(tab.project, iid, tab.repo)
+    if (!alive.current) return
+    setBusy(false)
+    if (!result.ok) {
+      setError(result.error ?? 'glab failed')
+      return
+    }
+    setDiffFiles(result.files)
+  }
+
+  const openPatch = (file: GitLabMrDiffFile): void => {
+    if (iid === undefined || diffFiles === null) return
+    openMrFileDiff(tab.project, tab.repo, iid, file, diffFiles)
+  }
+
   const runApprove = async (): Promise<void> => {
     if (iid === undefined || busy) return
     setBusy(true)
@@ -254,6 +310,16 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
         </div>
       )}
       <div className="gitlab-mr-actions">
+        {localMr && (
+          <button type="button" data-testid="gitlab-mr-checkout" disabled={busy || iid === undefined} onClick={() => void runCheckout()}>
+            {t('Checkout')}
+          </button>
+        )}
+        {localMr && (
+          <button type="button" data-testid="gitlab-mr-diff" disabled={busy || iid === undefined} onClick={() => void runDiff()}>
+            {t('Diff')}
+          </button>
+        )}
         <button type="button" className="primary" data-testid="gitlab-mr-merge" disabled={busy || iid === undefined} onClick={openMerge}>
           {t('Merge')}
         </button>
@@ -266,6 +332,22 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
           </button>
         )}
       </div>
+      {localMr && diffFiles !== null && diffFiles.length === 0 && (
+        <div className="panel-hint" data-testid="gitlab-mr-diff-empty">
+          {t('No diff')}
+        </div>
+      )}
+      {localMr && diffFiles !== null && diffFiles.length > 0 && (
+        <ul className="gitlab-mr-files" data-testid="gitlab-mr-files">
+          {diffFiles.map((file) => (
+            <li key={`${file.oldPath}\0${file.path}`}>
+              <button type="button" data-testid="gitlab-mr-diff-file" onClick={() => openPatch(file)}>
+                {file.oldPath !== file.path ? `${file.oldPath} → ${file.path}` : file.path}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       {shownError !== null && (
         <pre className="gitlab-mr-error" data-testid="gitlab-mr-error">
           {shownError}

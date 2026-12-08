@@ -33,6 +33,7 @@ const baseSettings: Settings = {
   handoffEnabled: false,
   gitlabEnabled: false,
   gitlabAgentMerge: false,
+  gitlabCheckoutDiff: false,
   idleProcessMinutes: 10,
   kanbanTheme: 'slate',
   language: 'en',

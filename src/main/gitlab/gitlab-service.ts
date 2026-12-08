@@ -41,6 +41,9 @@ function blocked(args: string[]): string | null {
   if ((command === 'mr create' || command === 'mr merge') && !args.includes('--yes') && !args.includes('-y')) {
     return `glab ${command} needs --yes`
   }
+  if (command === 'mr checkout' && args.some((arg) => arg === '--worktree' || arg.startsWith('--worktree='))) {
+    return 'glab mr checkout does not use --worktree'
+  }
   return null
 }
 

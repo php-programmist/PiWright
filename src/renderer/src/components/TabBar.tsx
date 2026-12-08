@@ -12,6 +12,7 @@ import { useFilesStore } from '../stores/files'
 import { useDeployStore } from '../stores/deploy'
 import { useDeploySyncStore } from '../stores/deploy-sync'
 import { useGitStore } from '../stores/git'
+import { useMrDiffStore } from '../stores/mr-diff'
 import { useT } from '../lib/i18n'
 import { closeSessionAndSweepWorktree, makeSessionBackground } from '../lib/worktree-cleanup'
 import { splitWorktreeHostDir } from '../../../shared/worktree'
@@ -305,14 +306,15 @@ export function TabBar(): React.JSX.Element | null {
   const activateTab = (tab: ProjectTab): void => {
     useTabsStore.getState().setActive(tab.project, tabId(tab))
     if (tab.kind === 'file') void useFilesStore.getState().openFile(tab.project, tab.path ?? '')
-    if (tab.kind === 'diff' && tab.hash === undefined) void useGitStore.getState().openFile(tab.project, tab.path ?? '')
+    if (tab.kind === 'diff' && tab.hash === undefined && tab.iid === undefined) void useGitStore.getState().openFile(tab.project, tab.path ?? '')
   }
 
   const closeTabById = (tab: ProjectTab): void => {
     if (tab.kind === 'file') useFilesStore.getState().closeContent(tab.project, tab.path ?? '')
     if (tab.kind === 'remote-file') useDeployStore.getState().closeRemoteFile(tab.connectionId ?? '', tab.path ?? '')
     if (tab.kind === 'deploy-sync') useDeploySyncStore.getState().reset(tabId(tab))
-    if (tab.kind === 'diff' && tab.hash === undefined) {
+    if (tab.kind === 'diff' && tab.iid !== undefined) useMrDiffStore.getState().drop(tabId(tab))
+    if (tab.kind === 'diff' && tab.hash === undefined && tab.iid === undefined) {
       const git = useGitStore.getState()
       if (git.selectedPath === tab.path) git.closeFile()
     }

@@ -614,6 +614,14 @@ const RU: Record<string, string> = {
   'Enable GitLab (merge requests and pipelines via glab)':
     'Включить GitLab (merge request и пайплайны через glab)',
   'Let the agent merge merge requests': 'Разрешить агенту выполнять Merge',
+  'Checkout merge requests and view their diffs': 'Checkout merge request и просмотр их diff',
+  'Checks out the merge request branch in this repository with glab mr checkout. Does not use a worktree and does not clean or stash local changes. Diff runs glab mr diff --raw and opens each file in the diff view. Shown only while GitLab is enabled. Can be overridden per project.':
+    'Переключает ветку merge request в этом репозитории командой glab mr checkout. Без worktree, без очистки и без stash локальных изменений. Diff запускает glab mr diff --raw и открывает каждый файл в просмотре diff. Видно только пока GitLab включён. Можно переопределить на уровне проекта.',
+  'Diff': 'Изменения',
+  'No diff': 'Пустой diff',
+  'Checked out': 'Ветка переключена',
+  'Binary file': 'Двоичный файл',
+  'Checkout and diff are disabled.': 'Checkout и diff выключены.',
   'Uses the glab binary on the project backend (native, WSL, or SSH). PiWright does not store a token or a host; glab takes the host from the git remote. While this is off, there is no GitLab dock icon and new sessions do not get GitLab tools.':
     'Берёт бинарник glab на бэкенде проекта (native, WSL или SSH). Токен и хост PiWright не хранит — хост glab читает из git remote. Пока выключено, иконки дока GitLab нет и новые сессии не получают инструменты GitLab.',
   'Lets the agent merge merge requests. The Merge button on the merge request tab does not depend on this checkbox. The tool is added only to new sessions, and only while GitLab is enabled.':

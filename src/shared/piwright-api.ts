@@ -72,6 +72,8 @@ import {
   GIT_UNSTAGE_CHANNEL,
   GITLAB_CI_LIST_CHANNEL,
   GITLAB_MR_APPROVE_CHANNEL,
+  GITLAB_MR_CHECKOUT_CHANNEL,
+  GITLAB_MR_DIFF_CHANNEL,
   GITLAB_MR_LIST_CHANNEL,
   GITLAB_MR_MERGE_CHANNEL,
   GITLAB_MR_CREATE_CHANNEL,
@@ -389,6 +391,8 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     gitlabMrView: (project, iid, repo) => invoke(GITLAB_MR_VIEW_CHANNEL, project, iid, repo ?? null),
     gitlabMrMerge: (project, iid, options, repo) => invoke(GITLAB_MR_MERGE_CHANNEL, project, iid, options, repo ?? null),
     gitlabMrApprove: (project, iid, repo) => invoke(GITLAB_MR_APPROVE_CHANNEL, project, iid, repo ?? null),
+    gitlabMrCheckout: (project, iid, repo) => invoke(GITLAB_MR_CHECKOUT_CHANNEL, project, iid, repo ?? null),
+    gitlabMrDiff: (project, iid, repo) => invoke(GITLAB_MR_DIFF_CHANNEL, project, iid, repo ?? null),
     gitlabMrComment: (project, iid, message, repo) =>
       invoke(GITLAB_MR_NOTE_CHANNEL, project, iid, message, repo ?? null),
     gitlabMrCreate: (project, options, repo) => invoke(GITLAB_MR_CREATE_CHANNEL, project, options, repo ?? null),
