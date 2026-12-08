@@ -1,0 +1,39 @@
+using System;
+using System.Linq;
+
+class FakeGlab {
+  static int Main(string[] args) {
+    if (args.Any(arg => arg.Contains("auto-merge"))) {
+      Console.Error.WriteLine("auto-merge was passed");
+      return 2;
+    }
+    if (args.Contains("view")) {
+      Console.WriteLine("{\"iid\":7,\"title\":\"Smoke merge request with a long title that must wrap inside the center tab\",\"description\":\"First line of the description.\\nSecond line stays in the tab.\\nSupercalifragilisticexpialidocious-branch-name-without-spaces-should-wrap\",\"author\":{\"username\":\"ada\"},\"source_branch\":\"feature/very-long-source-branch-name-that-should-wrap\",\"target_branch\":\"main\",\"state\":\"opened\",\"draft\":true,\"web_url\":\"https://gitlab.example/group/project/-/merge_requests/7\",\"head_pipeline\":{\"id\":90,\"status\":\"running\",\"ref\":\"feature/very-long-source-branch-name-that-should-wrap\"}}");
+      return 0;
+    }
+    if (args.Contains("note") && args.Contains("list")) {
+      Console.WriteLine("[{\"id\":\"disc-1\",\"notes\":[{\"id\":7,\"system\":false,\"body\":\"Please look at this comment. It should wrap inside the tab and not force a horizontal scrollbar.\",\"author\":{\"username\":\"bea\"},\"position\":{\"new_path\":\"src/a.ts\",\"new_line\":12}},{\"id\":8,\"system\":true,\"body\":\"assigned\",\"author\":{\"username\":\"bot\"}}]}]");
+      return 0;
+    }
+    if (args.Contains("merge")) {
+      if (!args.Contains("--yes") && !args.Contains("-y")) {
+        Console.Error.WriteLine("needs --yes");
+        return 2;
+      }
+      Console.WriteLine("Auto-merge enabled");
+      if (args.Contains("--squash")) Console.WriteLine("squash");
+      if (args.Contains("--remove-source-branch")) Console.WriteLine("remove-source-branch");
+      return 0;
+    }
+    if (args.Contains("approve")) {
+      Console.WriteLine("approved");
+      return 0;
+    }
+    if (args.Contains("note") && args.Contains("create")) {
+      Console.WriteLine("noted");
+      return 0;
+    }
+    Console.Error.WriteLine("unknown " + string.Join(" ", args));
+    return 1;
+  }
+}

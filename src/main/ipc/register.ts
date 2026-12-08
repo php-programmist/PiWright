@@ -10,6 +10,7 @@ import { advancedFlag, mergeProjectAdvancedMap } from '../../shared/advanced'
 import { GLAB_BAD_PROJECT, glabErrorResult } from '../../shared/glab-probe'
 import { GitLabService } from '../gitlab/gitlab-service'
 import { listMergeRequests, listPipelines } from '../gitlab/gitlab-lists'
+import { approveMergeRequest, commentMergeRequest, mergeMergeRequest, viewMergeRequest } from '../gitlab/gitlab-mr'
 import { probeGlab } from '../gitlab/probe-glab'
 import { TERMINAL_PROFILE_IDS } from '../../shared/ipc-contracts'
 import {
@@ -71,7 +72,11 @@ import {
   GIT_UNSTAGE_CHANNEL,
   GIT_DISCARD_CHANNEL,
   GITLAB_CI_LIST_CHANNEL,
+  GITLAB_MR_APPROVE_CHANNEL,
   GITLAB_MR_LIST_CHANNEL,
+  GITLAB_MR_MERGE_CHANNEL,
+  GITLAB_MR_NOTE_CHANNEL,
+  GITLAB_MR_VIEW_CHANNEL,
   GITLAB_PROBE_CHANNEL,
   KANBAN_BOARDS_CHANNEL,
   KANBAN_BOARD_CREATE_CHANNEL,
@@ -2201,6 +2206,59 @@ export function registerIpc(
     const parsed = gitlabRepo(repo)
     if (!parsed.ok) return { ok: false, items: [], error: 'Invalid repository.' }
     return listPipelines(gitlab, project, parsed.repo)
+  })
+
+  const gitlabIid = (value: unknown): number | null => {
+    if (typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= Number.MAX_SAFE_INTEGER) {
+      return String(value).length <= 16 ? value : null
+    }
+    if (typeof value === 'string' && /^[1-9]\d{0,15}$/.test(value)) return Number(value)
+    return null
+  }
+
+  const emptyView = (error: string) => ({ ok: false, detail: null, comments: [], error, commentsError: null })
+  const emptyAction = (error: string) => ({ ok: false, error, stdout: '', stderr: '' })
+
+  router.handle(GITLAB_MR_VIEW_CHANNEL, async (project: unknown, iid: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return emptyView(GLAB_BAD_PROJECT)
+    const parsed = gitlabRepo(repo)
+    const id = gitlabIid(iid)
+    if (!parsed.ok) return emptyView('Invalid repository.')
+    if (id === null) return emptyView('Invalid request.')
+    return viewMergeRequest(gitlab, project, parsed.repo, id)
+  })
+
+  router.handle(GITLAB_MR_MERGE_CHANNEL, async (project: unknown, iid: unknown, options: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return emptyAction(GLAB_BAD_PROJECT)
+    const parsed = gitlabRepo(repo)
+    const id = gitlabIid(iid)
+    const flags = options !== null && typeof options === 'object' && !Array.isArray(options) ? (options as Record<string, unknown>) : null
+    if (!parsed.ok) return emptyAction('Invalid repository.')
+    if (id === null || flags === null || typeof flags['squash'] !== 'boolean' || typeof flags['removeSourceBranch'] !== 'boolean') {
+      return emptyAction('Invalid request.')
+    }
+    return mergeMergeRequest(gitlab, project, parsed.repo, id, {
+      squash: flags['squash'],
+      removeSourceBranch: flags['removeSourceBranch']
+    })
+  })
+
+  router.handle(GITLAB_MR_APPROVE_CHANNEL, async (project: unknown, iid: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return emptyAction(GLAB_BAD_PROJECT)
+    const parsed = gitlabRepo(repo)
+    const id = gitlabIid(iid)
+    if (!parsed.ok) return emptyAction('Invalid repository.')
+    if (id === null) return emptyAction('Invalid request.')
+    return approveMergeRequest(gitlab, project, parsed.repo, id)
+  })
+
+  router.handle(GITLAB_MR_NOTE_CHANNEL, async (project: unknown, iid: unknown, message: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return emptyAction(GLAB_BAD_PROJECT)
+    const parsed = gitlabRepo(repo)
+    const id = gitlabIid(iid)
+    if (!parsed.ok) return emptyAction('Invalid repository.')
+    if (id === null || typeof message !== 'string' || message.trim().length === 0) return emptyAction('Invalid request.')
+    return commentMergeRequest(gitlab, project, parsed.repo, id, message.trim())
   })
 
   router.handle(MCP_REVEAL_CHANNEL, async (project: unknown, scope: unknown) => {

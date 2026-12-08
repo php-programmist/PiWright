@@ -7,6 +7,7 @@ import type { KanbanTheme } from './kanban-theme'
 import type { AdvancedOverrides } from './advanced'
 import type { GlabProbeResult } from './glab-probe'
 import type { GitLabCiListResult, GitLabMrListResult } from './gitlab-lists'
+import type { GitLabMrActionResult, GitLabMrMergeOptions, GitLabMrViewResult } from './gitlab-mr'
 
 /** Бэкенд проекта: нативный pi на Windows, pi в WSL-дистрибутиве или pi на удалённом сервере по SSH. */
 export type BackendMode = 'native' | 'wsl' | 'ssh'
@@ -1749,6 +1750,14 @@ export interface PiWrightApi {
   gitlabMergeRequests(project: ProjectEntry, repo?: string): Promise<GitLabMrListResult>
   /** Pipelines for the dock (`glab ci list`). repo omitted — project root. */
   gitlabPipelines(project: ProjectEntry, repo?: string): Promise<GitLabCiListResult>
+  /** One merge request (`glab mr view`) and its notes (`glab mr note list`). */
+  gitlabMrView(project: ProjectEntry, iid: number, repo?: string): Promise<GitLabMrViewResult>
+  /** `glab mr merge <iid> --yes`. Squash and delete-source only when the flags are set. */
+  gitlabMrMerge(project: ProjectEntry, iid: number, options: GitLabMrMergeOptions, repo?: string): Promise<GitLabMrActionResult>
+  /** `glab mr approve <iid>`. */
+  gitlabMrApprove(project: ProjectEntry, iid: number, repo?: string): Promise<GitLabMrActionResult>
+  /** `glab mr note create <iid> -m`. */
+  gitlabMrComment(project: ProjectEntry, iid: number, message: string, repo?: string): Promise<GitLabMrActionResult>
   gitFileDiff(project: ProjectEntry, path: string): Promise<GitFileDiffResult>
   gitStage(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
   gitUnstage(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
@@ -2182,6 +2191,10 @@ export const MCP_PROBE_CHANNEL = 'mcp:probe'
 export const GITLAB_PROBE_CHANNEL = 'gitlab:probe'
 export const GITLAB_MR_LIST_CHANNEL = 'gitlab:mr-list'
 export const GITLAB_CI_LIST_CHANNEL = 'gitlab:ci-list'
+export const GITLAB_MR_VIEW_CHANNEL = 'gitlab:mr-view'
+export const GITLAB_MR_MERGE_CHANNEL = 'gitlab:mr-merge'
+export const GITLAB_MR_APPROVE_CHANNEL = 'gitlab:mr-approve'
+export const GITLAB_MR_NOTE_CHANNEL = 'gitlab:mr-note'
 export const MCP_REVEAL_CHANNEL = 'mcp:reveal'
 export const SKILLS_LIST_CHANNEL = 'skills:list'
 export const SKILLS_TOGGLE_CHANNEL = 'skills:toggle'

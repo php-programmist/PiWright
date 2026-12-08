@@ -6482,7 +6482,120 @@ tr.md-flash > th {
 }
 
 .gitlab-tab {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
   padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.gitlab-mr-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gitlab-mr-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.gitlab-mr-head button,
+.gitlab-mr-actions button,
+.gitlab-mr-form button {
+  flex: none;
+  white-space: nowrap;
+  background: transparent;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  color: var(--text);
+  padding: 5px 12px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.gitlab-mr-actions button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.gitlab-mr-head button:disabled,
+.gitlab-mr-actions button:disabled,
+.gitlab-mr-form button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.gitlab-mr-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+
+.gitlab-mr-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gitlab-mr-body,
+.gitlab-mr-comment-body,
+.gitlab-mr-output,
+.gitlab-mr-error {
+  margin: 0;
+  white-space: pre-wrap;
+  font: inherit;
+  font-size: 13px;
+}
+
+.gitlab-mr-error {
+  color: var(--red);
+}
+
+.gitlab-mr-comments-title {
+  margin: 0;
+  font-size: 13px;
+}
+
+.gitlab-mr-comment {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+
+.gitlab-mr-comment-author {
+  color: var(--text-dim);
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+
+.gitlab-mr-form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.gitlab-mr-form textarea {
+  width: 100%;
+  min-height: 72px;
+  resize: vertical;
+  box-sizing: border-box;
+  background: var(--input-bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 8px;
 }
 
 /* Док Git Log — тот же нижний док, что терминал (класс terminal-dock общий). */
