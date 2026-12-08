@@ -6,7 +6,9 @@ import { createWriteStream } from 'node:fs'
 import { unlink } from 'node:fs/promises'
 import { join, posix } from 'node:path'
 import type { ProjectEntry, Settings } from '../../shared/ipc-contracts'
-import { GLAB_NO_SSH, GLAB_NO_WSL } from '../../shared/glab-probe'
+import { GLAB_NO_SSH, GLAB_NO_WSL, glabJsonFormatUnsupported } from '../../shared/glab-probe'
+import { legacyGlabApiArgs, legacyGlabPipelineQueries } from '../../shared/glab-json'
+import { GLAB_UNEXPECTED_JSON } from '../../shared/gitlab-lists'
 import { isValidGitRepoRel } from '../../shared/git-repos'
 import { errorMessage } from '../../shared/errors'
 import { buildBashCommand, buildWslSpawnArgs, shellQuote } from '../pi/backends/shell'
@@ -56,6 +58,22 @@ function withJsonFormat(args: string[]): string[] {
     if ((arg === '-F' || arg === '--format') && args[i + 1] === 'json') return args
   }
   return [...args, '-F', 'json']
+}
+
+function parsed<T>(result: GlabRunResult): GlabJsonResult<T> {
+  if (result.code !== 0) return { ok: false, data: null, error: failureText(result), ...result }
+  try {
+    const data = JSON.parse(result.stdout) as T
+    return { ok: true, data, error: null, ...result }
+  } catch {
+    const stderr = result.stderr.trim()
+    return {
+      ok: false,
+      data: null,
+      error: stderr.length > 0 ? stderr : 'glab returned invalid JSON',
+      ...result
+    }
+  }
 }
 
 function failureText(result: GlabRunResult): string {
@@ -185,19 +203,33 @@ export class GitLabService {
     timeoutMs = GLAB_TIMEOUT_MS
   ): Promise<GlabJsonResult<T>> {
     const result = await this.run(project, repo, withJsonFormat(args), timeoutMs)
-    if (result.code !== 0) return { ok: false, data: null, error: failureText(result), ...result }
-    try {
-      const data = JSON.parse(result.stdout) as T
-      return { ok: true, data, error: null, ...result }
-    } catch {
-      const stderr = result.stderr.trim()
-      return {
-        ok: false,
-        data: null,
-        error: stderr.length > 0 ? stderr : 'glab returned invalid JSON',
-        ...result
-      }
+    if (result.code === 0) return parsed(result)
+    if (glabJsonFormatUnsupported(result)) {
+      const legacy = await this.legacyJson<T>(project, repo, args, timeoutMs)
+      if (legacy !== null) return legacy
     }
+    return { ok: false, data: null, error: failureText(result), ...result }
+  }
+
+  private async legacyJson<T>(
+    project: ProjectEntry,
+    repo: string | undefined,
+    args: string[],
+    timeoutMs: number
+  ): Promise<GlabJsonResult<T> | null> {
+    const apiArgs = legacyGlabApiArgs(args)
+    if (apiArgs !== null) return parsed(await this.run(project, repo, apiArgs, timeoutMs))
+    const pair = legacyGlabPipelineQueries(args)
+    if (pair === null) return null
+    const header = parsed<unknown>(await this.run(project, repo, ['api', pair.pipeline], timeoutMs))
+    if (!header.ok || header.data === null || typeof header.data !== 'object' || Array.isArray(header.data)) {
+      if (!header.ok) return header
+      return { ...header, ok: false, data: null, error: GLAB_UNEXPECTED_JSON }
+    }
+    const jobs = parsed<unknown>(await this.run(project, repo, ['api', pair.jobs], timeoutMs))
+    if (!jobs.ok) return jobs
+    if (!Array.isArray(jobs.data)) return { ...jobs, ok: false, data: null, error: GLAB_UNEXPECTED_JSON }
+    return { ...header, data: { ...header.data, jobs: jobs.data } as T }
   }
 
   /** glab stdout written to dest on the window machine. SSH writes a /tmp file, then sftp, then deletes it. */

@@ -202,6 +202,41 @@ describe('GitLabService', () => {
     expect(spawnMock.mock.calls[0]?.[1]).toEqual(['api', 'projects/1', '-F', 'json'])
   })
 
+  it('uses glab api when the build rejects -F as a format flag', async () => {
+    spawnMock
+      .mockReturnValueOnce(
+        scriptedChild({ code: 1, stderr: "unknown shorthand flag: 'F' in -F\nUsage: glab mr list [flags]\n" })
+      )
+      .mockReturnValueOnce(scriptedChild({ code: 0, stdout: '[]' }))
+    const result = await service.runJson<unknown[]>(native, undefined, ['mr', 'list'])
+    expect(result.ok).toBe(true)
+    expect(result.data).toEqual([])
+    expect(result.error).toBeNull()
+    expect(spawnMock.mock.calls[0]?.[1]).toEqual(['mr', 'list', '-F', 'json'])
+    expect(spawnMock.mock.calls[1]?.[1]).toEqual([
+      'api',
+      'projects/:fullpath/merge_requests?state=opened&per_page=30'
+    ])
+  })
+
+  it('loads a pipeline and its jobs through glab api when -F is rejected', async () => {
+    spawnMock
+      .mockReturnValueOnce(scriptedChild({ code: 1, stderr: "flag provided but not defined: -F" }))
+      .mockReturnValueOnce(scriptedChild({ code: 0, stdout: JSON.stringify({ id: 9, status: 'success', ref: 'main', sha: 'abcdef1234567890', web_url: 'https://gitlab.example/group/app/-/pipelines/9' }) }))
+      .mockReturnValueOnce(scriptedChild({ code: 0, stdout: JSON.stringify([{ id: 3, name: 'test', stage: 'test', status: 'success' }]) }))
+    const result = await service.runJson<{ jobs: { id: number }[] }>(native, undefined, [
+      'ci',
+      'get',
+      '-p',
+      '9',
+      '--with-job-details'
+    ])
+    expect(result.ok).toBe(true)
+    expect(result.data?.jobs).toEqual([{ id: 3, name: 'test', stage: 'test', status: 'success' }])
+    expect(spawnMock.mock.calls[1]?.[1]).toEqual(['api', 'projects/:fullpath/pipelines/9'])
+    expect(spawnMock.mock.calls[2]?.[1]).toEqual(['api', 'projects/:fullpath/pipelines/9/jobs?per_page=100'])
+  })
+
   it('treats a nonzero exit as an error even when stdout is an empty list', async () => {
     spawnMock.mockReturnValue(scriptedChild({ stdout: '[]', stderr: '401 Unauthorized\n', code: 1 }))
     const result = await service.runJson<unknown[]>(native, undefined, ['mr', 'list'])

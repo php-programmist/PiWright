@@ -234,6 +234,17 @@ describe('create merge request', () => {
     const denied = await createMergeRequest(gitlab, project, undefined, { ...options, draft: true })
     expect(denied.ok).toBe(false)
     expect(denied.error).toBe('create denied')
+    const legacy = {
+      async run(_project: ProjectEntry, _repo: string | undefined, args: string[]): Promise<GlabRunResult> {
+        if (args.includes('-F')) return runResult(1, '', "unknown shorthand flag: 'F' in -F")
+        return runResult(0, 'https://gitlab.example/group/app/-/merge_requests/8\n')
+      },
+      async runJson<T>(): Promise<GlabJsonResult<T>> {
+        return json(null, false, 'unused')
+      }
+    }
+    const retried = await createMergeRequest(legacy, project, undefined, options)
+    expect(retried).toMatchObject({ ok: true, iid: 8, error: null })
     expect(denied.iid).toBeNull()
     const branch = await defaultBranchOf(gitlab, project, 'web')
     expect(branch).toEqual({ ok: true, branch: 'main', error: null })

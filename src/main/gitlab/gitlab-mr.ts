@@ -23,6 +23,7 @@ import {
   type GitLabMrMergeOptions,
   type GitLabMrViewResult
 } from '../../shared/gitlab-mr'
+import { glabJsonFormatUnsupported } from '../../shared/glab-probe'
 import type { GlabRunResult, GitLabService } from './gitlab-service'
 
 type Runner = Pick<GitLabService, 'run' | 'runJson'>
@@ -139,6 +140,20 @@ export async function defaultBranchOf(
   return { ok: true, branch, error: null }
 }
 
+function withoutJsonFormat(args: string[]): string[] {
+  const out: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? ''
+    if (arg === '-F=json' || arg === '--format=json') continue
+    if ((arg === '-F' || arg === '--format') && args[i + 1] === 'json') {
+      i += 1
+      continue
+    }
+    out.push(arg)
+  }
+  return out
+}
+
 /** `glab mr create --yes -F json`. Does not push itself — glab may push when the source has no upstream. */
 export async function createMergeRequest(
   gitlab: Runner,
@@ -146,7 +161,10 @@ export async function createMergeRequest(
   repo: string | undefined,
   options: GitLabMrCreateOptions
 ): Promise<GitLabMrCreateResult> {
-  const result = await gitlab.run(project, repo, createMrArgs(options))
+  let result = await gitlab.run(project, repo, createMrArgs(options))
+  if (result.code !== 0 && glabJsonFormatUnsupported(result)) {
+    result = await gitlab.run(project, repo, withoutJsonFormat(createMrArgs(options)))
+  }
   if (result.code !== 0) {
     return { ok: false, iid: null, error: failedRun(result), stdout: result.stdout, stderr: result.stderr }
   }
