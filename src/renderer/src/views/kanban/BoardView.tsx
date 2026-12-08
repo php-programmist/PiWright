@@ -998,6 +998,12 @@ function CardModal({
         onError={onError}
         onRequestClose={onClose}
         onDeleted={onClose}
+        onOpenInTab={(nextTitle) => {
+          const stored = board.cards.find((item) => item.id === cardId)?.title ?? ''
+          const label = nextTitle.trim().length > 0 ? nextTitle.trim() : stored
+          useTabsStore.getState().openTab(tab.project, { kind: 'task', boardId: board.id, title: label, taskId: cardId })
+          onClose()
+        }}
       />
     </div>
   )

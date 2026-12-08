@@ -77,6 +77,7 @@ export function CardPanel({
   onError,
   onRequestClose,
   onDeleted,
+  onOpenInTab,
 }: {
   project: ProjectEntry
   board: KanbanBoard
@@ -85,6 +86,8 @@ export function CardPanel({
   onError: (message: string) => void
   onRequestClose: () => void
   onDeleted: () => void
+  /** Board modal only. Task tab omits this, so the expand button stays hidden. */
+  onOpenInTab?: (title: string) => void
 }): React.JSX.Element {
   const t = useT()
   const lang = useLang()
@@ -383,6 +386,20 @@ export function CardPanel({
             if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
           }}
         />
+        {onOpenInTab !== undefined && (
+          <button className="board-head-expand" title={t('Open in separate tab')} onClick={() => onOpenInTab(title)}>
+            <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+              <path
+                d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4"
+                stroke="currentColor"
+                strokeWidth="1.3"
+                fill="none"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+        )}
         <button className="board-head-danger" title={t('Delete card')} onClick={() => void removeCard()}>
           🗑
         </button>

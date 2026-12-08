@@ -7181,6 +7181,23 @@ tr.md-flash > th {
   box-shadow: none;
 }
 
+.board-head-expand {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 4px 6px;
+  border-radius: 5px;
+}
+
+.board-head-expand:hover {
+  color: var(--text);
+  background: var(--hover-strong);
+}
+
 .board-head-danger {
   background: none;
   border: none;
