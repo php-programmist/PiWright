@@ -6,20 +6,13 @@ import { useCenterProject } from '../stores/tabs'
 import { projectKey } from '../stores/sessions'
 import { useT } from '../lib/i18n'
 import type { GitPushPreviewResult, ProjectEntry } from '../../../shared/ipc-contracts'
+import { canConfirmPush } from './push-confirm'
 
 type PushDialogValue = {
   project: ProjectEntry
   repo: string
   branch: string | null
   forceWithLease: boolean
-}
-
-export function canConfirmPush(
-  preview: { ok: boolean; upstream: string | null; commits: readonly unknown[] } | null,
-  busy: boolean
-): boolean {
-  if (preview === null || !preview.ok || busy) return false
-  return preview.commits.length > 0 || preview.upstream === null
 }
 
 export function PushDialog(): React.JSX.Element | null {

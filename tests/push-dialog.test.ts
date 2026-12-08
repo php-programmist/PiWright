@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canConfirmPush } from '../src/renderer/src/components/PushDialog'
+import { canConfirmPush } from '../src/renderer/src/components/push-confirm'
 
 describe('canConfirmPush', () => {
   const empty = { ok: true, upstream: null as string | null, commits: [] as unknown[] }
