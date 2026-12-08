@@ -3,13 +3,24 @@ import type { ProjectEntry } from '../src/shared/ipc-contracts'
 import {
   approveMrArgs,
   commentMrArgs,
+  createMrArgs,
   mergeMrArgs,
   noteListArgs,
+  parseCreateMrOptions,
+  parseCreatedMrIid,
   parseMergeRequestDetail,
   parseMrNotes,
+  parseRepoDefaultBranch,
   viewMrArgs
 } from '../src/shared/gitlab-mr'
-import { approveMergeRequest, commentMergeRequest, mergeMergeRequest, viewMergeRequest } from '../src/main/gitlab/gitlab-mr'
+import {
+  approveMergeRequest,
+  commentMergeRequest,
+  createMergeRequest,
+  defaultBranchOf,
+  mergeMergeRequest,
+  viewMergeRequest
+} from '../src/main/gitlab/gitlab-mr'
 import type { GlabJsonResult, GlabRunResult } from '../src/main/gitlab/gitlab-service'
 import { useSessionsStore } from '../src/renderer/src/stores/sessions'
 import { useTabsStore } from '../src/renderer/src/stores/tabs'
@@ -150,6 +161,78 @@ describe('merge request commands', () => {
       ['mr', 'approve', '12'],
       ['mr', 'note', 'create', '12', '-m', 'hello']
     ])
+  })
+})
+
+describe('create merge request', () => {
+  const options = {
+    sourceBranch: 'feat',
+    targetBranch: 'main',
+    title: 'Add feature',
+    description: 'Body',
+    draft: false
+  }
+
+  it('passes --yes and the form fields, and adds --draft only when asked', () => {
+    const plain = createMrArgs(options)
+    const draft = createMrArgs({ ...options, draft: true })
+    expect(plain).toEqual([
+      'mr', 'create', '--yes',
+      '--source-branch', 'feat',
+      '--target-branch', 'main',
+      '--title', 'Add feature',
+      '--description', 'Body',
+      '-F', 'json'
+    ])
+    expect(draft.slice(0, -2)).toEqual([...plain.slice(0, -2), '--draft'])
+    for (const args of [plain, draft]) {
+      expect(args).not.toContain('--fill')
+      expect(args).not.toContain('--web')
+      expect(args).not.toContain('push')
+    }
+  })
+
+  it('rejects an empty title and a branch that looks like a flag', () => {
+    expect(parseCreateMrOptions({ ...options, title: '  ' })).toBeNull()
+    expect(parseCreateMrOptions({ ...options, sourceBranch: '--force' })).toBeNull()
+    expect(parseCreateMrOptions(options)).toMatchObject({ title: 'Add feature', draft: false })
+  })
+
+  it('reads iid from JSON, then from text', () => {
+    expect(parseCreatedMrIid('{"iid":42,"title":"Add"}')).toBe(42)
+    expect(parseCreatedMrIid('Creating merge request\n{"iid":"7","web_url":"https://gitlab.example/x"}')).toBe(7)
+    expect(parseCreatedMrIid('https://gitlab.example/group/app/-/merge_requests/15')).toBe(15)
+    expect(parseCreatedMrIid('!9 Add feature')).toBe(9)
+    expect(parseCreatedMrIid('no id here')).toBeNull()
+    expect(parseRepoDefaultBranch({ default_branch: 'main' })).toBe('main')
+    expect(parseRepoDefaultBranch({ name: 'app' })).toBeNull()
+  })
+
+  it('returns iid on success and keeps stderr when glab fails', async () => {
+    const calls: string[][] = []
+    const gitlab = {
+      async run(_project: ProjectEntry, _repo: string | undefined, args: string[]): Promise<GlabRunResult> {
+        calls.push(args)
+        if (args.includes('--draft')) return runResult(1, '', 'create denied')
+        return runResult(0, 'https://gitlab.example/group/app/-/merge_requests/15\n')
+      },
+      async runJson<T>(_project: ProjectEntry, _repo: string | undefined, args: string[]): Promise<GlabJsonResult<T>> {
+        calls.push(args)
+        return json({ default_branch: 'main' })
+      }
+    }
+    const created = await createMergeRequest(gitlab, project, 'web', options)
+    expect(created).toMatchObject({ ok: true, iid: 15, error: null })
+    expect(calls[0]).toContain('--yes')
+    expect(calls[0]).not.toContain('--fill')
+    expect(calls[0]).not.toContain('push')
+    const denied = await createMergeRequest(gitlab, project, undefined, { ...options, draft: true })
+    expect(denied.ok).toBe(false)
+    expect(denied.error).toBe('create denied')
+    expect(denied.iid).toBeNull()
+    const branch = await defaultBranchOf(gitlab, project, 'web')
+    expect(branch).toEqual({ ok: true, branch: 'main', error: null })
+    expect(calls[2]).toEqual(['repo', 'view'])
   })
 })
 

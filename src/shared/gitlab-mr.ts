@@ -43,6 +43,28 @@ export interface GitLabMrActionResult {
   stderr: string
 }
 
+export interface GitLabMrCreateOptions {
+  sourceBranch: string
+  targetBranch: string
+  title: string
+  description: string
+  draft: boolean
+}
+
+export interface GitLabMrCreateResult {
+  ok: boolean
+  iid: number | null
+  error: string | null
+  stdout: string
+  stderr: string
+}
+
+export interface GitLabDefaultBranchResult {
+  ok: boolean
+  branch: string | null
+  error: string | null
+}
+
 export function viewMrArgs(iid: number): string[] {
   return ['mr', 'view', String(iid)]
 }
@@ -67,6 +89,52 @@ export function commentMrArgs(iid: number, message: string): string[] {
   return ['mr', 'note', 'create', String(iid), '-m', message]
 }
 
+/** Branch name safe to pass as a glab flag value. Rejects flags and whitespace. */
+export function branchArg(value: string): string | null {
+  const text = value.trim()
+  if (text.length === 0 || text.length > 255) return null
+  if (text.startsWith('-') || /\s/.test(text) || text.includes('\0')) return null
+  return text
+}
+
+export function parseCreateMrOptions(value: unknown): GitLabMrCreateOptions | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
+  const row = value as Record<string, unknown>
+  if (typeof row['sourceBranch'] !== 'string' || typeof row['targetBranch'] !== 'string') return null
+  if (typeof row['title'] !== 'string' || typeof row['description'] !== 'string' || typeof row['draft'] !== 'boolean') return null
+  const sourceBranch = branchArg(row['sourceBranch'])
+  const targetBranch = branchArg(row['targetBranch'])
+  const title = row['title'].trim()
+  if (sourceBranch === null || targetBranch === null) return null
+  if (title.length === 0 || title.length > 255 || /[\r\n]/.test(title)) return null
+  if (row['description'].length > 20_000) return null
+  return { sourceBranch, targetBranch, title, description: row['description'], draft: row['draft'] }
+}
+
+/** `glab mr create --yes`. `--draft` only when asked. Never `--fill` or `--web`. `-F json` so iid can come back as JSON. */
+export function createMrArgs(options: GitLabMrCreateOptions): string[] {
+  const args = [
+    'mr',
+    'create',
+    '--yes',
+    '--source-branch',
+    options.sourceBranch,
+    '--target-branch',
+    options.targetBranch,
+    '--title',
+    options.title,
+    '--description',
+    options.description
+  ]
+  if (options.draft) args.push('--draft')
+  args.push('-F', 'json')
+  return args
+}
+
+export function repoViewArgs(): string[] {
+  return ['repo', 'view']
+}
+
 function record(value: unknown): Record<string, unknown> | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
   return value as Record<string, unknown>
@@ -80,6 +148,50 @@ function positiveInt(value: unknown): number | null {
 
 function text(value: unknown): string {
   return typeof value === 'string' ? value : ''
+}
+
+/** `glab repo view -F json` — GitLab project `default_branch`. */
+export function parseRepoDefaultBranch(data: unknown): string | null {
+  const row = record(data)
+  if (row === null) return null
+  const branch = text(row['default_branch']).trim()
+  return branch.length > 0 ? branch : null
+}
+
+function iidFromPayload(value: unknown): number | null {
+  const row = record(value)
+  if (row === null) return null
+  return positiveInt(row['iid'])
+}
+
+function iidFromJsonText(text: string): number | null {
+  try {
+    return iidFromPayload(JSON.parse(text))
+  } catch {
+    return null
+  }
+}
+
+/** iid from `glab mr create -F json`, or from text (`merge_requests/<n>`, then `!<n>`). */
+export function parseCreatedMrIid(stdout: string): number | null {
+  const trimmed = stdout.trim()
+  if (trimmed.length === 0) return null
+  const direct = iidFromJsonText(trimmed)
+  if (direct !== null) return direct
+  const start = trimmed.indexOf('{')
+  const end = trimmed.lastIndexOf('}')
+  if (start >= 0 && end > start) {
+    const embedded = iidFromJsonText(trimmed.slice(start, end + 1))
+    if (embedded !== null) return embedded
+  }
+  const url = trimmed.match(/merge_requests\/([1-9]\d{0,15})\b/)
+  if (url !== null) {
+    const iid = positiveInt(url[1])
+    if (iid !== null) return iid
+  }
+  const bang = trimmed.match(/(?:^|\s)!([1-9]\d{0,15})\b/)
+  if (bang !== null) return positiveInt(bang[1])
+  return null
 }
 
 function pipelineOf(value: unknown): { status: string | null; id: number | null; ref: string | null } {

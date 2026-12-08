@@ -7,6 +7,32 @@ class FakeGlab {
       Console.Error.WriteLine("auto-merge was passed");
       return 2;
     }
+    if (args.Length >= 2 && args[0] == "repo" && args[1] == "view") {
+      Console.WriteLine("{\"default_branch\":\"main\"}");
+      return 0;
+    }
+    if (args.Length >= 2 && args[0] == "mr" && args[1] == "list") {
+      Console.WriteLine("[{\"iid\":21,\"title\":\"Created from smoke\",\"source_branch\":\"feat\",\"target_branch\":\"main\"}]");
+      return 0;
+    }
+    if (args.Length >= 2 && args[0] == "mr" && args[1] == "create") {
+      if (!args.Contains("--yes") && !args.Contains("-y")) {
+        Console.Error.WriteLine("needs --yes");
+        return 2;
+      }
+      if (args.Contains("--fill") || args.Contains("--web") || args.Contains("push")) {
+        Console.Error.WriteLine("unexpected flag");
+        return 2;
+      }
+      var titleAt = Array.IndexOf(args, "--title");
+      var title = titleAt >= 0 && titleAt + 1 < args.Length ? args[titleAt + 1] : "";
+      if (title == "fail") {
+        Console.Error.WriteLine("create denied");
+        return 1;
+      }
+      Console.WriteLine("{\"iid\":21,\"title\":\"Created from smoke\"}");
+      return 0;
+    }
     if (args.Contains("view")) {
       Console.WriteLine("{\"iid\":7,\"title\":\"Smoke merge request with a long title that must wrap inside the center tab\",\"description\":\"First line of the description.\\nSecond line stays in the tab.\\nSupercalifragilisticexpialidocious-branch-name-without-spaces-should-wrap\",\"author\":{\"username\":\"ada\"},\"source_branch\":\"feature/very-long-source-branch-name-that-should-wrap\",\"target_branch\":\"main\",\"state\":\"opened\",\"draft\":true,\"web_url\":\"https://gitlab.example/group/project/-/merge_requests/7\",\"head_pipeline\":{\"id\":90,\"status\":\"running\",\"ref\":\"feature/very-long-source-branch-name-that-should-wrap\"}}");
       return 0;

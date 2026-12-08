@@ -23,6 +23,8 @@ interface GitLabState {
   error: string | null
   /** Set when glab is missing or not logged in. The dock body renders these lines instead of a list. */
   probe: GlabProbeResult | null
+  /** Create-MR modal. repo is the dock selection at open time ('' = project root). */
+  createDialog: { project: ProjectEntry; repo: string } | null
   toggleOpen: () => void
   setHeight: (height: number) => void
   setProject: (project: ProjectEntry | null) => void
@@ -30,8 +32,10 @@ interface GitLabState {
   loadRepos: (project: ProjectEntry) => Promise<void>
   setRepo: (project: ProjectEntry, repo: string) => Promise<void>
   refresh: (project: ProjectEntry) => Promise<void>
-  /** Header slot for the create-MR modal. The modal card fills this in. */
+  /** Reload open MRs without switching the dock segment. */
+  reloadMergeRequests: (project: ProjectEntry) => Promise<void>
   requestCreateMr: () => void
+  closeCreateDialog: () => void
 }
 
 export const useGitLabStore = create<GitLabState>((set, get) => {
@@ -51,6 +55,7 @@ export const useGitLabStore = create<GitLabState>((set, get) => {
     loading: false,
     error: null,
     probe: null,
+    createDialog: null,
     toggleOpen: () => set((state) => ({ open: !state.open })),
     setHeight: (height) => set({ height: Math.min(Math.max(height, 120), window.innerHeight - 160) }),
     setProject: (project) => {
@@ -71,7 +76,8 @@ export const useGitLabStore = create<GitLabState>((set, get) => {
         pipelinesLoaded: false,
         loading: false,
         error: null,
-        probe: null
+        probe: null,
+        createDialog: null
       })
     },
     setSegment: (segment) => {
@@ -152,6 +158,24 @@ export const useGitLabStore = create<GitLabState>((set, get) => {
       }
       set({ loading: false, error: null, probe: null, pipelines: result.items, pipelinesLoaded: true })
     },
-    requestCreateMr: () => {}
+    reloadMergeRequests: async (project) => {
+      const id = ++request
+      const key = projectKey(project)
+      if (key !== get().projectKey) return
+      const repo = get().repo.length > 0 ? get().repo : undefined
+      const result = await window.piwright.gitlabMergeRequests(project, repo)
+      if (id !== request || key !== get().projectKey) return
+      if (!result.ok) {
+        set({ error: result.error ?? 'glab failed', mrsLoaded: false })
+        return
+      }
+      set({ error: null, probe: null, mrs: result.items, mrsLoaded: true })
+    },
+    requestCreateMr: () => {
+      const project = get().project
+      if (project === null || get().createDialog !== null) return
+      set({ createDialog: { project, repo: get().repo } })
+    },
+    closeCreateDialog: () => set({ createDialog: null })
   }
 })

@@ -3,12 +3,19 @@ import { GLAB_UNEXPECTED_JSON } from '../../shared/gitlab-lists'
 import {
   approveMrArgs,
   commentMrArgs,
+  createMrArgs,
   mergeMrArgs,
   noteListArgs,
+  parseCreatedMrIid,
   parseMergeRequestDetail,
   parseMrNotes,
+  parseRepoDefaultBranch,
+  repoViewArgs,
   viewMrArgs,
+  type GitLabDefaultBranchResult,
   type GitLabMrActionResult,
+  type GitLabMrCreateOptions,
+  type GitLabMrCreateResult,
   type GitLabMrMergeOptions,
   type GitLabMrViewResult
 } from '../../shared/gitlab-mr'
@@ -91,4 +98,42 @@ export async function commentMergeRequest(
   message: string
 ): Promise<GitLabMrActionResult> {
   return actionResult(await gitlab.run(project, repo, commentMrArgs(iid, message)))
+}
+
+/** `glab repo view -F json`, field `default_branch`. */
+export async function defaultBranchOf(
+  gitlab: Runner,
+  project: ProjectEntry,
+  repo: string | undefined
+): Promise<GitLabDefaultBranchResult> {
+  const viewed = await gitlab.runJson<unknown>(project, repo, repoViewArgs())
+  if (!viewed.ok) return { ok: false, branch: null, error: failed(viewed.error) }
+  const branch = parseRepoDefaultBranch(viewed.data)
+  if (branch === null) return { ok: false, branch: null, error: GLAB_UNEXPECTED_JSON }
+  return { ok: true, branch, error: null }
+}
+
+/** `glab mr create --yes -F json`. Does not push itself — glab may push when the source has no upstream. */
+export async function createMergeRequest(
+  gitlab: Runner,
+  project: ProjectEntry,
+  repo: string | undefined,
+  options: GitLabMrCreateOptions
+): Promise<GitLabMrCreateResult> {
+  const result = await gitlab.run(project, repo, createMrArgs(options))
+  if (result.code !== 0) {
+    return { ok: false, iid: null, error: failedRun(result), stdout: result.stdout, stderr: result.stderr }
+  }
+  const iid = parseCreatedMrIid(result.stdout)
+  if (iid === null) {
+    const stdout = result.stdout.trim()
+    return {
+      ok: false,
+      iid: null,
+      error: stdout.length > 0 ? stdout : 'glab did not return a merge request id',
+      stdout: result.stdout,
+      stderr: result.stderr
+    }
+  }
+  return { ok: true, iid, error: null, stdout: result.stdout, stderr: result.stderr }
 }

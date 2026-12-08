@@ -143,7 +143,13 @@ export function GitLabPanel(): React.JSX.Element {
           </select>
         )}
         <span className="spacer" />
-        <button type="button" className="gitlab-create" data-testid="gitlab-create-mr" onClick={() => useGitLabStore.getState().requestCreateMr()}>
+        <button
+          type="button"
+          className="gitlab-create"
+          data-testid="gitlab-create-mr"
+          disabled={project === null}
+          onClick={() => useGitLabStore.getState().requestCreateMr()}
+        >
           {t('Create merge request')}
         </button>
         <button

@@ -10,7 +10,8 @@ import { advancedFlag, mergeProjectAdvancedMap } from '../../shared/advanced'
 import { GLAB_BAD_PROJECT, glabErrorResult } from '../../shared/glab-probe'
 import { GitLabService } from '../gitlab/gitlab-service'
 import { listMergeRequests, listPipelines } from '../gitlab/gitlab-lists'
-import { approveMergeRequest, commentMergeRequest, mergeMergeRequest, viewMergeRequest } from '../gitlab/gitlab-mr'
+import { parseCreateMrOptions } from '../../shared/gitlab-mr'
+import { approveMergeRequest, commentMergeRequest, createMergeRequest, defaultBranchOf, mergeMergeRequest, viewMergeRequest } from '../gitlab/gitlab-mr'
 import { probeGlab } from '../gitlab/probe-glab'
 import { TERMINAL_PROFILE_IDS } from '../../shared/ipc-contracts'
 import {
@@ -73,11 +74,13 @@ import {
   GIT_DISCARD_CHANNEL,
   GITLAB_CI_LIST_CHANNEL,
   GITLAB_MR_APPROVE_CHANNEL,
+  GITLAB_MR_CREATE_CHANNEL,
   GITLAB_MR_LIST_CHANNEL,
   GITLAB_MR_MERGE_CHANNEL,
   GITLAB_MR_NOTE_CHANNEL,
   GITLAB_MR_VIEW_CHANNEL,
   GITLAB_PROBE_CHANNEL,
+  GITLAB_REPO_DEFAULT_CHANNEL,
   KANBAN_BOARDS_CHANNEL,
   KANBAN_BOARD_CREATE_CHANNEL,
   KANBAN_BOARD_DELETE_CHANNEL,
@@ -2259,6 +2262,25 @@ export function registerIpc(
     if (!parsed.ok) return emptyAction('Invalid repository.')
     if (id === null || typeof message !== 'string' || message.trim().length === 0) return emptyAction('Invalid request.')
     return commentMergeRequest(gitlab, project, parsed.repo, id, message.trim())
+  })
+
+  const emptyCreate = (error: string) => ({ ok: false, iid: null, error, stdout: '', stderr: '' })
+  const emptyBranch = (error: string) => ({ ok: false, branch: null, error })
+
+  router.handle(GITLAB_MR_CREATE_CHANNEL, async (project: unknown, options: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return emptyCreate(GLAB_BAD_PROJECT)
+    const parsed = gitlabRepo(repo)
+    const create = parseCreateMrOptions(options)
+    if (!parsed.ok) return emptyCreate('Invalid repository.')
+    if (create === null) return emptyCreate('Invalid request.')
+    return createMergeRequest(gitlab, project, parsed.repo, create)
+  })
+
+  router.handle(GITLAB_REPO_DEFAULT_CHANNEL, async (project: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return emptyBranch(GLAB_BAD_PROJECT)
+    const parsed = gitlabRepo(repo)
+    if (!parsed.ok) return emptyBranch('Invalid repository.')
+    return defaultBranchOf(gitlab, project, parsed.repo)
   })
 
   router.handle(MCP_REVEAL_CHANNEL, async (project: unknown, scope: unknown) => {

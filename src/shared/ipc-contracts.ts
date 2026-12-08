@@ -7,7 +7,7 @@ import type { KanbanTheme } from './kanban-theme'
 import type { AdvancedOverrides } from './advanced'
 import type { GlabProbeResult } from './glab-probe'
 import type { GitLabCiListResult, GitLabMrListResult } from './gitlab-lists'
-import type { GitLabMrActionResult, GitLabMrMergeOptions, GitLabMrViewResult } from './gitlab-mr'
+import type { GitLabDefaultBranchResult, GitLabMrActionResult, GitLabMrCreateOptions, GitLabMrCreateResult, GitLabMrMergeOptions, GitLabMrViewResult } from './gitlab-mr'
 
 /** Бэкенд проекта: нативный pi на Windows, pi в WSL-дистрибутиве или pi на удалённом сервере по SSH. */
 export type BackendMode = 'native' | 'wsl' | 'ssh'
@@ -1758,6 +1758,10 @@ export interface PiWrightApi {
   gitlabMrApprove(project: ProjectEntry, iid: number, repo?: string): Promise<GitLabMrActionResult>
   /** `glab mr note create <iid> -m`. */
   gitlabMrComment(project: ProjectEntry, iid: number, message: string, repo?: string): Promise<GitLabMrActionResult>
+  /** `glab mr create --yes`. iid from JSON stdout, or from the text when JSON has none. */
+  gitlabMrCreate(project: ProjectEntry, options: GitLabMrCreateOptions, repo?: string): Promise<GitLabMrCreateResult>
+  /** Default branch (`glab repo view -F json`, `default_branch`). */
+  gitlabDefaultBranch(project: ProjectEntry, repo?: string): Promise<GitLabDefaultBranchResult>
   gitFileDiff(project: ProjectEntry, path: string): Promise<GitFileDiffResult>
   gitStage(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
   gitUnstage(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
@@ -2195,6 +2199,8 @@ export const GITLAB_MR_VIEW_CHANNEL = 'gitlab:mr-view'
 export const GITLAB_MR_MERGE_CHANNEL = 'gitlab:mr-merge'
 export const GITLAB_MR_APPROVE_CHANNEL = 'gitlab:mr-approve'
 export const GITLAB_MR_NOTE_CHANNEL = 'gitlab:mr-note'
+export const GITLAB_MR_CREATE_CHANNEL = 'gitlab:mr-create'
+export const GITLAB_REPO_DEFAULT_CHANNEL = 'gitlab:repo-default'
 export const MCP_REVEAL_CHANNEL = 'mcp:reveal'
 export const SKILLS_LIST_CHANNEL = 'skills:list'
 export const SKILLS_TOGGLE_CHANNEL = 'skills:toggle'

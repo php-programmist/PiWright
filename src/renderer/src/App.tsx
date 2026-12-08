@@ -25,6 +25,7 @@ import { RemoteDiffTab } from './views/deploy/RemoteDiffTab'
 import { DeploySyncTab } from './views/deploy/DeploySyncTab'
 import { TransferLogPanel } from './views/deploy/TransferLogPanel'
 import { GitLabPanel } from './views/gitlab/GitLabPanel'
+import { CreateMrDialog } from './views/gitlab/CreateMrDialog'
 import { GitLabMrTab } from './views/gitlab/GitLabMrTab'
 import { GitLabPipelineTab } from './views/gitlab/GitLabPipelineTab'
 import { termWrite, termWriteExit } from './views/terminal/term-registry'
@@ -520,6 +521,7 @@ export function App(): React.JSX.Element {
       <CheckoutProblemDialog />
       <ResolveConflictsDialog />
       <PushDialog />
+      {gitlabEnabled && <CreateMrDialog />}
       <RenameDialogHost />
       <TabSwitcherHost />
       <SearchEverywhereHost />
