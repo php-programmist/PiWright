@@ -24,6 +24,9 @@ import { RemoteFileViewer } from './views/deploy/RemoteFileViewer'
 import { RemoteDiffTab } from './views/deploy/RemoteDiffTab'
 import { DeploySyncTab } from './views/deploy/DeploySyncTab'
 import { TransferLogPanel } from './views/deploy/TransferLogPanel'
+import { GitLabPanel } from './views/gitlab/GitLabPanel'
+import { GitLabMrTab } from './views/gitlab/GitLabMrTab'
+import { GitLabPipelineTab } from './views/gitlab/GitLabPipelineTab'
 import { termWrite, termWriteExit } from './views/terminal/term-registry'
 import { ChatView } from './views/chat/ChatView'
 import { TranscriptView } from './views/chat/TranscriptView'
@@ -48,6 +51,7 @@ import { useTerminalStore } from './stores/terminal'
 import { useFindStore } from './stores/find'
 import { useGitLogStore } from './stores/gitlog'
 import { useTransferLogStore } from './stores/transfer-log'
+import { useGitLabStore } from './stores/gitlab'
 import { useKanbanStore } from './stores/kanban'
 import { useDbStore } from './stores/db'
 import { useDeployStore } from './stores/deploy'
@@ -80,6 +84,7 @@ export function App(): React.JSX.Element {
   const gitLogOpen = useGitLogStore((s) => s.open)
   const findOpen = useFindStore((s) => s.open)
   const transferLogOpen = useTransferLogStore((s) => s.open)
+  const gitlabOpen = useGitLabStore((s) => s.open)
   const kanbanOpen = useKanbanStore((s) => s.open)
   const dbOpen = useDbStore((s) => s.open)
   const deployOpen = useDeployStore((s) => s.open)
@@ -121,6 +126,7 @@ export function App(): React.JSX.Element {
   const centerProject = useCenterProject()
   const kanbanEnabled = settings !== null && advancedFlag(settings, centerProject, 'kanbanEnabled')
   const browserEnabled = settings !== null && advancedFlag(settings, centerProject, 'browserEnabled')
+  const gitlabEnabled = settings !== null && advancedFlag(settings, centerProject, 'gitlabEnabled')
   const kanbanThemeId = settings?.kanbanTheme ?? KANBAN_DEFAULT_THEME_ID
   const customKanbanThemes = useKanbanThemeStore((s) => s.custom)
   useEffect(() => {
@@ -345,6 +351,10 @@ export function App(): React.JSX.Element {
       useTransferLogStore.getState().toggleOpen()
       persistPanel('transferlog', { open: false })
     }
+    if (useTerminalStore.getState().open && useGitLabStore.getState().open) {
+      useGitLabStore.getState().toggleOpen()
+      persistPanel('gitlab', { open: false })
+    }
     if (useTerminalStore.getState().open) useFindStore.getState().hide()
     persistPanel('terminal', { open: useTerminalStore.getState().open })
     // Первое открытие терминала на проекте: сохранённые вкладки (фича 37) или дефолтная (фича 36).
@@ -363,12 +373,33 @@ export function App(): React.JSX.Element {
       useTransferLogStore.getState().toggleOpen()
       persistPanel('transferlog', { open: false })
     }
+    if (useGitLogStore.getState().open && useGitLabStore.getState().open) {
+      useGitLabStore.getState().toggleOpen()
+      persistPanel('gitlab', { open: false })
+    }
     if (useGitLogStore.getState().open) useFindStore.getState().hide()
     persistPanel('gitlog', { open: useGitLogStore.getState().open })
     if (!useGitLogStore.getState().open) return
     const st = useSessionsStore.getState()
     const project = st.active.find((r) => r.hostId === st.activeHostId)?.project ?? null
     if (project !== null) void useGitLogStore.getState().refresh(project)
+  }
+  const toggleGitLab = (): void => {
+    useGitLabStore.getState().toggleOpen()
+    if (useGitLabStore.getState().open && useTerminalStore.getState().open) {
+      useTerminalStore.getState().toggleOpen()
+      persistPanel('terminal', { open: false })
+    }
+    if (useGitLabStore.getState().open && useGitLogStore.getState().open) {
+      useGitLogStore.getState().toggleOpen()
+      persistPanel('gitlog', { open: false })
+    }
+    if (useGitLabStore.getState().open && useTransferLogStore.getState().open) {
+      useTransferLogStore.getState().toggleOpen()
+      persistPanel('transferlog', { open: false })
+    }
+    if (useGitLabStore.getState().open) useFindStore.getState().hide()
+    persistPanel('gitlab', { open: useGitLabStore.getState().open })
   }
   const chat = useChatStore((s) => (activeHostId !== null ? s.hosts[activeHostId] : undefined))
   // Фоновые сессии (вкладка закрыта) не считаются активным контентом чата.
@@ -565,6 +596,10 @@ export function App(): React.JSX.Element {
                   <RemoteDiffTab key={tabId(activeTab)} tab={activeTab} />
                 ) : activeTab.kind === 'deploy-sync' ? (
                   <DeploySyncTab key={tabId(activeTab)} tab={activeTab} />
+                ) : activeTab.kind === 'gitlab-mr' ? (
+                  <GitLabMrTab key={tabId(activeTab)} tab={activeTab} />
+                ) : activeTab.kind === 'gitlab-pipeline' ? (
+                  <GitLabPipelineTab key={tabId(activeTab)} tab={activeTab} />
                 ) : (
                   <TranscriptView key={activeTab.path} project={activeTab.project} summary={activeTab.summary!} />
                 )}
@@ -581,6 +616,7 @@ export function App(): React.JSX.Element {
             {termOpen && <TerminalPanel />}
             {gitLogOpen && <GitLogPanel />}
             {transferLogOpen && <TransferLogPanel />}
+            {gitlabEnabled && gitlabOpen && <GitLabPanel />}
             <FindHost />
           </div>
           <div className="right-bar">
@@ -669,6 +705,21 @@ export function App(): React.JSX.Element {
                 <line x1="9.4" y1="9.4" x2="13.2" y2="13.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
               </svg>
             </button>
+            {gitlabEnabled && (
+              <button
+                className={`gitlab-toggle${gitlabOpen ? ' active' : ''}`}
+                title={t('GitLab')}
+                onClick={toggleGitLab}
+                data-testid="gitlab-toggle"
+              >
+                <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+                  <circle cx="4" cy="3" r="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+                  <circle cx="4" cy="13" r="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+                  <circle cx="12" cy="8" r="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+                  <path d="M4 4.5v7M4 8h6.4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+                </svg>
+              </button>
+            )}
             <button
               className={`gitlog-toggle${gitLogOpen ? ' active' : ''}`}
               title={t('Git Log')}

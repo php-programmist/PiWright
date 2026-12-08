@@ -49,6 +49,8 @@ export type TabKind =
   | 'remote-file'
   | 'remote-diff'
   | 'deploy-sync'
+  | 'gitlab-mr'
+  | 'gitlab-pipeline'
 
 export interface ProjectTab {
   kind: TabKind
@@ -57,8 +59,12 @@ export interface ProjectTab {
   path?: string
   /** diff — хеш коммита (дифф файла в коммите из истории Git). */
   hash?: string
-  /** diff — вложенный репозиторий коммита (rel-путь от корня проекта). */
+  /** diff/gitlab — вложенный репозиторий (rel-путь от корня проекта). */
   repo?: string
+  /** gitlab-mr — iid. Не кладётся в path: повторный клик ищет ту же вкладку по проекту + repo + iid. */
+  iid?: number
+  /** gitlab-pipeline — id пайплайна. */
+  pipelineId?: number
   /** kanban/task — id доски. */
   boardId?: string
   /** task — id карточки. */
@@ -98,7 +104,9 @@ export function mruAlive(entry: MruEntry): boolean {
   return useTabsStore.getState().byProject[entry.key]?.tabs.some((t) => tabId(t) === entry.id) ?? false
 }
 
-export function tabId(tab: Pick<ProjectTab, 'kind' | 'path' | 'hash' | 'boardId' | 'taskId' | 'connectionId' | 'schema' | 'table'>): string {
+export function tabId(tab: Pick<ProjectTab, 'kind' | 'path' | 'hash' | 'boardId' | 'taskId' | 'connectionId' | 'schema' | 'table' | 'repo'> & { iid?: number | string; pipelineId?: number | string }): string {
+  if (tab.kind === 'gitlab-mr') return `${tab.kind}\u0000${tab.repo ?? ''}\u0000${tab.iid ?? ''}`
+  if (tab.kind === 'gitlab-pipeline') return `${tab.kind}\u0000${tab.repo ?? ''}\u0000${tab.pipelineId ?? ''}`
   // remote-file/deploy-sync: один и тот же путь может быть открыт с разных хостов — ключ по цели + путь.
   if ((tab.kind === 'remote-file' || tab.kind === 'deploy-sync') && tab.connectionId !== undefined && tab.path !== undefined) {
     return `${tab.kind}\u0000${tab.connectionId}\u0000${tab.path}`
@@ -139,7 +147,10 @@ function persist(key: string, tabs: ProjectTab[], activeId: string | null): void
           if (t.connectionId !== undefined) savedTab.connectionId = t.connectionId
           if (t.schema !== undefined) savedTab.schema = t.schema
           if (t.table !== undefined) savedTab.table = t.table
-          if (t.title !== undefined && (t.kind === 'kanban' || t.kind === 'task' || t.kind === 'db-table' || t.kind === 'db-console' || t.kind === 'db-settings' || t.kind === 'deploy-settings')) savedTab.title = t.title
+          if (t.repo !== undefined && t.repo.length > 0) savedTab.repo = t.repo
+          if (t.iid !== undefined) savedTab.iid = String(t.iid)
+          if (t.pipelineId !== undefined) savedTab.pipelineId = String(t.pipelineId)
+          if (t.title !== undefined && (t.kind === 'kanban' || t.kind === 'task' || t.kind === 'db-table' || t.kind === 'db-console' || t.kind === 'db-settings' || t.kind === 'deploy-settings' || t.kind === 'gitlab-mr' || t.kind === 'gitlab-pipeline')) savedTab.title = t.title
           return savedTab
         })
       const index = saved.findIndex((t) => tabId(t) === activeId)
@@ -257,7 +268,10 @@ export const useTabsStore = create<TabsState>((set, get) => ({
             ...(t.connectionId !== undefined ? { connectionId: t.connectionId } : {}),
             ...(t.schema !== undefined ? { schema: t.schema } : {}),
             ...(t.table !== undefined ? { table: t.table } : {}),
-            ...(t.title !== undefined ? { title: t.title } : {})
+            ...(t.title !== undefined ? { title: t.title } : {}),
+            ...(t.repo !== undefined ? { repo: t.repo } : {}),
+            ...(t.iid !== undefined ? { iid: Number(t.iid) } : {}),
+            ...(t.pipelineId !== undefined ? { pipelineId: Number(t.pipelineId) } : {})
           }))
           const savedActiveId = snap.activeIndex !== undefined && snap.activeIndex < restored.length ? tabId(restored[snap.activeIndex]) : null
           const tabs = kanbanOn ? restored : restored.filter((t) => t.kind !== 'kanban' && t.kind !== 'task')

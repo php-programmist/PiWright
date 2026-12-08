@@ -6,6 +6,7 @@ import type { KanbanBoard, KanbanCommitRef, KanbanSessionRef } from './kanban'
 import type { KanbanTheme } from './kanban-theme'
 import type { AdvancedOverrides } from './advanced'
 import type { GlabProbeResult } from './glab-probe'
+import type { GitLabCiListResult, GitLabMrListResult } from './gitlab-lists'
 
 /** Бэкенд проекта: нативный pi на Windows, pi в WSL-дистрибутиве или pi на удалённом сервере по SSH. */
 export type BackendMode = 'native' | 'wsl' | 'ssh'
@@ -245,7 +246,7 @@ export interface Settings {
   /** Язык интерфейса (дефолт English). */
   language: UiLanguage
   /** Состояние правых панелей — переживает перезапуск. */
-  panels: { git?: PanelPrefs; files?: PanelPrefs; terminal?: PanelPrefs; gitlog?: PanelPrefs; transferlog?: PanelPrefs; kanban?: PanelPrefs; db?: PanelPrefs; deploy?: PanelPrefs; sessions?: PanelPrefs; browser?: PanelPrefs }
+  panels: { git?: PanelPrefs; files?: PanelPrefs; terminal?: PanelPrefs; gitlog?: PanelPrefs; transferlog?: PanelPrefs; kanban?: PanelPrefs; db?: PanelPrefs; deploy?: PanelPrefs; sessions?: PanelPrefs; browser?: PanelPrefs; gitlab?: PanelPrefs }
   /** Развернутые проекты в панели слева (ключ projectKey) — переживает перезапуск. */
   expandedProjects: Record<string, boolean>
   /** Развернутые доски в панели канбана (ключ projectKey\0boardId). */
@@ -338,7 +339,7 @@ export interface PanelPrefs {
   groupByRepo?: boolean
 }
 
-export type PanelName = 'git' | 'files' | 'terminal' | 'gitlog' | 'transferlog' | 'kanban' | 'db' | 'deploy' | 'sessions' | 'browser'
+export type PanelName = 'git' | 'files' | 'terminal' | 'gitlog' | 'transferlog' | 'kanban' | 'db' | 'deploy' | 'sessions' | 'browser' | 'gitlab'
 
 /** Действие зума из меню приложения (канал app:menu-browser-zoom). */
 export type BrowserZoomAction = 'in' | 'out' | 'reset'
@@ -1744,6 +1745,10 @@ export interface PiWrightApi {
   gitStatus(project: ProjectEntry, repo?: string): Promise<GitStatusResult>
   /** glab on the project backend. null checks the window machine (global settings, no project). */
   gitlabProbe(project: ProjectEntry | null): Promise<GlabProbeResult>
+  /** Open merge requests for the dock (`glab mr list`). repo omitted — project root. */
+  gitlabMergeRequests(project: ProjectEntry, repo?: string): Promise<GitLabMrListResult>
+  /** Pipelines for the dock (`glab ci list`). repo omitted — project root. */
+  gitlabPipelines(project: ProjectEntry, repo?: string): Promise<GitLabCiListResult>
   gitFileDiff(project: ProjectEntry, path: string): Promise<GitFileDiffResult>
   gitStage(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
   gitUnstage(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
@@ -2175,6 +2180,8 @@ export const MCP_LIST_CHANNEL = 'mcp:list'
 export const MCP_SAVE_CHANNEL = 'mcp:save'
 export const MCP_PROBE_CHANNEL = 'mcp:probe'
 export const GITLAB_PROBE_CHANNEL = 'gitlab:probe'
+export const GITLAB_MR_LIST_CHANNEL = 'gitlab:mr-list'
+export const GITLAB_CI_LIST_CHANNEL = 'gitlab:ci-list'
 export const MCP_REVEAL_CHANNEL = 'mcp:reveal'
 export const SKILLS_LIST_CHANNEL = 'skills:list'
 export const SKILLS_TOGGLE_CHANNEL = 'skills:toggle'

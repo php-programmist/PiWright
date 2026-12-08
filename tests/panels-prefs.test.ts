@@ -6,10 +6,12 @@ import { useGitStore } from '../src/renderer/src/stores/git'
 import { useFilesStore } from '../src/renderer/src/stores/files'
 import { useKanbanStore } from '../src/renderer/src/stores/kanban'
 import { useDbStore } from '../src/renderer/src/stores/db'
+import { useGitLabStore } from '../src/renderer/src/stores/gitlab'
+import { useTerminalStore } from '../src/renderer/src/stores/terminal'
 import { useSessionsStore } from '../src/renderer/src/stores/sessions'
 import type { PanelPrefs, Settings } from '../src/shared/ipc-contracts'
 
-function settingsWith(panels: { git?: PanelPrefs; files?: PanelPrefs; terminal?: PanelPrefs; kanban?: PanelPrefs; db?: PanelPrefs }): Settings {
+function settingsWith(panels: { git?: PanelPrefs; files?: PanelPrefs; terminal?: PanelPrefs; kanban?: PanelPrefs; db?: PanelPrefs; gitlab?: PanelPrefs }): Settings {
   return { panels } as unknown as Settings
 }
 
@@ -66,6 +68,21 @@ describe('panels prefs', () => {
     const patches = setSettings.mock.calls.map((c) => (c[0] as Settings).panels)
     expect(patches.some((p) => p?.git?.open === false)).toBe(true)
     expect(patches.some((p) => p?.kanban?.open === false)).toBe(true)
+    vi.unstubAllGlobals()
+  })
+
+  it('hydrate: gitlab уступает терминалу, если оба сохранены открытыми', async () => {
+    const setSettings = vi.fn().mockImplementation(async (patch: Settings) => patch)
+    vi.stubGlobal('window', { piwright: { setSettings } })
+    useTerminalStore.setState({ open: false })
+    useGitLabStore.setState({ open: false })
+    const saved = settingsWith({ terminal: { open: true }, gitlab: { open: true, height: 280 } })
+    useSessionsStore.setState({ settings: saved })
+    hydratePanels(saved)
+    expect(useTerminalStore.getState().open).toBe(true)
+    expect(useGitLabStore.getState().open).toBe(false)
+    expect(useGitLabStore.getState().height).toBe(280)
+    await vi.waitFor(() => expect(setSettings).toHaveBeenCalled())
     vi.unstubAllGlobals()
   })
 })

@@ -157,6 +157,22 @@ export const TAB_ICONS: Record<TabKind, React.JSX.Element> = {
       <path d="M14 12H4.5" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
     </svg>
   ),
+  'gitlab-mr': (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="4" cy="3" r="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+      <circle cx="4" cy="13" r="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+      <circle cx="12" cy="8" r="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+      <path d="M4 4.5v7M4 8h6.4" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    </svg>
+  ),
+  'gitlab-pipeline': (
+    <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+      <circle cx="3" cy="8" r="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+      <circle cx="8" cy="8" r="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+      <circle cx="13" cy="8" r="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+      <path d="M4.5 8h2M9.5 8h2" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+    </svg>
+  ),
 }
 
 export function tabLabel(tab: ProjectTab, t: T): string {
@@ -168,6 +184,8 @@ export function tabLabel(tab: ProjectTab, t: T): string {
   if (tab.kind === 'db-console') return tab.title ?? t('Console')
   if (tab.kind === 'db-settings') return tab.title ?? t('Databases')
   if (tab.kind === 'deploy-settings') return tab.title ?? t('Remote host')
+  if (tab.kind === 'gitlab-mr') return tab.iid !== undefined ? `!${tab.iid}${tab.title !== undefined ? ` ${tab.title}` : ''}` : t('Merge request')
+  if (tab.kind === 'gitlab-pipeline') return tab.pipelineId !== undefined ? `#${tab.pipelineId}${tab.title !== undefined ? ` ${tab.title}` : ''}` : t('Pipeline')
   return tab.kind === 'mcp' ? t('MCP servers') : t('Skills')
 }
 
@@ -188,6 +206,8 @@ function typeLabel(kind: MenuState['kind'], t: T): string {
     case 'remote-file': return t('Remote files')
     case 'remote-diff': return t('Diffs')
     case 'deploy-sync': return t('Sync')
+    case 'gitlab-mr': return t('Merge requests')
+    case 'gitlab-pipeline': return t('Pipelines')
     case 'transcript': return t('Transcripts')
   }
 }

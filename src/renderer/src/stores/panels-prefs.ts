@@ -16,6 +16,7 @@ import { useDbStore } from './db'
 import { useDeployStore } from './deploy'
 import { useBrowserStore } from './browser'
 import { useLeftRailStore } from './left-rail'
+import { useGitLabStore } from './gitlab'
 
 let persistChain: Promise<void> = Promise.resolve()
 
@@ -32,7 +33,7 @@ export function persistPanel(panel: PanelName, patch: PanelPrefs): void {
 
 export function hydratePanels(settings: Settings): void {
   if (settings.leftRailPanel !== undefined) useLeftRailStore.setState({ active: settings.leftRailPanel })
-  const { git, files, terminal, gitlog, transferlog, kanban, sessions, db, deploy, browser } = settings.panels
+  const { git, files, terminal, gitlog, transferlog, kanban, sessions, db, deploy, browser, gitlab } = settings.panels
   if (git !== undefined) useGitStore.setState({ ...(git.open !== undefined ? { open: git.open } : {}), ...(git.width !== undefined ? { width: git.width } : {}) })
   if (files !== undefined) useFilesStore.setState({ ...(files.open !== undefined ? { open: files.open } : {}), ...(files.width !== undefined ? { width: files.width } : {}) })
   if (terminal !== undefined)
@@ -49,6 +50,11 @@ export function hydratePanels(settings: Settings): void {
     useTransferLogStore.setState({
       ...(transferlog.open !== undefined ? { open: transferlog.open } : {}),
       ...(transferlog.height !== undefined ? { height: transferlog.height } : {})
+    })
+  if (gitlab !== undefined)
+    useGitLabStore.setState({
+      ...(gitlab.open !== undefined ? { open: gitlab.open } : {}),
+      ...(gitlab.height !== undefined ? { height: gitlab.height } : {})
     })
   if (kanban !== undefined)
     useKanbanStore.setState({
@@ -90,7 +96,7 @@ export function hydratePanels(settings: Settings): void {
     useFilesStore.setState({ open: false })
     persistPanel('files', { open: false })
   }
-  // Эксклюзивность терминал/gitlog/transferlog: приоритет терминал > gitlog > transferlog.
+  // Эксклюзивность терминал/gitlog/transferlog/gitlab: приоритет терминал > gitlog > transferlog > gitlab.
   if ((transferlog?.open ?? false) && ((terminal?.open ?? false) || (gitlog?.open ?? false))) {
     useTransferLogStore.setState({ open: false })
     persistPanel('transferlog', { open: false })
@@ -98,6 +104,10 @@ export function hydratePanels(settings: Settings): void {
   if ((terminal?.open ?? false) && (gitlog?.open ?? false)) {
     useGitLogStore.setState({ open: false })
     persistPanel('gitlog', { open: false })
+  }
+  if ((gitlab?.open ?? false) && ((terminal?.open ?? false) || (gitlog?.open ?? false) || (transferlog?.open ?? false))) {
+    useGitLabStore.setState({ open: false })
+    persistPanel('gitlab', { open: false })
   }
   // DB делит правый рельс с git/files/kanban: сохранена открытой — вытесняет остальные.
   if (db?.open ?? false) {

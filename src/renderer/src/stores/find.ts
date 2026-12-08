@@ -5,6 +5,7 @@ import { persistPanel } from './panels-prefs'
 import { useGitLogStore } from './gitlog'
 import { useTerminalStore } from './terminal'
 import { useTransferLogStore } from './transfer-log'
+import { useGitLabStore } from './gitlab'
 
 interface FindState {
   open: boolean
@@ -55,6 +56,10 @@ export const useFindStore = create<FindState>((set, get) => ({
     if (useTransferLogStore.getState().open) {
       useTransferLogStore.getState().toggleOpen()
       persistPanel('transferlog', { open: false })
+    }
+    if (useGitLabStore.getState().open) {
+      useGitLabStore.getState().toggleOpen()
+      persistPanel('gitlab', { open: false })
     }
     set({ open: true, focusNonce: get().focusNonce + 1 })
   },

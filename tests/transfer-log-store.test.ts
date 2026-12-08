@@ -2,6 +2,7 @@ import { describe, expect, it, beforeEach } from 'vitest'
 import { useTransferLogStore } from '../src/renderer/src/stores/transfer-log'
 import { useTerminalStore } from '../src/renderer/src/stores/terminal'
 import { useGitLogStore } from '../src/renderer/src/stores/gitlog'
+import { useGitLabStore } from '../src/renderer/src/stores/gitlab'
 import type { DeployJournalEntry } from '../src/shared/ipc-contracts'
 
 /** Док «Журнал передачи файлов»: кольцевой буфер записей, авто-открытие по ошибке автозагрузки,
@@ -25,6 +26,7 @@ describe('transfer log store', () => {
     useTransferLogStore.setState({ open: false, height: 300, entries: [], filter: 'all' })
     useTerminalStore.setState({ open: false })
     useGitLogStore.setState({ open: false })
+    useGitLabStore.setState({ open: false })
   })
 
   it('addEntry appends and caps the buffer at 1000', () => {
@@ -46,13 +48,15 @@ describe('transfer log store', () => {
     expect(useTransferLogStore.getState().open).toBe(true)
   })
 
-  it('openDock closes terminal and git log (dock exclusivity)', () => {
+  it('openDock closes terminal, git log and gitlab (dock exclusivity)', () => {
     useTerminalStore.setState({ open: true })
     useGitLogStore.setState({ open: true })
+    useGitLabStore.setState({ open: true })
     useTransferLogStore.getState().openDock()
     expect(useTransferLogStore.getState().open).toBe(true)
     expect(useTerminalStore.getState().open).toBe(false)
     expect(useGitLogStore.getState().open).toBe(false)
+    expect(useGitLabStore.getState().open).toBe(false)
   })
 
   it('toggleOpen closes other dock panels when opening, keeps them when closing', () => {

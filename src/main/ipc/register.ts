@@ -8,6 +8,8 @@ import type { RpcRouter } from './router'
 import { errorMessage } from '../../shared/errors'
 import { advancedFlag, mergeProjectAdvancedMap } from '../../shared/advanced'
 import { GLAB_BAD_PROJECT, glabErrorResult } from '../../shared/glab-probe'
+import { GitLabService } from '../gitlab/gitlab-service'
+import { listMergeRequests, listPipelines } from '../gitlab/gitlab-lists'
 import { probeGlab } from '../gitlab/probe-glab'
 import { TERMINAL_PROFILE_IDS } from '../../shared/ipc-contracts'
 import {
@@ -68,6 +70,8 @@ import {
   GIT_STATUS_CHANNEL,
   GIT_UNSTAGE_CHANNEL,
   GIT_DISCARD_CHANNEL,
+  GITLAB_CI_LIST_CHANNEL,
+  GITLAB_MR_LIST_CHANNEL,
   GITLAB_PROBE_CHANNEL,
   KANBAN_BOARDS_CHANNEL,
   KANBAN_BOARD_CREATE_CHANNEL,
@@ -747,7 +751,7 @@ export function registerIpc(
       if (raw['panels'] !== null && typeof raw['panels'] === 'object' && !Array.isArray(raw['panels'])) {
         const src = raw['panels'] as Record<string, unknown>
         const panels: Settings['panels'] = {}
-        for (const name of ['git', 'files', 'terminal', 'kanban', 'gitlog', 'transferlog', 'db', 'deploy', 'sessions', 'browser'] as const) {
+        for (const name of ['git', 'files', 'terminal', 'kanban', 'gitlog', 'transferlog', 'db', 'deploy', 'sessions', 'browser', 'gitlab'] as const) {
           const p = src[name]
           if (p === null || typeof p !== 'object' || Array.isArray(p)) continue
           const entry: PanelPrefs = {}
@@ -2171,10 +2175,32 @@ export function registerIpc(
     return probeMcpServer(project, scope, settings.get(), name)
   })
 
+  const gitlab = new GitLabService(() => settings.get())
+
   router.handle(GITLAB_PROBE_CHANNEL, async (project: unknown) => {
     if (project === null) return probeGlab(null, settings.get())
     if (!isProjectEntry(project)) return glabErrorResult(GLAB_BAD_PROJECT)
     return probeGlab(project, settings.get())
+  })
+
+  const gitlabRepo = (value: unknown): { ok: true; repo: string | undefined } | { ok: false } => {
+    if (value === null || value === undefined || value === '') return { ok: true, repo: undefined }
+    const repo = parseRepo(value)
+    return repo === undefined ? { ok: false } : { ok: true, repo }
+  }
+
+  router.handle(GITLAB_MR_LIST_CHANNEL, async (project: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return { ok: false, items: [], error: GLAB_BAD_PROJECT }
+    const parsed = gitlabRepo(repo)
+    if (!parsed.ok) return { ok: false, items: [], error: 'Invalid repository.' }
+    return listMergeRequests(gitlab, project, parsed.repo)
+  })
+
+  router.handle(GITLAB_CI_LIST_CHANNEL, async (project: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return { ok: false, items: [], error: GLAB_BAD_PROJECT }
+    const parsed = gitlabRepo(repo)
+    if (!parsed.ok) return { ok: false, items: [], error: 'Invalid repository.' }
+    return listPipelines(gitlab, project, parsed.repo)
   })
 
   router.handle(MCP_REVEAL_CHANNEL, async (project: unknown, scope: unknown) => {

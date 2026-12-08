@@ -4102,6 +4102,7 @@ pre.code-block {
   margin-top: auto;
 }
 
+.right-bar .gitlab-toggle,
 .right-bar .gitlog-toggle {
   margin-top: 0;
 }
@@ -6352,6 +6353,136 @@ tr.md-flash > th {
 
 .term-host .xterm {
   height: 100%;
+}
+
+.gitlab-dock .panel-hint {
+  padding: 12px;
+}
+
+.gitlab-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.gitlab-segments {
+  display: flex;
+  gap: 2px;
+}
+
+.gitlab-segments button {
+  background: none;
+  border: 1px solid transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.gitlab-segments button.active {
+  color: var(--text);
+  border-color: var(--border-strong);
+  background: var(--hover);
+}
+
+.gitlab-repo-select {
+  background: var(--input-bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 12px;
+  max-width: 120px;
+  padding: 2px 4px;
+}
+
+.gitlab-create {
+  background: none;
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.gitlab-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.gitlab-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.gitlab-row:hover {
+  background: var(--hover);
+}
+
+.gitlab-id,
+.gitlab-sha,
+.gitlab-branches {
+  flex: none;
+  color: var(--text-dim);
+}
+
+.gitlab-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gitlab-badge {
+  flex: none;
+  border-radius: 4px;
+  padding: 0 6px;
+  font-size: 11px;
+  background: var(--hover);
+}
+
+.gitlab-badge-success { color: var(--green); }
+.gitlab-badge-failed { color: var(--red); }
+.gitlab-badge-running,
+.gitlab-badge-pending,
+.gitlab-badge-created,
+.gitlab-badge-preparing { color: var(--yellow); }
+
+.gitlab-probe,
+.gitlab-error {
+  padding: 12px;
+  overflow: auto;
+}
+
+.gitlab-error,
+.gitlab-probe.gitlab-error {
+  color: var(--red);
+}
+
+.gitlab-probe p {
+  margin: 0 0 6px;
+}
+
+.gitlab-tab {
+  padding: 16px;
 }
 
 /* Док Git Log — тот же нижний док, что терминал (класс terminal-dock общий). */

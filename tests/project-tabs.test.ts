@@ -104,4 +104,23 @@ describe('mergeProjectTabs — kanban', () => {
     // activeIndex 1 выходил за границы после отбрасывания первой вкладки — снят.
     expect(out['k']?.activeIndex).toBeUndefined()
   })
+
+  it('сохраняет вкладки GitLab по iid и pipeline id и отбрасывает без них', () => {
+    const out = mergeProjectTabs({
+      k: {
+        tabs: [
+          { kind: 'gitlab-mr', title: 'Add' },
+          { kind: 'gitlab-mr', iid: '12', repo: 'web', title: 'Add' },
+          { kind: 'gitlab-pipeline', pipelineId: '0' },
+          { kind: 'gitlab-pipeline', pipelineId: '44', title: 'main' },
+          { kind: 'gitlab-mr', iid: '3', repo: '../secret' }
+        ]
+      }
+    })
+    expect(out['k']?.tabs).toEqual([
+      { kind: 'gitlab-mr', iid: '12', repo: 'web', title: 'Add' },
+      { kind: 'gitlab-pipeline', pipelineId: '44', title: 'main' },
+      { kind: 'gitlab-mr', iid: '3' }
+    ])
+  })
 })
