@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  ADVANCED_KEYS,
   advancedFlag,
   advancedFlagAny,
   advancedProjectKey,
@@ -23,6 +24,8 @@ function source(patch: Partial<AdvancedSource> = {}): AdvancedSource {
     backgroundSessions: false,
     autoSessionRename: false,
     handoffEnabled: false,
+    gitlabEnabled: false,
+    gitlabAgentMerge: false,
     projectAdvanced: {},
     ...patch
   }
@@ -61,6 +64,18 @@ describe('advanced feature overrides', () => {
     })
     expect(advancedFlagAny(on, 'backgroundSessions')).toBe(true)
     expect(advancedFlagAny(source({ backgroundSessions: true, projectAdvanced: { [advancedProjectKey(root)]: { backgroundSessions: false } } }), 'backgroundSessions')).toBe(true)
+  })
+
+  it('source lists every advanced key', () => {
+    const keys = Object.keys(source()).filter((key) => key !== 'projectAdvanced')
+    expect(keys.sort()).toEqual([...ADVANCED_KEYS].sort())
+  })
+
+  it('gitlab merge override follows project file rules and ssh stays global', () => {
+    const base = source({ gitlabEnabled: false, gitlabAgentMerge: false })
+    const map = withAdvancedOverride(base, root, 'gitlabAgentMerge', true)
+    expect(advancedFlag(source({ gitlabAgentMerge: false, projectAdvanced: map }), root, 'gitlabAgentMerge')).toBe(true)
+    expect(advancedFlag(source({ gitlabAgentMerge: true, projectAdvanced: { [advancedProjectKey(ssh)]: { gitlabAgentMerge: false } } }), ssh, 'gitlabAgentMerge')).toBe(true)
   })
 
   it('clear removes only the chosen project', () => {

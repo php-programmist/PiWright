@@ -9,6 +9,7 @@ import { isWindows } from '../../lib/platform'
 import { canReveal } from '../../api/web'
 import type { TFunc } from '../../lib/i18n'
 import type { NotificationSounds, ProjectEntry, Settings, Theme, UiLanguage } from '../../../../shared/ipc-contracts'
+import type { GlabProbeResult } from '../../../../shared/glab-probe'
 import {
   advancedFlag,
   advancedProjectKey,
@@ -302,7 +303,9 @@ function SettingsForm({ settings, project, onClose }: { settings: Settings; proj
                 dbSqlPreview: advancedFlag(settings, project, 'dbSqlPreview'),
                 backgroundSessions: advancedFlag(settings, project, 'backgroundSessions'),
                 autoSessionRename: advancedFlag(settings, project, 'autoSessionRename'),
-                handoffEnabled: advancedFlag(settings, project, 'handoffEnabled')
+                handoffEnabled: advancedFlag(settings, project, 'handoffEnabled'),
+                gitlabEnabled: advancedFlag(settings, project, 'gitlabEnabled'),
+                gitlabAgentMerge: advancedFlag(settings, project, 'gitlabAgentMerge')
               } : {
                 loopsEnabled: draft.loopsEnabled,
                 loopCloseSession: draft.loopCloseSession,
@@ -312,8 +315,11 @@ function SettingsForm({ settings, project, onClose }: { settings: Settings; proj
                 dbSqlPreview: draft.dbSqlPreview,
                 backgroundSessions: draft.backgroundSessions,
                 autoSessionRename: draft.autoSessionRename,
-                handoffEnabled: draft.handoffEnabled
+                handoffEnabled: draft.handoffEnabled,
+                gitlabEnabled: draft.gitlabEnabled,
+                gitlabAgentMerge: draft.gitlabAgentMerge
               }}
+              project={project}
               onToggle={projectMode ? toggleProject : (key, checked) => update({ [key]: checked })}
               numbers={projectMode ? null : {
                 grace: draft.notifications.backgroundGraceMinutes,
@@ -351,13 +357,21 @@ const AUTO_SESSION_RENAME_EXPLANATION =
 const HANDOFF_EXPLANATION =
   'When enabled, the chat header shows a handoff button and new sessions get the handoff tool, which opens a linked session with a prompt. When off, the button is hidden and the tool is not loaded. A session that is already running keeps the tool until it restarts.'
 
+const GITLAB_EXPLANATION =
+  'Uses the glab binary on the project backend (native, WSL, or SSH). PiWright does not store a token or a host; glab takes the host from the git remote. While this is off, there is no GitLab dock icon and new sessions do not get GitLab tools.'
+
+const GITLAB_MERGE_EXPLANATION =
+  'Lets the agent merge merge requests. The Merge button on the merge request tab does not depend on this checkbox. The tool is added only to new sessions, and only while GitLab is enabled.'
+
 function AdvancedFeatures({
   values,
+  project,
   onToggle,
   numbers,
   sync
 }: {
   values: Record<AdvancedKey, boolean>
+  project: ProjectEntry | null
   onToggle: (key: AdvancedKey, checked: boolean) => void
   numbers: {
     grace: number
@@ -412,6 +426,27 @@ function AdvancedFeatures({
             <input type="checkbox" checked={values.browserAgentPanel} onChange={(e) => onToggle('browserAgentPanel', e.target.checked)} />
             {t('Let the agent open the browser panel itself (browser_open_panel tool)')}
             <Hint text={t(BROWSER_AGENT_PANEL_EXPLANATION)} />
+          </label>
+        )}
+      </section>
+      <section className="settings-section">
+        <h3>{t('GitLab')}</h3>
+        <label className="settings-check">
+          <input type="checkbox" checked={values.gitlabEnabled} onChange={(e) => onToggle('gitlabEnabled', e.target.checked)} />
+          {t('Enable GitLab (merge requests and pipelines via glab)')}
+          <Hint text={t(GITLAB_EXPLANATION)} />
+        </label>
+        {values.gitlabEnabled && (
+          <GlabProbeStatus
+            key={project === null ? 'window' : `${project.kind}\0${project.dir}\0${project.serverId ?? ''}`}
+            project={project}
+          />
+        )}
+        {values.gitlabEnabled && (
+          <label className="settings-check">
+            <input type="checkbox" checked={values.gitlabAgentMerge} onChange={(e) => onToggle('gitlabAgentMerge', e.target.checked)} />
+            {t('Let the agent merge merge requests')}
+            <Hint text={t(GITLAB_MERGE_EXPLANATION)} />
           </label>
         )}
       </section>
@@ -519,6 +554,41 @@ function Hint({ text }: { text: string }): React.JSX.Element {
         </span>
       )}
     </span>
+  )
+}
+
+function GlabProbeStatus({ project }: { project: ProjectEntry | null }): React.JSX.Element {
+  const t = useT()
+  const [result, setResult] = useState<GlabProbeResult | null>(null)
+  const [failed, setFailed] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    void window.piwright.gitlabProbe(project).then(
+      (next) => {
+        if (!cancelled) setResult(next)
+      },
+      () => {
+        if (!cancelled) setFailed(true)
+      }
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [project])
+
+  if (failed) return <div className="settings-error" data-testid="glab-probe">{t('Could not check glab.')}</div>
+  if (result === null) return <div className="settings-hint" data-testid="glab-probe">{t('Checking glab…')}</div>
+  return (
+    <div className={result.error !== null ? 'settings-error glab-probe' : 'settings-hint glab-probe'} data-testid="glab-probe">
+      {result.lines.map((line, index) =>
+        line.kind === 'command' ? (
+          <code key={index} className="glab-probe-cmd">{line.text}</code>
+        ) : (
+          <p key={index}>{t(line.text)}</p>
+        )
+      )}
+    </div>
   )
 }
 

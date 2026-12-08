@@ -50,6 +50,8 @@ export const DEFAULT_SETTINGS: Settings = {
   backgroundSessions: false,
   autoSessionRename: false,
   handoffEnabled: false,
+  gitlabEnabled: false,
+  gitlabAgentMerge: false,
   idleProcessMinutes: 10,
   dbSqlPreview: true,
   kanbanTheme: KANBAN_DEFAULT_THEME_ID,
@@ -413,6 +415,8 @@ export class SettingsService {
       merged.projectAdvanced = mergeProjectAdvancedMap((raw as Partial<Settings>)['projectAdvanced'])
       if (typeof merged.autoSessionRename !== 'boolean') merged.autoSessionRename = false
       if (typeof merged.handoffEnabled !== 'boolean') merged.handoffEnabled = false
+      if (typeof merged.gitlabEnabled !== 'boolean') merged.gitlabEnabled = false
+      if (typeof merged.gitlabAgentMerge !== 'boolean') merged.gitlabAgentMerge = false
       // Глобальные dbConnections (до per-project) больше не поддерживаются — выбрасываем.
       delete (merged as Record<string, unknown>)['dbConnections']
       merged.idleProcessMinutes =

@@ -1599,6 +1599,23 @@ body {
   color: var(--muted);
 }
 
+.glab-probe {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.glab-probe p {
+  margin: 0;
+}
+
+.glab-probe-cmd {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+}
+
 .settings-error .ghost {
   margin-left: 8px;
 }

@@ -578,6 +578,29 @@ const RU: Record<string, string> = {
     'Панель встраивает настоящий Chromium (WebContentsView) с собственной партицией сессии — куки, кэш и хранилища изолированы от системного браузера. Пока панель открыта, агент подключается к тем же вкладкам по CDP (Playwright).',
   'The extension adds kanban board tools to the agent: pick up a task, create and move cards, leave a comment with links to the session and commits. Boards are stored in .piwright/kanban at the root of the main repository (worktree sessions see a single board) and are committed together with the code; attachments go to .piwright/kanban/attachments (not committed to git).':
     'Расширение добавляет агенту инструменты канбан-доски: взять задачу в работу, создать и переместить карточку, оставить комментарий со ссылкой на сессию и коммитами. Доски хранятся в .piwright/kanban в корне главного репозитория (worktree-сессии видят одну доску) и коммитятся вместе с кодом; вложения — в .piwright/kanban/attachments (в git не попадают).',
+  'GitLab': 'GitLab',
+  'Enable GitLab (merge requests and pipelines via glab)':
+    'Включить GitLab (merge request и пайплайны через glab)',
+  'Let the agent merge merge requests': 'Разрешить агенту выполнять Merge',
+  'Uses the glab binary on the project backend (native, WSL, or SSH). PiWright does not store a token or a host; glab takes the host from the git remote. While this is off, there is no GitLab dock icon and new sessions do not get GitLab tools.':
+    'Берёт бинарник glab на бэкенде проекта (native, WSL или SSH). Токен и хост PiWright не хранит — хост glab читает из git remote. Пока выключено, иконки дока GitLab нет и новые сессии не получают инструменты GitLab.',
+  'Lets the agent merge merge requests. The Merge button on the merge request tab does not depend on this checkbox. The tool is added only to new sessions, and only while GitLab is enabled.':
+    'Разрешает агенту мержить merge request. Кнопка Merge на вкладке MR от этого чекбокса не зависит. Инструмент появляется только в новых сессиях и только пока GitLab включён.',
+  'glab is installed and logged in.': 'glab установлен, вход выполнен.',
+  'glab is installed but not logged in. Run glab auth login. The host comes from the git remote. PiWright does not store the token or the host.':
+    'glab установлен, но вход не выполнен. Запустите glab auth login. Хост берётся из git remote. Токен и хост PiWright не сохраняет.',
+  'glab was not found in PATH. PiWright does not install it.':
+    'glab не найден в PATH. PiWright его не устанавливает.',
+  'Or download the exe from the gitlab-org/cli releases.':
+    'Либо скачайте exe из релизов gitlab-org/cli.',
+  'brew install glab is the official method. The other commands are distro packages.':
+    'brew install glab — официальный способ. Остальные команды — пакеты дистрибутива.',
+  'Checking glab timed out.': 'Проверка glab не уложилась в таймаут.',
+  'No WSL distro available. Set it in settings.': 'Нет доступного дистрибутива WSL. Укажите его в настройках.',
+  'SSH server for this project is missing. Check settings.': 'SSH-сервер этого проекта не найден. Проверьте настройки.',
+  'Invalid project.': 'Некорректный проект.',
+  'Could not check glab.': 'Не удалось проверить glab.',
+  'Checking glab…': 'Проверка glab…',
 
   // Настройки — Внешний вид: темы канбана
   'Kanban theme': 'Тема канбана',

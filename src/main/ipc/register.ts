@@ -7,6 +7,8 @@ import { win32, join } from 'node:path'
 import type { RpcRouter } from './router'
 import { errorMessage } from '../../shared/errors'
 import { advancedFlag, mergeProjectAdvancedMap } from '../../shared/advanced'
+import { GLAB_BAD_PROJECT, glabErrorResult } from '../../shared/glab-probe'
+import { probeGlab } from '../gitlab/probe-glab'
 import { TERMINAL_PROFILE_IDS } from '../../shared/ipc-contracts'
 import {
   ATTACHMENTS_CHOOSE_CHANNEL,
@@ -66,6 +68,7 @@ import {
   GIT_STATUS_CHANNEL,
   GIT_UNSTAGE_CHANNEL,
   GIT_DISCARD_CHANNEL,
+  GITLAB_PROBE_CHANNEL,
   KANBAN_BOARDS_CHANNEL,
   KANBAN_BOARD_CREATE_CHANNEL,
   KANBAN_BOARD_DELETE_CHANNEL,
@@ -722,6 +725,12 @@ export function registerIpc(
       }
       if (typeof raw['handoffEnabled'] === 'boolean') {
         safe.handoffEnabled = raw['handoffEnabled']
+      }
+      if (typeof raw['gitlabEnabled'] === 'boolean') {
+        safe.gitlabEnabled = raw['gitlabEnabled']
+      }
+      if (typeof raw['gitlabAgentMerge'] === 'boolean') {
+        safe.gitlabAgentMerge = raw['gitlabAgentMerge']
       }
       if (typeof raw['dbSqlPreview'] === 'boolean') {
         safe.dbSqlPreview = raw['dbSqlPreview']
@@ -2160,6 +2169,12 @@ export function registerIpc(
       return { ok: false, error: 'Invalid request', toolCount: 0, serverError: null }
     }
     return probeMcpServer(project, scope, settings.get(), name)
+  })
+
+  router.handle(GITLAB_PROBE_CHANNEL, async (project: unknown) => {
+    if (project === null) return probeGlab(null, settings.get())
+    if (!isProjectEntry(project)) return glabErrorResult(GLAB_BAD_PROJECT)
+    return probeGlab(project, settings.get())
   })
 
   router.handle(MCP_REVEAL_CHANNEL, async (project: unknown, scope: unknown) => {

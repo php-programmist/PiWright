@@ -11,7 +11,9 @@ export const ADVANCED_KEYS = [
   'dbSqlPreview',
   'backgroundSessions',
   'autoSessionRename',
-  'handoffEnabled'
+  'handoffEnabled',
+  'gitlabEnabled',
+  'gitlabAgentMerge'
 ] as const
 
 export type AdvancedKey = (typeof ADVANCED_KEYS)[number]
@@ -29,6 +31,8 @@ export interface AdvancedSource {
   backgroundSessions: boolean
   autoSessionRename: boolean
   handoffEnabled: boolean
+  gitlabEnabled: boolean
+  gitlabAgentMerge: boolean
   projectAdvanced: Record<string, AdvancedOverrides>
 }
 

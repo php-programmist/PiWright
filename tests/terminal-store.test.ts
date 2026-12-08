@@ -31,6 +31,8 @@ const baseSettings: Settings = {
   backgroundSessions: false,
   autoSessionRename: false,
   handoffEnabled: false,
+  gitlabEnabled: false,
+  gitlabAgentMerge: false,
   idleProcessMinutes: 10,
   kanbanTheme: 'slate',
   language: 'en',

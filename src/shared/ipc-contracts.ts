@@ -5,6 +5,7 @@ import type { ProjectTabsSnapshot } from './project-tabs'
 import type { KanbanBoard, KanbanCommitRef, KanbanSessionRef } from './kanban'
 import type { KanbanTheme } from './kanban-theme'
 import type { AdvancedOverrides } from './advanced'
+import type { GlabProbeResult } from './glab-probe'
 
 /** Бэкенд проекта: нативный pi на Windows, pi в WSL-дистрибутиве или pi на удалённом сервере по SSH. */
 export type BackendMode = 'native' | 'wsl' | 'ssh'
@@ -233,6 +234,10 @@ export interface Settings {
   autoSessionRename: boolean
   /** Кнопка передачи эстафеты и инструмент handoff в новых сессиях. */
   handoffEnabled: boolean
+  /** GitLab dock, merge-request tabs, and agent tools. Off: no dock icon and no GitLab tools in new sessions. */
+  gitlabEnabled: boolean
+  /** Agent may merge merge requests. The Merge button in the UI does not depend on this flag. */
+  gitlabAgentMerge: boolean
   /** Минуты, сколько держать процесс pi после хода в idle. 0 — остановить сразу. */
   idleProcessMinutes: number
   /** Id темы оформления досок (дефолт 'slate'); id пользовательской темы — из kanban-themes.json. */
@@ -1737,6 +1742,8 @@ export interface PiWrightApi {
   getPendingDialogs(): Promise<PendingDialog[]>
   /** Статус одного репозитория: '' — корень проекта, иначе вложенный репозиторий. */
   gitStatus(project: ProjectEntry, repo?: string): Promise<GitStatusResult>
+  /** glab on the project backend. null checks the window machine (global settings, no project). */
+  gitlabProbe(project: ProjectEntry | null): Promise<GlabProbeResult>
   gitFileDiff(project: ProjectEntry, path: string): Promise<GitFileDiffResult>
   gitStage(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
   gitUnstage(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
@@ -2167,6 +2174,7 @@ export const MODELS_REFRESH_CHANNEL = 'models:refresh'
 export const MCP_LIST_CHANNEL = 'mcp:list'
 export const MCP_SAVE_CHANNEL = 'mcp:save'
 export const MCP_PROBE_CHANNEL = 'mcp:probe'
+export const GITLAB_PROBE_CHANNEL = 'gitlab:probe'
 export const MCP_REVEAL_CHANNEL = 'mcp:reveal'
 export const SKILLS_LIST_CHANNEL = 'skills:list'
 export const SKILLS_TOGGLE_CHANNEL = 'skills:toggle'

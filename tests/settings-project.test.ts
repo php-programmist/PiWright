@@ -301,14 +301,15 @@ describe('ProjectSettingsStore + мигратор', () => {
     const projDir = tempProject()
     const file = join(settingsDir, 'settings.json')
     const service = new SettingsService(file)
-    service.set({ projects: [{ kind: 'native', dir: projDir }], kanbanEnabled: true, handoffEnabled: false })
+    service.set({ projects: [{ kind: 'native', dir: projDir }], kanbanEnabled: true, handoffEnabled: false, gitlabEnabled: false })
     const pk = projectKeyOf({ kind: 'native', dir: projDir })
 
-    service.set({ projectAdvanced: { [pk]: { kanbanEnabled: false, handoffEnabled: true } } })
-    expect(readJson(projectSettingsPath(projDir))['advanced']).toEqual({ kanbanEnabled: false, handoffEnabled: true })
+    service.set({ projectAdvanced: { [pk]: { kanbanEnabled: false, handoffEnabled: true, gitlabEnabled: true } } })
+    expect(readJson(projectSettingsPath(projDir))['advanced']).toEqual({ kanbanEnabled: false, handoffEnabled: true, gitlabEnabled: true })
     expect(readJson(file)['projectAdvanced']).toEqual({})
     expect(readJson(file)['kanbanEnabled']).toBe(true)
-    expect(service.get().projectAdvanced[pk]).toEqual({ kanbanEnabled: false, handoffEnabled: true })
+    expect(readJson(file)['gitlabEnabled']).toBe(false)
+    expect(service.get().projectAdvanced[pk]).toEqual({ kanbanEnabled: false, handoffEnabled: true, gitlabEnabled: true })
     expect(service.get().kanbanEnabled).toBe(true)
 
     service.set({ projectAdvanced: {} })
@@ -318,6 +319,8 @@ describe('ProjectSettingsStore + мигратор', () => {
     const restarted = new SettingsService(file)
     expect(restarted.get().kanbanEnabled).toBe(true)
     expect(restarted.get().handoffEnabled).toBe(false)
+    expect(restarted.get().gitlabEnabled).toBe(false)
+    expect(restarted.get().gitlabAgentMerge).toBe(false)
     expect(restarted.get().autoSessionRename).toBe(false)
 
     rmSync(projDir, { recursive: true, force: true })
