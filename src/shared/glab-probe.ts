@@ -23,6 +23,7 @@ export interface GlabCommandResult {
 }
 
 export const GLAB_AUTH_ARGS = ['auth', 'status', '-F', 'json'] as const
+export const GLAB_AUTH_TEXT_ARGS = ['auth', 'status'] as const
 
 export const GLAB_READY = 'glab is installed and logged in.'
 export const GLAB_LOGIN =
@@ -75,11 +76,21 @@ export function glabMissingLines(os: GlabPlatform | 'unknown'): GlabProbeLine[] 
   return lines
 }
 
-/** `glab auth status` can exit 0 while a host is in state "error". Trust JSON hosts when present. */
-export function glabAuthOk(stdout: string, code: number): boolean {
+/** glab before `-F` prints usage and exits 1. Status text is a second run, on stderr. */
+export function glabJsonFormatUnsupported(result: Pick<GlabCommandResult, 'code' | 'stdout' | 'stderr'>): boolean {
+  if (result.code === 0) return false
+  if (glabAuthHosts(result.stdout) !== null) return false
+  return /unknown shorthand flag: 'F'|flag provided but not defined: -F/.test(`${result.stderr}\n${result.stdout}`)
+}
+
+/** `glab auth status` can exit 0 while a host is in state "error", and old glab exits 0 when no host is logged in. Trust JSON hosts when present, else the status text. */
+export function glabAuthOk(stdout: string, code: number, stderr = ''): boolean {
   const hosts = glabAuthHosts(stdout)
-  if (hosts === null) return code === 0
-  return hosts.some((host) => host.state === 'success')
+  if (hosts !== null) return hosts.some((host) => host.state === 'success')
+  const text = `${stdout}\n${stderr}`
+  if (text.includes('Logged in to ')) return true
+  if (/not authenticated|No token provided|Invalid token provided/.test(text)) return false
+  return code === 0
 }
 
 function glabAuthHosts(stdout: string): { state: string }[] | null {
@@ -122,13 +133,14 @@ export function glabErrorResult(error: string): GlabProbeResult {
 }
 
 export async function interpretGlabProbe(
-  run: () => Promise<GlabCommandResult>,
+  run: (args: readonly string[]) => Promise<GlabCommandResult>,
   os: () => Promise<GlabPlatform | 'unknown'>
 ): Promise<GlabProbeResult> {
-  const result = await run()
+  let result = await run(GLAB_AUTH_ARGS)
+  if (glabJsonFormatUnsupported(result)) result = await run(GLAB_AUTH_TEXT_ARGS)
   if (result.timedOut) return glabErrorResult(GLAB_TIMEOUT)
   if (result.failed !== null) return glabErrorResult(result.failed)
   if (result.notFound || result.code === 127) return glabMissingResult(await os())
-  if (glabAuthOk(result.stdout, result.code)) return glabReadyResult()
+  if (glabAuthOk(result.stdout, result.code, result.stderr)) return glabReadyResult()
   return glabLoginResult()
 }

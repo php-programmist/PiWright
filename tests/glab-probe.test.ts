@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   GLAB_AUTH_ARGS,
+  GLAB_AUTH_TEXT_ARGS,
   GLAB_LINUX_NOTE,
   GLAB_LOGIN,
   GLAB_MISSING,
@@ -8,6 +9,7 @@ import {
   GLAB_TIMEOUT,
   GLAB_WIN_EXE,
   glabAuthOk,
+  glabJsonFormatUnsupported,
   glabMissingLines,
   glabPlatformFromUname,
   interpretGlabProbe,
@@ -32,6 +34,17 @@ describe('glab probe', () => {
     expect(glabAuthOk('', 0)).toBe(true)
     expect(glabAuthOk('not json', 1)).toBe(false)
     expect(glabAuthOk(JSON.stringify({ hosts: [] }), 0)).toBe(false)
+    const old = [
+      'gitlab.com',
+      '  x No token provided',
+      'git.example.com',
+      '  \u2713 Logged in to git.example.com as akostin (/home/akostin/.config/glab-cli/config.yml)',
+      '  ! Invalid token provided'
+    ].join('\n')
+    expect(glabAuthOk('', 0, old)).toBe(true)
+    expect(glabAuthOk('', 0, 'x example.invalid not authenticated with glab')).toBe(false)
+    expect(glabJsonFormatUnsupported(ran({ code: 1, stderr: "unknown shorthand flag: 'F' in -F" }))).toBe(true)
+    expect(glabJsonFormatUnsupported(ran({ code: 0, stderr: "unknown shorthand flag: 'F' in -F" }))).toBe(false)
   })
 
   it('install text follows the backend OS and lists every OS when it is unknown', () => {
@@ -99,6 +112,32 @@ describe('glab probe', () => {
     expect(login.authenticated).toBe(false)
     expect(login.lines).toEqual([{ kind: 'text', text: GLAB_LOGIN }])
     expect(JSON.stringify(login)).not.toContain('project not found')
+  })
+
+  it('glab without -F falls back to status text and still rejects a logged-out host', async () => {
+    const calls: string[][] = []
+    const loggedIn = await interpretGlabProbe(
+      async (args) => {
+        calls.push([...args])
+        if (args.includes('-F')) return ran({ code: 1, stderr: "unknown shorthand flag: 'F' in -F" })
+        return ran({ code: 0, stderr: '\u2713 Logged in to git.example.com as akostin\n  x No token provided' })
+      },
+      async () => 'linux'
+    )
+    expect(calls).toEqual([[...GLAB_AUTH_ARGS], [...GLAB_AUTH_TEXT_ARGS]])
+    expect(loggedIn.authenticated).toBe(true)
+    expect(loggedIn.lines).toEqual([{ kind: 'text', text: GLAB_READY }])
+
+    const loggedOut = await interpretGlabProbe(
+      async (args) => {
+        if (args.includes('-F')) return ran({ code: 1, stderr: "unknown shorthand flag: 'F' in -F" })
+        return ran({ code: 0, stderr: 'x example.invalid not authenticated with glab' })
+      },
+      async () => 'linux'
+    )
+    expect(loggedOut.authenticated).toBe(false)
+    expect(loggedOut.installed).toBe(true)
+    expect(loggedOut.lines).toEqual([{ kind: 'text', text: GLAB_LOGIN }])
   })
 
   it('a logged-in glab skips the OS lookup and drops the token', async () => {

@@ -4,7 +4,6 @@ import type { ChildProcess } from 'node:child_process'
 import { join } from 'node:path'
 import type { ProjectEntry, Settings } from '../../shared/ipc-contracts'
 import {
-  GLAB_AUTH_ARGS,
   GLAB_NO_SSH,
   GLAB_NO_WSL,
   glabErrorResult,
@@ -28,7 +27,7 @@ const OUTPUT_LIMIT = 256 * 1024
 export async function probeGlab(project: ProjectEntry | null, settings: Settings): Promise<GlabProbeResult> {
   try {
     return await interpretGlabProbe(
-      () => runGlab(project, settings),
+      (args) => runGlab(project, settings, args),
       () => backendOs(project, settings)
     )
   } catch (err) {
@@ -36,8 +35,11 @@ export async function probeGlab(project: ProjectEntry | null, settings: Settings
   }
 }
 
-async function runGlab(project: ProjectEntry | null, settings: Settings): Promise<GlabCommandResult> {
-  const args = [...GLAB_AUTH_ARGS]
+async function runGlab(
+  project: ProjectEntry | null,
+  settings: Settings,
+  args: readonly string[]
+): Promise<GlabCommandResult> {
   if (project === null || project.kind === 'native') {
     return capture(
       spawn('glab', args, {
