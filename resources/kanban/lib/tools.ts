@@ -51,8 +51,22 @@ interface BoardContext {
   board: KanbanBoard
 }
 
-async function boardContext(env: KanbanToolEnv, boardParam?: string): Promise<BoardContext> {
-  const root = await resolveKanbanRoot(env.cwd)
+async function projectCwd(cwd: string, project?: string): Promise<string> {
+  if (project === undefined || project.trim() === '') return cwd
+  const target = resolve(cwd, project.trim())
+  let info: Awaited<ReturnType<typeof stat>>
+  try {
+    info = await stat(target)
+  } catch {
+    throw new Error(`Project folder not found: ${target}`)
+  }
+  if (!info.isDirectory()) throw new Error(`Project folder is not a directory: ${target}`)
+  return target
+}
+
+async function boardContext(env: KanbanToolEnv, boardParam?: string, project?: string): Promise<BoardContext> {
+  // Stat first: resolveKanbanRoot falls back to cwd when git fails, and mkdir would create a missing folder.
+  const root = await resolveKanbanRoot(await projectCwd(env.cwd, project))
   const board = await findBoard(root, boardParam)
   return { root, dir: boardsDir(root), board }
 }
@@ -431,13 +445,13 @@ export async function kanbanGetCard(env: KanbanToolEnv, args: { board?: string; 
 
 export async function kanbanCreateCard(
   env: KanbanToolEnv,
-  args: { board?: string; title: string; description?: string; column?: string }
+  args: { board?: string; project?: string; title: string; description?: string; column?: string }
 ): Promise<KanbanToolResult> {
   const title = sanitizeKanbanTitle(args.title)
   if (title === null) return { text: 'Invalid card title: must be 1–300 characters after trim.' }
   let ctx: BoardContext
   try {
-    ctx = await boardContext(env, args.board)
+    ctx = await boardContext(env, args.board, args.project)
   } catch (err) {
     return { text: errorText(err) }
   }

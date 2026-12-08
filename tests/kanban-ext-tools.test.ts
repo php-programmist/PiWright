@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync, mkdirSync, copyFileSync, writeFileSync, readFileSync } from 'node:fs'
+import { execSync } from 'node:child_process'
+import { mkdtempSync, rmSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
-import { applyCardCreate, casMutate, KanbanConflictError, type KanbanBoardStore } from '../resources/kanban/lib/core'
+import { applyCardCreate, casMutate, createDefaultBoard, KanbanConflictError, type KanbanBoardStore } from '../resources/kanban/lib/core'
 import { createFsStore, findBoard, readBoard, boardsDir } from '../resources/kanban/lib/store'
 import {
   kanbanChecklist,
@@ -222,6 +223,14 @@ describe('kanban_get_card', () => {
   })
 })
 
+function writeNamedBoard(dir: string, name: string): string {
+  const board = createDefaultBoard(name)
+  const kanban = join(dir, '.piwright', 'kanban')
+  mkdirSync(kanban, { recursive: true })
+  writeFileSync(join(kanban, `${board.id}.json`), JSON.stringify(board), 'utf8')
+  return board.id
+}
+
 describe('kanban_create_card', () => {
   it('creates in Backlog by default and in a named column', async () => {
     const dir = tmpDir('piwright-kanban-tool-')
@@ -234,6 +243,62 @@ describe('kanban_create_card', () => {
     expect(badColumn.text).toContain('Column not found')
     const badTitle = await kanbanCreateCard(env(dir), { title: '   ' })
     expect(badTitle.text).toContain('Invalid card title')
+  })
+
+  it('writes into another project folder, a relative path, or that repo git root', async () => {
+    const home = tmpDir('piwright-kanban-tool-')
+    const foreign = tmpDir('piwright-kanban-tool-')
+    const created = await kanbanCreateCard(env(home), { title: 'Foreign', project: foreign })
+    expect(created.text).toContain('on board "Default"')
+    expect((await findBoard(foreign)).cards.map((card) => card.title)).toEqual(['Foreign'])
+    expect(existsSync(join(home, '.piwright'))).toBe(false)
+
+    const nested = join(home, 'other')
+    mkdirSync(nested)
+    await kanbanCreateCard(env(home), { title: 'Relative', project: 'other' })
+    expect((await findBoard(nested)).cards.map((card) => card.title)).toEqual(['Relative'])
+    expect(existsSync(join(home, '.piwright'))).toBe(false)
+
+    const repo = tmpDir('piwright-kanban-tool-')
+    execSync('git init', { cwd: repo, stdio: 'ignore' })
+    const sub = join(repo, 'pkg')
+    mkdirSync(sub)
+    await kanbanCreateCard(env(home), { title: 'InRepo', project: sub })
+    expect((await findBoard(repo)).cards.map((card) => card.title)).toEqual(['InRepo'])
+    expect(existsSync(join(sub, '.piwright'))).toBe(false)
+    expect(existsSync(join(home, '.piwright'))).toBe(false)
+  })
+
+  it('uses the first board by name in the other project and reports unknown boards', async () => {
+    const home = tmpDir('piwright-kanban-tool-')
+    const foreign = tmpDir('piwright-kanban-tool-')
+    const zulu = writeNamedBoard(foreign, 'Zulu')
+    const alpha = writeNamedBoard(foreign, 'Alpha')
+    const first = await kanbanCreateCard(env(home), { title: 'On first', project: foreign })
+    expect(first.text).toContain('on board "Alpha"')
+    const named = await kanbanCreateCard(env(home), { title: 'On zulu', project: foreign, board: 'zulu' })
+    expect(named.text).toContain('on board "Zulu"')
+    const miss = await kanbanCreateCard(env(home), { title: 'Missing board', project: foreign, board: 'Nope' })
+    expect(miss.text).toContain('Board not found: Nope')
+    expect(miss.text).toContain(alpha)
+    expect(miss.text).toContain(zulu)
+    const board = await findBoard(foreign, 'Alpha')
+    expect(board.cards.map((card) => card.title)).toEqual(['On first'])
+    expect((await findBoard(foreign, 'Zulu')).cards.map((card) => card.title)).toEqual(['On zulu'])
+  })
+
+  it('rejects a missing or non-directory project folder and treats a blank project as current', async () => {
+    const home = tmpDir('piwright-kanban-tool-')
+    const missing = await kanbanCreateCard(env(home), { title: 'Nope', project: join(home, 'no-such') })
+    expect(missing.text).toContain(`Project folder not found: ${join(home, 'no-such')}`)
+    const file = join(home, 'notes.txt')
+    writeFileSync(file, 'x', 'utf8')
+    const notDir = await kanbanCreateCard(env(home), { title: 'Nope', project: file })
+    expect(notDir.text).toContain(`Project folder is not a directory: ${file}`)
+    expect(existsSync(join(home, '.piwright'))).toBe(false)
+    const blank = await kanbanCreateCard(env(home), { title: 'Local', project: '   ' })
+    expect(blank.text).toContain('on board "Default"')
+    expect((await findBoard(home)).cards.map((card) => card.title)).toEqual(['Local'])
   })
 })
 

@@ -119,10 +119,17 @@ export default function (pi: ExtensionAPI): void {
   pi.registerTool({
     name: 'kanban_create_card',
     label: 'Kanban: create card',
-    description: 'Create a kanban card (default column: Backlog).',
-    promptSnippet: 'kanban_create_card: create a kanban card',
+    description:
+      'Create a kanban card (default column: Backlog). Pass project to write into another project folder; omit board to use the first board there (creates a Default board when that project has none).',
+    promptSnippet: 'kanban_create_card: create a kanban card, optionally in another project folder',
     parameters: Type.Object({
       board: BOARD_PARAM,
+      project: Type.Optional(
+        Type.String({
+          description:
+            'Folder of another project (absolute, or relative to the session cwd) — not a project name. Omitted — the current project. Resolved on the session backend filesystem.'
+        })
+      ),
       title: Type.String({ description: 'Card title, 1–300 characters.' }),
       description: Type.Optional(Type.String({ description: 'Card description (optional).' })),
       column: Type.Optional(Type.String({ description: 'Column name or id; Backlog when omitted.' }))
