@@ -20,7 +20,17 @@ import {
  *  доски в `<gitCommonRoot>/.piwright/kanban/<boardId>.json`, формат и CAS-протокол — spec/kanban-plan.md §1–§2. */
 
 const BOARD_PARAM = Type.Optional(
-  Type.String({ description: 'Board id (b-xxxxxxxx) or board name; the default board when omitted.' })
+  Type.String({
+    description:
+      'Board id (b-xxxxxxxx) or board name in the project selected by project (current project when project is omitted). The first board when omitted.'
+  })
+)
+
+const PROJECT_PARAM = Type.Optional(
+  Type.String({
+    description:
+      'Folder of another project (absolute, or relative to the session cwd) — not a project name. Omitted — the current project. Resolved on the session backend filesystem. When set and board is omitted, the first existing board is used; if that project has no boards, only kanban_create_card creates a Default board — other tools return an error.'
+  })
 )
 
 function env(ctx: { cwd: string; sessionManager: { getSessionId(): string; getSessionName(): string | undefined } }): KanbanToolEnv {
@@ -58,6 +68,7 @@ export default function (pi: ExtensionAPI): void {
     ],
     parameters: Type.Object({
       board: BOARD_PARAM,
+      project: PROJECT_PARAM,
       column: Type.Optional(
         Type.String({ description: 'Column name or id (e.g. Todo); the first card of this column is picked. Required when id is omitted.' })
       ),
@@ -77,6 +88,7 @@ export default function (pi: ExtensionAPI): void {
     promptSnippet: 'kanban_list_cards: list kanban cards of a column or the whole board',
     parameters: Type.Object({
       board: BOARD_PARAM,
+      project: PROJECT_PARAM,
       column: Type.Optional(Type.String({ description: 'Column name or id; all columns when omitted.' })),
       limit: Type.Optional(Type.Number({ description: 'Max cards per column, 1–100 (default 20).' }))
     }),
@@ -92,6 +104,7 @@ export default function (pi: ExtensionAPI): void {
     promptSnippet: 'kanban_search: fuzzy-search kanban cards',
     parameters: Type.Object({
       board: BOARD_PARAM,
+      project: PROJECT_PARAM,
       query: Type.String({ description: 'Search query: words or a phrase matched against titles and descriptions.' })
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -109,6 +122,7 @@ export default function (pi: ExtensionAPI): void {
     ],
     parameters: Type.Object({
       board: BOARD_PARAM,
+      project: PROJECT_PARAM,
       id: Type.String({ description: 'Card id (c-xxxxxxxx).' })
     }),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
@@ -124,12 +138,7 @@ export default function (pi: ExtensionAPI): void {
     promptSnippet: 'kanban_create_card: create a kanban card, optionally in another project folder',
     parameters: Type.Object({
       board: BOARD_PARAM,
-      project: Type.Optional(
-        Type.String({
-          description:
-            'Folder of another project (absolute, or relative to the session cwd) — not a project name. Omitted — the current project. Resolved on the session backend filesystem.'
-        })
-      ),
+      project: PROJECT_PARAM,
       title: Type.String({ description: 'Card title, 1–300 characters.' }),
       description: Type.Optional(Type.String({ description: 'Card description (optional).' })),
       column: Type.Optional(Type.String({ description: 'Column name or id; Backlog when omitted.' }))
@@ -147,6 +156,7 @@ export default function (pi: ExtensionAPI): void {
     promptSnippet: 'kanban_update_card: edit kanban card title/description',
     parameters: Type.Object({
       board: BOARD_PARAM,
+      project: PROJECT_PARAM,
       id: Type.String({ description: 'Card id (c-xxxxxxxx).' }),
       title: Type.Optional(Type.String({ description: 'New title; unchanged when omitted.' })),
       description: Type.Optional(Type.String({ description: 'New description; unchanged when omitted.' }))
@@ -168,6 +178,7 @@ export default function (pi: ExtensionAPI): void {
     ],
     parameters: Type.Object({
       board: BOARD_PARAM,
+      project: PROJECT_PARAM,
       id: Type.String({ description: 'Card id (c-xxxxxxxx).' }),
       text: Type.String({ description: 'Comment text, 1–10000 characters.' }),
       sessionName: Type.Optional(Type.String({ description: 'Session name to reference; defaults to the current session name.' })),
@@ -197,6 +208,7 @@ export default function (pi: ExtensionAPI): void {
     promptSnippet: 'kanban_move: move a kanban card to another column',
     parameters: Type.Object({
       board: BOARD_PARAM,
+      project: PROJECT_PARAM,
       id: Type.String({ description: 'Card id (c-xxxxxxxx).' }),
       column: Type.String({ description: 'Target column name or id.' }),
       comment: Type.Optional(Type.String({ description: 'Optional comment added with the move.' })),
@@ -229,6 +241,7 @@ export default function (pi: ExtensionAPI): void {
     ],
     parameters: Type.Object({
       board: BOARD_PARAM,
+      project: PROJECT_PARAM,
       id: Type.String({ description: 'Card id (c-xxxxxxxx).' }),
       action: Type.Union([Type.Literal('add'), Type.Literal('update'), Type.Literal('remove')], {
         description: 'Checklist operation.'
@@ -253,6 +266,7 @@ export default function (pi: ExtensionAPI): void {
     promptSnippet: 'kanban_column: create/rename/delete/move a kanban column',
     parameters: Type.Object({
       board: BOARD_PARAM,
+      project: PROJECT_PARAM,
       action: Type.Union([
         Type.Literal('create'),
         Type.Literal('rename'),
@@ -277,6 +291,7 @@ export default function (pi: ExtensionAPI): void {
     promptSnippet: 'kanban_workflow: read or set kanban column workflows',
     parameters: Type.Object({
       board: BOARD_PARAM,
+      project: PROJECT_PARAM,
       column: Type.Optional(Type.String({ description: 'Column name or id; without it — list all workflows.' })),
       text: Type.Optional(Type.String({ description: 'New workflow text for the column, 1–20000 characters; read-only when omitted.' }))
     }),

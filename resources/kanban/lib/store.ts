@@ -130,7 +130,7 @@ export async function readBoard(dir: string, boardId: string): Promise<KanbanBoa
  *  колонками и workflow. Вызов тулом или UI создаёт доску при первом обращении — в неиспользуемых
  *  проектах никакого мусора. Валидных досок нет, но есть quarantine-файлы — явная ошибка вместо
  *  молчаливого дубля. */
-export async function ensureDefaultBoard(root: string): Promise<KanbanBoard> {
+export async function ensureDefaultBoard(root: string, opts?: { create?: boolean }): Promise<KanbanBoard> {
   const dir = boardsDir(root)
   let entries: string[] = []
   try {
@@ -158,6 +158,9 @@ export async function ensureDefaultBoard(root: string): Promise<KanbanBoard> {
     throw new Error(
       `Kanban board file(s) corrupted and quarantined: ${corrupt.join(', ')}. Restore or delete them before creating a default board.`
     )
+  }
+  if (opts?.create === false) {
+    throw new Error('No kanban boards in this project. Create one with kanban_create_card, or pass board.')
   }
   const board = createDefaultBoard()
   await mkdir(dir, { recursive: true })
@@ -188,15 +191,44 @@ export function createFsStore(dir: string): KanbanBoardStore {
   }
 }
 
+function boardLabel(board: KanbanBoard | null, id: string): string {
+  return board !== null ? `${board.name} (${board.id})` : id
+}
+
+function boardNotFound(param: string, existing: string): string {
+  return `Board not found: ${param}${existing.length > 0 ? ` (existing: ${existing})` : ''}`
+}
+
+async function existingBoardList(dir: string): Promise<string> {
+  let names: string[] = []
+  try {
+    names = (await readdir(dir)).filter((name) => name.endsWith('.json') && !name.includes(CORRUPT_MARK))
+  } catch {
+    return ''
+  }
+  const labels: string[] = []
+  for (const name of names) {
+    const id = name.slice(0, -'.json'.length)
+    labels.push(boardLabel(await readBoard(dir, id), id))
+  }
+  return labels.join(', ')
+}
+
 /** Доска по параметру тула: id (b-xxxxxxxx), имя (без учёта регистра) или дефолтная.
- *  Не найдена — Error с перечнем существующих. */
-export async function findBoard(root: string, boardParam?: string): Promise<KanbanBoard> {
-  if (boardParam === undefined || boardParam.trim() === '') return await ensureDefaultBoard(root)
+ *  Не найдена — Error с перечнем «имя (id)». createDefault: false — не создавать Default. */
+export async function findBoard(
+  root: string,
+  boardParam?: string,
+  opts?: { createDefault?: boolean }
+): Promise<KanbanBoard> {
+  if (boardParam === undefined || boardParam.trim() === '') {
+    return await ensureDefaultBoard(root, { create: opts?.createDefault !== false })
+  }
   const param = boardParam.trim()
   const dir = boardsDir(root)
   if (param.startsWith('b-') && isValidKanbanId(param, 'b')) {
     const board = await readBoard(dir, param)
-    if (board === null) throw new Error(`Board not found: ${param}`)
+    if (board === null) throw new Error(boardNotFound(param, await existingBoardList(dir)))
     return board
   }
   const needle = param.toLowerCase()
@@ -207,9 +239,9 @@ export async function findBoard(root: string, boardParam?: string): Promise<Kanb
     // каталога досок ещё нет
   }
   for (const name of names) {
-    const board = await readBoard(dir, name.slice(0, -'.json'.length))
+    const id = name.slice(0, -'.json'.length)
+    const board = await readBoard(dir, id)
     if (board !== null && board.name.toLowerCase() === needle) return board
   }
-  const existing = names.map((name) => name.slice(0, -'.json'.length)).join(', ')
-  throw new Error(`Board not found: ${param}${existing.length > 0 ? ` (existing: ${existing})` : ''}`)
+  throw new Error(boardNotFound(param, await existingBoardList(dir)))
 }

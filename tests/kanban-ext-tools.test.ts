@@ -302,6 +302,69 @@ describe('kanban_create_card', () => {
   })
 })
 
+describe('kanban tools in another project', () => {
+  it('does not create a board when a non-create tool targets an empty project', async () => {
+    const home = tmpDir('piwright-kanban-tool-')
+    const empty = tmpDir('piwright-kanban-tool-')
+    const listed = await kanbanListCards(env(home), { project: empty })
+    expect(listed.text).toContain('No kanban boards in this project')
+    const picked = await kanbanPickTask(env(home), { project: empty, column: 'Todo' })
+    expect(picked.text).toContain('No kanban boards in this project')
+    expect(existsSync(join(empty, '.piwright'))).toBe(false)
+    expect(existsSync(join(home, '.piwright'))).toBe(false)
+  })
+
+  it('reads and writes the named board in another project', async () => {
+    const home = tmpDir('piwright-kanban-tool-')
+    const foreign = tmpDir('piwright-kanban-tool-')
+    const zulu = writeNamedBoard(foreign, 'Zulu')
+    const alpha = writeNamedBoard(foreign, 'Alpha')
+    const listed = await kanbanListCards(env(home), { project: foreign })
+    expect(listed.text).toContain('Board "Alpha"')
+    await kanbanCreateCard(env(home), { title: 'Monitor', project: foreign, board: 'Alpha' })
+    const id = (await findBoard(foreign, alpha)).cards[0].id
+    const got = await kanbanGetCard(env(home), { id, project: foreign, board: 'Alpha' })
+    expect(got.text).toContain('Monitor')
+    const found = await kanbanSearch(env(home), { project: foreign, board: 'Alpha', query: 'Monitor' })
+    expect(found.text).toContain('Monitor')
+    const task = await kanbanPickTask(env(home), { project: foreign, id })
+    expect(task.text).toContain('Monitor')
+    const updated = await kanbanUpdateCard(env(home), { id, project: foreign, board: 'Alpha', title: 'Monitor 2' })
+    expect(updated.text).toContain('Updated card')
+    const noted = await kanbanComment(env(home), { id, project: foreign, board: 'Alpha', text: 'note' })
+    expect(noted.text).toContain('Comment added')
+    const checked = await kanbanChecklist(env(home), {
+      id,
+      project: foreign,
+      board: 'Alpha',
+      action: 'add',
+      items: ['hint']
+    })
+    expect(checked.text).toContain('Added 1 checklist item')
+    const moved = await kanbanMove(env(home), { id, project: foreign, board: 'Alpha', column: 'Todo' })
+    expect(moved.text).toContain('Todo')
+    const column = await kanbanColumn(env(home), { project: foreign, board: 'Alpha', action: 'create', name: 'Extra' })
+    expect(column.text).toContain('Extra')
+    const workflow = await kanbanWorkflow(env(home), { project: foreign, board: 'Alpha' })
+    expect(workflow.text).toContain('Workflows of board "Alpha"')
+    const miss = await kanbanChecklist(env(home), {
+      id,
+      project: foreign,
+      board: 'webapp kanban',
+      action: 'add',
+      items: ['x']
+    })
+    expect(miss.text).toContain('Board not found: webapp kanban')
+    expect(miss.text).toContain(`Alpha (${alpha})`)
+    expect(miss.text).toContain(`Zulu (${zulu})`)
+    expect(existsSync(join(home, '.piwright'))).toBe(false)
+    const board = await findBoard(foreign, alpha)
+    expect(board.cards[0].title).toBe('Monitor 2')
+    expect(board.cards[0].columnId).toBe(board.columns.find((item) => item.name === 'Todo')!.id)
+    expect(board.columns.some((item) => item.name === 'Extra')).toBe(true)
+  })
+})
+
 describe('kanban_update_card', () => {
   it('updates title and description, persists to disk', async () => {
     const dir = tmpDir('piwright-kanban-tool-')
@@ -531,7 +594,11 @@ describe('findBoard', () => {
   it('throws with existing board names for an unknown name', async () => {
     const dir = tmpDir('piwright-kanban-tool-')
     await kanbanCreateCard(env(dir), { title: 'Task' })
-    await expect(findBoard(dir, 'Missing')).rejects.toThrow(/Board not found: Missing/)
+    const board = await findBoard(dir)
+    await expect(findBoard(dir, 'Missing')).rejects.toThrow(
+      `Board not found: Missing (existing: Default (${board.id}))`
+    )
+    await expect(findBoard(dir, 'b-00000000')).rejects.toThrow(`Default (${board.id})`)
   })
 })
 

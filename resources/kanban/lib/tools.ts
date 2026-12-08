@@ -64,10 +64,16 @@ async function projectCwd(cwd: string, project?: string): Promise<string> {
   return target
 }
 
-async function boardContext(env: KanbanToolEnv, boardParam?: string, project?: string): Promise<BoardContext> {
+async function boardContext(
+  env: KanbanToolEnv,
+  boardParam?: string,
+  project?: string,
+  createDefault = false
+): Promise<BoardContext> {
   // Stat first: resolveKanbanRoot falls back to cwd when git fails, and mkdir would create a missing folder.
   const root = await resolveKanbanRoot(await projectCwd(env.cwd, project))
-  const board = await findBoard(root, boardParam)
+  const foreign = project !== undefined && project.trim() !== ''
+  const board = await findBoard(root, boardParam, { createDefault: !foreign || createDefault })
   return { root, dir: boardsDir(root), board }
 }
 
@@ -275,11 +281,11 @@ function checklistSection(card: KanbanCard): string {
  *  Карточку не перемещает — агент двигает её сам через kanban_move согласно воркфлоу. */
 export async function kanbanPickTask(
   env: KanbanToolEnv,
-  args: { board?: string; column?: string; id?: string }
+  args: { board?: string; project?: string; column?: string; id?: string }
 ): Promise<KanbanToolResult> {
   let ctx: BoardContext
   try {
-    ctx = await boardContext(env, args.board)
+    ctx = await boardContext(env, args.board, args.project)
   } catch (err) {
     return { text: errorText(err) }
   }
@@ -340,11 +346,11 @@ export async function kanbanPickTask(
 
 export async function kanbanListCards(
   env: KanbanToolEnv,
-  args: { board?: string; column?: string; limit?: number }
+  args: { board?: string; project?: string; column?: string; limit?: number }
 ): Promise<KanbanToolResult> {
   let ctx: BoardContext
   try {
-    ctx = await boardContext(env, args.board)
+    ctx = await boardContext(env, args.board, args.project)
   } catch (err) {
     return { text: errorText(err) }
   }
@@ -378,10 +384,10 @@ export async function kanbanListCards(
   }
 }
 
-export async function kanbanSearch(env: KanbanToolEnv, args: { board?: string; query: string }): Promise<KanbanToolResult> {
+export async function kanbanSearch(env: KanbanToolEnv, args: { board?: string; project?: string; query: string }): Promise<KanbanToolResult> {
   let ctx: BoardContext
   try {
-    ctx = await boardContext(env, args.board)
+    ctx = await boardContext(env, args.board, args.project)
   } catch (err) {
     return { text: errorText(err) }
   }
@@ -413,12 +419,12 @@ export async function kanbanSearch(env: KanbanToolEnv, args: { board?: string; q
   }
 }
 
-export async function kanbanGetCard(env: KanbanToolEnv, args: { board?: string; id: string }): Promise<KanbanToolResult> {
+export async function kanbanGetCard(env: KanbanToolEnv, args: { board?: string; project?: string; id: string }): Promise<KanbanToolResult> {
   const cardId = requireCardId(args.id)
   if (cardId === null) return { text: `Invalid card id: ${args.id} (expected c-xxxxxxxx)` }
   let ctx: BoardContext
   try {
-    ctx = await boardContext(env, args.board)
+    ctx = await boardContext(env, args.board, args.project)
   } catch (err) {
     return { text: errorText(err) }
   }
@@ -451,7 +457,7 @@ export async function kanbanCreateCard(
   if (title === null) return { text: 'Invalid card title: must be 1–300 characters after trim.' }
   let ctx: BoardContext
   try {
-    ctx = await boardContext(env, args.board, args.project)
+    ctx = await boardContext(env, args.board, args.project, true)
   } catch (err) {
     return { text: errorText(err) }
   }
@@ -479,13 +485,13 @@ export async function kanbanCreateCard(
 
 export async function kanbanUpdateCard(
   env: KanbanToolEnv,
-  args: { board?: string; id: string; title?: string; description?: string }
+  args: { board?: string; project?: string; id: string; title?: string; description?: string }
 ): Promise<KanbanToolResult> {
   const cardId = requireCardId(args.id)
   if (cardId === null) return { text: `Invalid card id: ${args.id} (expected c-xxxxxxxx)` }
   let ctx: BoardContext
   try {
-    ctx = await boardContext(env, args.board)
+    ctx = await boardContext(env, args.board, args.project)
   } catch (err) {
     return { text: errorText(err) }
   }
@@ -504,6 +510,7 @@ export async function kanbanComment(
   env: KanbanToolEnv,
   args: {
     board?: string
+    project?: string
     id: string
     text: string
     sessionName?: string
@@ -518,7 +525,7 @@ export async function kanbanComment(
   if (text === null) return { text: `Invalid comment text: must be 1–${KANBAN_COMMENT_MAX} characters after trim.` }
   let ctx: BoardContext
   try {
-    ctx = await boardContext(env, args.board)
+    ctx = await boardContext(env, args.board, args.project)
   } catch (err) {
     return { text: errorText(err) }
   }
@@ -542,6 +549,7 @@ export async function kanbanMove(
   env: KanbanToolEnv,
   args: {
     board?: string
+    project?: string
     id: string
     column: string
     comment?: string
@@ -554,7 +562,7 @@ export async function kanbanMove(
   if (cardId === null) return { text: `Invalid card id: ${args.id} (expected c-xxxxxxxx)` }
   let ctx: BoardContext
   try {
-    ctx = await boardContext(env, args.board)
+    ctx = await boardContext(env, args.board, args.project)
   } catch (err) {
     return { text: errorText(err) }
   }
@@ -589,7 +597,7 @@ type ColumnAction = (typeof COLUMN_ACTIONS)[number]
 
 export async function kanbanColumn(
   env: KanbanToolEnv,
-  args: { board?: string; action: string; name: string; newName?: string; afterColumn?: string }
+  args: { board?: string; project?: string; action: string; name: string; newName?: string; afterColumn?: string }
 ): Promise<KanbanToolResult> {
   if (!COLUMN_ACTIONS.includes(args.action as ColumnAction)) {
     return { text: `Invalid action: "${args.action}" (expected one of: ${COLUMN_ACTIONS.join(', ')})` }
@@ -597,7 +605,7 @@ export async function kanbanColumn(
   const action = args.action as ColumnAction
   let ctx: BoardContext
   try {
-    ctx = await boardContext(env, args.board)
+    ctx = await boardContext(env, args.board, args.project)
   } catch (err) {
     return { text: errorText(err) }
   }
@@ -655,11 +663,11 @@ export async function kanbanColumn(
 
 export async function kanbanWorkflow(
   env: KanbanToolEnv,
-  args: { board?: string; column?: string; text?: string }
+  args: { board?: string; project?: string; column?: string; text?: string }
 ): Promise<KanbanToolResult> {
   let ctx: BoardContext
   try {
-    ctx = await boardContext(env, args.board)
+    ctx = await boardContext(env, args.board, args.project)
   } catch (err) {
     return { text: errorText(err) }
   }
@@ -719,13 +727,13 @@ export type ChecklistAction = 'add' | 'update' | 'remove'
  *  после уточняющих вопросов. */
 export async function kanbanChecklist(
   env: KanbanToolEnv,
-  args: { board?: string; id: string; action: ChecklistAction; items?: string[]; itemId?: string; text?: string }
+  args: { board?: string; project?: string; id: string; action: ChecklistAction; items?: string[]; itemId?: string; text?: string }
 ): Promise<KanbanToolResult> {
   const cardId = requireCardId(args.id)
   if (cardId === null) return { text: `Invalid card id: ${args.id} (expected c-xxxxxxxx)` }
   let ctx: BoardContext
   try {
-    ctx = await boardContext(env, args.board)
+    ctx = await boardContext(env, args.board, args.project)
   } catch (err) {
     return { text: errorText(err) }
   }
