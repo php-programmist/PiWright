@@ -55,12 +55,12 @@
 
 - Kanban boards in a right-rail panel as a task tree: board → columns → tasks with theme accents, counters and collapsible columns; card modal with properties rail and activity feed
 - Session status dots on cards (busy, waiting for answer, unread turn) survive session close until the card is opened; live board updates without manual refresh
-- Card comments with images and clickable session/commit chips, agent comments show a role badge; agent tools for cards, columns and workflow — the agent picks tasks, moves them and reports via comments
+- Card comments with images and clickable session/commit chips, agent comments show a role badge; agent tools for cards, columns and workflow — the agent picks tasks, moves them and reports via comments. Every kanban tool accepts an optional project folder so the agent can target another project's board; if that project has no boards, only creating a card makes a Default board
 - Acceptance checklist on cards: the agent proposes 3–7 verifiable criteria, both agent and user can add and edit items, only the user marks them done
 - ask_question answers are recorded automatically into linked cards as a Q&A section in the card body
 - Multiple workflows, one per column; new workflows are added from the board gear menu
 - Copyable task and session links (card and session tab context menus) that render as clickable chips in the chat, card description and comments — a task chip opens the card, a session chip opens the session; in input fields tokens render as badges with task/session names, Backspace deletes a badge whole
-- A card can open as its own tab with the full card editor, persisted across restarts; cards linked to the current session show as chips in the chat header
+- A card can open as its own tab with the full card editor, persisted across restarts; the card modal header has an expand icon that opens that tab and closes the modal; cards linked to the current session show as chips in the chat header
 - Board themes (built-in + custom via Appearance manager, JSON import/export)
 - Durable board storage: cross-process file locking, atomic writes, corrupt-file quarantine; boards live in `.piwright/kanban` and migrate from the old `.pi/kanban` location automatically
 
@@ -84,7 +84,7 @@
 - Branch popup in IDE style: search, create, checkout, rename, delete, pin branches to the top; push/force-push and pull (rebase / merge / fast-forward) per branch with ahead/behind arrows
 - **Resolve Conflicts dialog** after a failed pull/rebase/merge: Yours/Theirs per file, resolve with AI, Continue/Abort; rebase items in the branch submenu
 - Repository selector for projects with nested or child-only repos — in the Git panel and the app header, persisted per project
-- Push and force-push open a dialog listing the commits and the tags on those commits; tags are sent only when the checkbox is on (Ctrl+Shift+K opens the dialog for the current branch)
+- Push and force-push open a dialog listing the commits and the tags on those commits; tags are sent only when the checkbox is on (Ctrl+Shift+K opens the dialog for the current branch). With no upstream the list is only commits not already on origin, and an empty list still allows Push
 - Amend mode for commits; Checkout Problem dialog when a checkout is blocked by local changes
 - Open a file from a diff: F4, header button or Git Log file context menu
 
@@ -97,6 +97,7 @@
 - Markdown files: Obsidian-style live preview — click a block to edit the source, everything else renders; Source toggle switches to plain text
 - Drag a file or folder row into the prompt to insert its @path; drag&drop move of files and folders in the tree
 - HTTP client for `.http` files (JetBrains format) with env files resolved relative to the .http file
+- Find in project files (Ctrl+Shift+F) in a bottom dock: case, whole word, regex and a file mask. A hit opens the file on that line and flashes it for 2 seconds (in markdown live preview, the table row or list item, not the heading). A magnifier on the lower right rail reopens the same results; opening search closes the other bottom docks, and the other way around
 
 ![Markdown live preview in the file tab](docs/screenshots/files-markdown.png)
 
