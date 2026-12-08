@@ -1,10 +1,17 @@
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ProjectEntry, Settings } from '../src/shared/ipc-contracts'
 import { GLAB_NO_SSH, GLAB_NO_WSL } from '../src/shared/glab-probe'
 import { DEFAULT_SETTINGS } from '../src/main/settings/settings'
 import { buildBashCommand, buildWslSpawnArgs } from '../src/main/pi/backends/shell'
 
-const { spawnMock, sshExec } = vi.hoisted(() => ({ spawnMock: vi.fn(), sshExec: vi.fn() }))
+const { spawnMock, sshExec, sshFastGet } = vi.hoisted(() => ({
+  spawnMock: vi.fn(),
+  sshExec: vi.fn(),
+  sshFastGet: vi.fn()
+}))
 
 vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -12,7 +19,7 @@ vi.mock('node:child_process', async (importOriginal) => ({
 }))
 
 vi.mock('../src/main/ssh/ssh-service', () => ({
-  getSshService: () => ({ exec: sshExec })
+  getSshService: () => ({ exec: sshExec, sftp: async () => ({ fastGet: sshFastGet }) })
 }))
 
 vi.mock('../src/main/pi/backends/wsl', () => ({
@@ -88,6 +95,7 @@ describe('GitLabService', () => {
   beforeEach(() => {
     spawnMock.mockReset()
     sshExec.mockReset()
+    sshFastGet.mockReset()
     vi.mocked(listWslDistros).mockReset()
     vi.mocked(listWslDistros).mockResolvedValue(['Ubuntu'])
     vi.mocked(wslPathFor).mockReset()
@@ -247,6 +255,61 @@ describe('GitLabService', () => {
     expect(result.code).toBe(-1)
     expect(result.stderr).toContain('timed out after 30s')
     vi.useRealTimers()
+  })
+
+  it('writes glab stdout to the chosen file and deletes it when glab fails', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'piwright-glab-'))
+    const dest = join(dir, 'job-5-artifacts.zip')
+    try {
+      spawnMock.mockReturnValue(scriptedChild({ stdout: 'PK\x03\x04zip', code: 0 }))
+      const ok = await service.runToFile(native, 'web', ['api', 'projects/group%2Fproj/jobs/5/artifacts'], dest)
+      expect(ok.code).toBe(0)
+      expect(await readFile(dest, 'utf8')).toBe('PK\x03\x04zip')
+      const [command, args, opts] = spawnMock.mock.calls[0] as [string, string[], { cwd: string }]
+      expect(command).toBe('glab')
+      expect(args).toEqual(['api', 'projects/group%2Fproj/jobs/5/artifacts'])
+      expect(opts.cwd).toBe('D:\\proj\\web')
+
+      spawnMock.mockReturnValue(scriptedChild({ stderr: 'no artifacts\n', code: 1 }))
+      const failed = await service.runToFile(native, undefined, ['api', 'projects/group%2Fproj/jobs/5/artifacts'], dest)
+      expect(failed.code).toBe(1)
+      expect(failed.stderr).toContain('no artifacts')
+      await expect(stat(dest)).rejects.toThrow()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('downloads an ssh artifact from /tmp and removes the remote file', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'piwright-glab-'))
+    const dest = join(dir, 'job-5-artifacts.zip')
+    sshExec.mockImplementation(async (server: { id: string }, command: string) => {
+      expect(server.id).toBe('s1')
+      if (command.startsWith('mktemp ')) return { code: 0, stdout: '/tmp/piwright-artifact.Ab12\n', stderr: '', timedOut: false }
+      if (command.startsWith('rm -f ')) return { code: 0, stdout: '', stderr: '', timedOut: false }
+      expect(command).toContain("'glab' 'api' 'projects/group%2Fproj/jobs/5/artifacts'")
+      expect(command).toContain('> \'/tmp/piwright-artifact.Ab12\'')
+      expect(command).not.toContain('/home/a/proj')
+      return { code: 0, stdout: '', stderr: '', timedOut: false }
+    })
+    sshFastGet.mockImplementation(async (remote: string, local: string, cb: (err?: Error | null) => void) => {
+      expect(remote).toBe('/tmp/piwright-artifact.Ab12')
+      expect(local).toBe(dest)
+      const { writeFile } = await import('node:fs/promises')
+      await writeFile(local, 'PK')
+      cb(null)
+    })
+    try {
+      const result = await service.runToFile(ssh, 'web', ['api', 'projects/group%2Fproj/jobs/5/artifacts'], dest)
+      expect(result.code).toBe(0)
+      expect(await readFile(dest, 'utf8')).toBe('PK')
+      const commands = sshExec.mock.calls.map((call) => call[1] as string)
+      expect(commands[0]).toBe('mktemp /tmp/piwright-artifact.XXXXXX')
+      expect(commands.some((command) => command.startsWith('rm -f '))).toBe(true)
+      expect(commands.some((command) => command.includes(ssh.dir))).toBe(false)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('returns a spawn error instead of throwing', async () => {

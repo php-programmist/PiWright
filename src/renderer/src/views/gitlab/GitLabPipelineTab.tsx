@@ -1,13 +1,369 @@
+import { useEffect, useRef, useState } from 'react'
+import type { GitLabCiJob, GitLabCiPipeline, GitLabCiViewResult } from '../../../../shared/gitlab-ci'
+import { useT } from '../../lib/i18n'
 import type { ProjectTab } from '../../stores/tabs'
 
-/** Identity shell. The pipeline card fills this view. */
+const PIPELINE_STATUSES = new Set([
+  'success',
+  'failed',
+  'running',
+  'pending',
+  'canceled',
+  'cancelled',
+  'skipped',
+  'manual',
+  'created',
+  'preparing',
+  'scheduled',
+  'waiting_for_resource'
+])
+
+const KNOWN_ERRORS = new Set([
+  'glab failed',
+  'Invalid request.',
+  'Invalid repository.',
+  'glab returned unexpected JSON',
+  'Pipeline URL has no project path.'
+])
+
+function statusClass(status: string): string {
+  return PIPELINE_STATUSES.has(status) ? status.replaceAll('_', '-') : 'unknown'
+}
+
+function httpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+function showError(text: string | null, translate: (key: string) => string): string | null {
+  if (text === null) return null
+  return KNOWN_ERRORS.has(text) ? translate(text) : text
+}
+
 export function GitLabPipelineTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
-  const id = tab.pipelineId !== undefined ? `#${tab.pipelineId}` : ''
+  const t = useT()
+  const pipelineId = tab.pipelineId
+  const scope = `${tab.project.kind}\0${tab.project.dir}\0${tab.project.serverId ?? ''}\0${tab.repo ?? ''}\0${pipelineId ?? ''}`
+  const [loadedScope, setLoadedScope] = useState<string | null>(null)
+  const [pipeline, setPipeline] = useState<GitLabCiPipeline | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [selected, setSelected] = useState<number | null>(null)
+  const [logText, setLogText] = useState('')
+  const [logTruncated, setLogTruncated] = useState(false)
+  const [logError, setLogError] = useState<string | null>(null)
+  const [logNonce, setLogNonce] = useState(0)
+  const [logLoaded, setLogLoaded] = useState<string | null>(null)
+  const [confirm, setConfirm] = useState<null | 'job' | 'pipeline'>(null)
+  const alive = useRef(true)
+  const loadGen = useRef(0)
+  const logGen = useRef(0)
+  const current = loadedScope === scope
+  const shown = current ? pipeline : null
+  const shownError = pipelineId === undefined ? t('Invalid request.') : current ? showError(error, t) : null
+  const selectedJob: GitLabCiJob | null = shown?.jobs.find((job) => job.id === selected) ?? null
+  const logKey = pipelineId !== undefined && selectedJob !== null ? `${scope}\0${selectedJob.id}\0${logNonce}` : null
+  const logLoading = logKey !== null && logLoaded !== logKey
+  const loading = pipelineId !== undefined && !current
+
+  useEffect(() => {
+    alive.current = true
+    return () => {
+      alive.current = false
+    }
+  }, [])
+
+  const applyView = (result: GitLabCiViewResult, requested: string): void => {
+    setLoadedScope(requested)
+    if (!result.ok || result.pipeline === null) {
+      setPipeline(null)
+      setError(result.error ?? 'glab failed')
+      return
+    }
+    setError(null)
+    setPipeline(result.pipeline)
+    setSelected((jobId) => (result.pipeline?.jobs.some((job) => job.id === jobId) ? jobId : null))
+  }
+
+  useEffect(() => {
+    if (pipelineId === undefined) return
+    const ticket = ++loadGen.current
+    const requested = scope
+    void window.piwright.gitlabCiGet(tab.project, pipelineId, tab.repo).then((result) => {
+      if (ticket !== loadGen.current) return
+      setLoadedScope(requested)
+      if (!result.ok || result.pipeline === null) {
+        setPipeline(null)
+        setError(result.error ?? 'glab failed')
+        return
+      }
+      setError(null)
+      setPipeline(result.pipeline)
+      setSelected((jobId) => (result.pipeline?.jobs.some((job) => job.id === jobId) ? jobId : null))
+    })
+    return () => {
+      if (loadGen.current === ticket) loadGen.current += 1
+    }
+  }, [pipelineId, tab.repo, tab.project, scope])
+
+  useEffect(() => {
+    if (pipelineId === undefined || selectedJob === null || logKey === null) return
+    const ticket = ++logGen.current
+    const jobId = selectedJob.id
+    const requested = logKey
+    void window.piwright.gitlabCiTrace(tab.project, pipelineId, jobId, tab.repo).then((result) => {
+      if (ticket !== logGen.current) return
+      setLogLoaded(requested)
+      if (!result.ok) {
+        setLogText('')
+        setLogTruncated(false)
+        setLogError(result.error ?? 'glab failed')
+        return
+      }
+      setLogError(null)
+      setLogText(result.text)
+      setLogTruncated(result.truncated)
+    })
+    return () => {
+      if (logGen.current === ticket) logGen.current += 1
+    }
+  }, [pipelineId, selectedJob, logKey, logNonce, tab.project, tab.repo])
+
+  useEffect(() => {
+    if (confirm === null) return
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || busy) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      setConfirm(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [confirm, busy])
+
+  const reload = async (): Promise<void> => {
+    if (pipelineId === undefined) return
+    const result = await window.piwright.gitlabCiGet(tab.project, pipelineId, tab.repo)
+    if (!alive.current) return
+    applyView(result, scope)
+  }
+
+  const runJobAction = async (kind: 'retry' | 'cancel-job' | 'trigger'): Promise<void> => {
+    if (pipelineId === undefined || selected === null || busy) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    setConfirm(null)
+    const result =
+      kind === 'retry'
+        ? await window.piwright.gitlabCiRetry(tab.project, selected, tab.repo)
+        : kind === 'cancel-job'
+          ? await window.piwright.gitlabCiCancelJob(tab.project, selected, tab.repo)
+          : await window.piwright.gitlabCiTrigger(tab.project, selected, tab.repo)
+    if (!alive.current) return
+    setBusy(false)
+    if (!result.ok) {
+      setError(result.error ?? result.stderr)
+      return
+    }
+    const stdout = result.stdout.trim()
+    setNotice(stdout.length > 0 ? stdout : null)
+    await reload()
+  }
+
+  const runCancelPipeline = async (): Promise<void> => {
+    if (pipelineId === undefined || busy) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    setConfirm(null)
+    const result = await window.piwright.gitlabCiCancelPipeline(tab.project, pipelineId, tab.repo)
+    if (!alive.current) return
+    setBusy(false)
+    if (!result.ok) {
+      setError(result.error ?? result.stderr)
+      return
+    }
+    const stdout = result.stdout.trim()
+    setNotice(stdout.length > 0 ? stdout : null)
+    await reload()
+  }
+
+  const runArtifacts = async (): Promise<void> => {
+    if (pipelineId === undefined || selected === null || busy) return
+    setBusy(true)
+    setError(null)
+    setNotice(null)
+    const result = await window.piwright.gitlabCiArtifacts(tab.project, pipelineId, selected, tab.repo)
+    if (!alive.current) return
+    setBusy(false)
+    if (result.canceled) return
+    if (!result.ok || result.path === null) {
+      setError(result.error ?? 'glab failed')
+      return
+    }
+    setNotice(t('Artifacts saved to {path}', { path: result.path }))
+  }
+
+  const openWeb = (): void => {
+    if (shown === null || !httpUrl(shown.webUrl)) return
+    void window.piwright.shellOpenExternal(shown.webUrl)
+  }
+
+  const heading = pipelineId !== undefined ? `#${pipelineId}` : ''
+  const title = shown?.ref || tab.title || ''
+  const jobActionsDisabled = busy || pipelineId === undefined || selectedJob === null
+
   return (
     <div className="gitlab-tab" data-testid="gitlab-pipeline-tab">
-      <h2>
-        {id} {tab.title ?? ''}
-      </h2>
+      <div className="gitlab-mr-head">
+        <h2 className="gitlab-mr-title" data-testid="gitlab-pipeline-title">
+          {heading} {title}
+        </h2>
+        <button type="button" data-testid="gitlab-pipeline-refresh" disabled={busy || pipelineId === undefined} onClick={() => void reload()}>
+          {t('Refresh')}
+        </button>
+      </div>
+      {loading && <div className="panel-hint">{t('loading…')}</div>}
+      {shown !== null && (
+        <div className="gitlab-mr-meta" data-testid="gitlab-pipeline-meta">
+          {shown.status.length > 0 && (
+            <span className={`gitlab-badge gitlab-badge-${statusClass(shown.status)}`} data-testid="gitlab-pipeline-status">
+              {shown.status}
+            </span>
+          )}
+          {shown.sha.length > 0 && <span data-testid="gitlab-pipeline-sha">{shown.sha}</span>}
+        </div>
+      )}
+      <div className="gitlab-mr-actions">
+        {shown !== null && httpUrl(shown.webUrl) && (
+          <button type="button" data-testid="gitlab-pipeline-web" onClick={openWeb}>
+            {t('Open in browser')}
+          </button>
+        )}
+        <button type="button" data-testid="gitlab-job-retry" disabled={jobActionsDisabled} onClick={() => void runJobAction('retry')}>
+          {t('Retry')}
+        </button>
+        <button type="button" data-testid="gitlab-job-cancel" disabled={jobActionsDisabled} onClick={() => setConfirm('job')}>
+          {t('Cancel job')}
+        </button>
+        <button type="button" data-testid="gitlab-job-trigger" disabled={jobActionsDisabled} onClick={() => void runJobAction('trigger')}>
+          {t('Trigger')}
+        </button>
+        <button type="button" data-testid="gitlab-job-artifacts" disabled={jobActionsDisabled} onClick={() => void runArtifacts()}>
+          {t('Download artifacts')}
+        </button>
+        <button
+          type="button"
+          data-testid="gitlab-pipeline-cancel"
+          disabled={busy || pipelineId === undefined}
+          onClick={() => setConfirm('pipeline')}
+        >
+          {t('Cancel pipeline')}
+        </button>
+      </div>
+      {shown !== null && shown.jobs.length === 0 && (
+        <div className="panel-hint" data-testid="gitlab-jobs-empty">
+          {t('No jobs')}
+        </div>
+      )}
+      {shown !== null && shown.jobs.length > 0 && (
+        <ul className="gitlab-job-list" data-testid="gitlab-job-list">
+          {shown.jobs.map((job) => (
+            <li key={job.id}>
+              <button
+                type="button"
+                className={job.id === selected ? 'gitlab-job-row active' : 'gitlab-job-row'}
+                data-testid="gitlab-job-row"
+                aria-pressed={job.id === selected}
+                onClick={() => setSelected(job.id)}
+              >
+                <span>{job.stage}</span>
+                <span className="gitlab-job-name">{job.name}</span>
+                <span className={`gitlab-badge gitlab-badge-${statusClass(job.status)}`}>{job.status}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {shownError !== null && (
+        <p className="gitlab-mr-error" data-testid="gitlab-pipeline-error">
+          {shownError}
+        </p>
+      )}
+      {notice !== null && (
+        <p className="gitlab-mr-output" data-testid="gitlab-pipeline-output">
+          {notice}
+        </p>
+      )}
+      {selectedJob !== null && (
+        <div className="gitlab-mr-actions">
+          <button
+            type="button"
+            data-testid="gitlab-job-log-refresh"
+            disabled={busy || logLoading}
+            onClick={() => setLogNonce((value) => value + 1)}
+          >
+            {t('Refresh log')}
+          </button>
+        </div>
+      )}
+      {selectedJob === null && shown !== null && shown.jobs.length > 0 && (
+        <div className="panel-hint" data-testid="gitlab-job-log-empty">
+          {t('Select a job to see its log')}
+        </div>
+      )}
+      {selectedJob !== null && logLoading && <div className="panel-hint">{t('loading…')}</div>}
+      {selectedJob !== null && showError(logError, t) !== null && (
+        <p className="gitlab-mr-error" data-testid="gitlab-job-log-error">
+          {showError(logError, t)}
+        </p>
+      )}
+      {selectedJob !== null && logTruncated && !logLoading && (
+        <div className="panel-hint" data-testid="gitlab-job-log-tail">
+          {t('Showing the last 200 KB of the job log')}
+        </div>
+      )}
+      {selectedJob !== null && logError === null && !logLoading && (
+        <pre className="gitlab-job-log" data-testid="gitlab-job-log">
+          {logText}
+        </pre>
+      )}
+      {confirm !== null && pipelineId !== undefined && (
+        <div
+          className="files-rename-overlay"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !busy) setConfirm(null)
+          }}
+        >
+          <div className="files-rename-box" role="dialog" aria-modal="true" data-testid="gitlab-ci-confirm">
+            <div className="files-rename-title">
+              {confirm === 'job'
+                ? t('Cancel job {name}?', { name: selectedJob?.name || String(selected ?? '') })
+                : t('Cancel pipeline #{id}?', { id: pipelineId })}
+            </div>
+            <div className="conflict-actions">
+              <button type="button" data-testid="gitlab-ci-confirm-no" disabled={busy} onClick={() => setConfirm(null)}>
+                {t('Cancel')}
+              </button>
+              <button
+                type="button"
+                className="primary"
+                data-testid="gitlab-ci-confirm-yes"
+                disabled={busy || (confirm === 'job' && selected === null)}
+                onClick={() => void (confirm === 'job' ? runJobAction('cancel-job') : runCancelPipeline())}
+              >
+                {confirm === 'job' ? t('Cancel job') : t('Cancel pipeline')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

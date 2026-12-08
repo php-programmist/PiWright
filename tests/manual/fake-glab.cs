@@ -7,6 +7,14 @@ class FakeGlab {
       Console.Error.WriteLine("auto-merge was passed");
       return 2;
     }
+    if (args.Length >= 2 && args[0] == "auth" && args[1] == "status") {
+      Console.WriteLine("{\"hosts\":[{\"state\":\"success\"}]}");
+      return 0;
+    }
+    if (args.Length >= 2 && args[0] == "ci" && args[1] == "list") {
+      Console.WriteLine("[{\"id\":90,\"ref\":\"main\",\"status\":\"running\",\"sha\":\"abcdef1234567890\"}]");
+      return 0;
+    }
     if (args.Length >= 2 && args[0] == "repo" && args[1] == "view") {
       Console.WriteLine("{\"default_branch\":\"main\"}");
       return 0;
@@ -72,6 +80,31 @@ class FakeGlab {
       Console.WriteLine("-old");
       Console.WriteLine("+smoke-line");
       return 0;
+    }
+    if (args.Length >= 2 && args[0] == "ci" && args[1] == "get") {
+      Console.WriteLine("{\"id\":90,\"status\":\"running\",\"ref\":\"feature/very-long-source-branch-name-that-should-wrap\",\"sha\":\"abcdef1234567890\",\"web_url\":\"https://gitlab.example/group/project/-/pipelines/90\",\"jobs\":[{\"id\":5,\"name\":\"unit\",\"stage\":\"test\",\"status\":\"failed\"}]}");
+      return 0;
+    }
+    if (args.Length >= 2 && args[0] == "ci" && args[1] == "retry") {
+      Console.WriteLine("retried");
+      return 0;
+    }
+    if (args.Length >= 2 && args[0] == "ci" && args[1] == "trigger") {
+      Console.WriteLine("triggered");
+      return 0;
+    }
+    if (args.Length >= 3 && args[0] == "ci" && args[1] == "cancel") {
+      Console.WriteLine(args[2] == "pipeline" ? "pipeline canceled" : "job canceled");
+      return 0;
+    }
+    if (args.Length >= 1 && args[0] == "api") {
+      var endpoint = args.Length > 1 ? args[1] : "";
+      if (endpoint.Contains("/trace")) {
+        Console.WriteLine("\u001b[31mred\u001b[0m smoke-log-line");
+        return 0;
+      }
+      Console.Error.WriteLine("unknown api " + endpoint);
+      return 1;
     }
     if (args.Contains("approve")) {
       Console.WriteLine("approved");

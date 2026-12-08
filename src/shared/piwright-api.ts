@@ -1,5 +1,5 @@
 /** Фабрика типизированного API renderer'а поверх транспорта RPC. Единственная реализация
- *  маппинга «метод → канал» (145 каналов ipc-contracts.ts): preload подставляет IPC-транспорт,
+ *  маппинга «метод → канал» (ipc-contracts.ts): preload подставляет IPC-транспорт,
  *  веб-режим — WS-клиент. Контракт каналов не меняется. */
 import type { DialogAnswer } from './agent-events'
 import {
@@ -70,7 +70,14 @@ import {
   GIT_STATUS_CHANNEL,
   GIT_TAG_CREATE_CHANNEL,
   GIT_UNSTAGE_CHANNEL,
+  GITLAB_CI_ARTIFACTS_CHANNEL,
+  GITLAB_CI_CANCEL_JOB_CHANNEL,
+  GITLAB_CI_CANCEL_PIPELINE_CHANNEL,
+  GITLAB_CI_GET_CHANNEL,
   GITLAB_CI_LIST_CHANNEL,
+  GITLAB_CI_RETRY_CHANNEL,
+  GITLAB_CI_TRACE_CHANNEL,
+  GITLAB_CI_TRIGGER_CHANNEL,
   GITLAB_MR_APPROVE_CHANNEL,
   GITLAB_MR_CHECKOUT_CHANNEL,
   GITLAB_MR_DIFF_CHANNEL,
@@ -397,6 +404,16 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
       invoke(GITLAB_MR_NOTE_CHANNEL, project, iid, message, repo ?? null),
     gitlabMrCreate: (project, options, repo) => invoke(GITLAB_MR_CREATE_CHANNEL, project, options, repo ?? null),
     gitlabDefaultBranch: (project, repo) => invoke(GITLAB_REPO_DEFAULT_CHANNEL, project, repo ?? null),
+    gitlabCiGet: (project, pipelineId, repo) => invoke(GITLAB_CI_GET_CHANNEL, project, pipelineId, repo ?? null),
+    gitlabCiTrace: (project, pipelineId, jobId, repo) =>
+      invoke(GITLAB_CI_TRACE_CHANNEL, project, pipelineId, jobId, repo ?? null),
+    gitlabCiRetry: (project, jobId, repo) => invoke(GITLAB_CI_RETRY_CHANNEL, project, jobId, repo ?? null),
+    gitlabCiCancelJob: (project, jobId, repo) => invoke(GITLAB_CI_CANCEL_JOB_CHANNEL, project, jobId, repo ?? null),
+    gitlabCiCancelPipeline: (project, pipelineId, repo) =>
+      invoke(GITLAB_CI_CANCEL_PIPELINE_CHANNEL, project, pipelineId, repo ?? null),
+    gitlabCiTrigger: (project, jobId, repo) => invoke(GITLAB_CI_TRIGGER_CHANNEL, project, jobId, repo ?? null),
+    gitlabCiArtifacts: (project, pipelineId, jobId, repo) =>
+      invoke(GITLAB_CI_ARTIFACTS_CHANNEL, project, pipelineId, jobId, repo ?? null),
     gitFileDiff: (project, path) => invoke(GIT_FILE_DIFF_CHANNEL, project, path),
     gitStage: (project, paths) => invoke(GIT_STAGE_CHANNEL, project, paths),
     gitUnstage: (project, paths) => invoke(GIT_UNSTAGE_CHANNEL, project, paths),

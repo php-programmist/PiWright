@@ -117,8 +117,19 @@ function fail(message) {
 
   await page.click('[data-testid="gitlab-mr-pipeline"]');
   await page.waitForSelector('[data-testid="gitlab-pipeline-tab"]');
+  await page.waitForSelector('[data-testid="gitlab-job-row"]');
   const pipeline = await page.evaluate(() => document.querySelector('[data-testid="gitlab-pipeline-tab"]')?.textContent ?? "");
-  if (!pipeline.includes("90")) fail(`pipeline tab ${pipeline}`);
+  if (!pipeline.includes("90") || !pipeline.includes("abcdef12") || !pipeline.includes("unit")) fail(`pipeline tab ${pipeline}`);
+  await page.click('[data-testid="gitlab-job-row"]');
+  await page.waitForSelector('[data-testid="gitlab-job-log"]');
+  const log = await page.evaluate(() => document.querySelector('[data-testid="gitlab-job-log"]')?.textContent ?? "");
+  if (!log.includes("smoke-log-line") || log.includes("\u001b")) fail(`job log ${JSON.stringify(log)}`);
+  await page.click('[data-testid="gitlab-pipeline-cancel"]');
+  await page.waitForSelector('[data-testid="gitlab-ci-confirm"]');
+  const confirm = await page.evaluate(() => document.querySelector('[data-testid="gitlab-ci-confirm"]')?.textContent ?? "");
+  if (!confirm.includes("90")) fail(`cancel confirm ${confirm}`);
+  await page.keyboard.press("Escape");
+  await page.waitForFunction(() => document.querySelector('[data-testid="gitlab-ci-confirm"]') === null);
 
   await page.evaluate(async (tabKey) => {
     const current = await window.piwright.getSettings();

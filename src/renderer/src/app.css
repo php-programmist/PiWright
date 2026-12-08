@@ -6659,6 +6659,55 @@ tr.md-flash > th {
   padding: 6px 8px;
 }
 
+.gitlab-job-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow: auto;
+}
+
+.gitlab-job-row {
+  display: grid;
+  grid-template-columns: minmax(72px, 140px) minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  padding: 4px 6px;
+  cursor: pointer;
+}
+
+.gitlab-job-row:hover,
+.gitlab-job-row.active {
+  background: var(--hover);
+}
+
+.gitlab-job-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gitlab-job-log {
+  flex: 1;
+  min-height: 160px;
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: var(--mono, Consolas, monospace);
+  font-size: 12px;
+}
+
 /* Док Git Log — тот же нижний док, что терминал (класс terminal-dock общий). */
 .gitlog-dock .panel-hint {
   padding: 12px;

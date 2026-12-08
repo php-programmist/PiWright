@@ -12,6 +12,7 @@ import { GitLabService } from '../gitlab/gitlab-service'
 import { listMergeRequests, listPipelines } from '../gitlab/gitlab-lists'
 import { parseCreateMrOptions } from '../../shared/gitlab-mr'
 import { approveMergeRequest, checkoutMergeRequest, commentMergeRequest, createMergeRequest, defaultBranchOf, diffMergeRequest, mergeMergeRequest, viewMergeRequest } from '../gitlab/gitlab-mr'
+import { cancelJob, cancelPipeline, downloadJobArtifacts, retryJob, traceJob, triggerJob, viewPipeline } from '../gitlab/gitlab-ci'
 import { probeGlab } from '../gitlab/probe-glab'
 import { TERMINAL_PROFILE_IDS } from '../../shared/ipc-contracts'
 import {
@@ -72,7 +73,14 @@ import {
   GIT_STATUS_CHANNEL,
   GIT_UNSTAGE_CHANNEL,
   GIT_DISCARD_CHANNEL,
+  GITLAB_CI_ARTIFACTS_CHANNEL,
+  GITLAB_CI_CANCEL_JOB_CHANNEL,
+  GITLAB_CI_CANCEL_PIPELINE_CHANNEL,
+  GITLAB_CI_GET_CHANNEL,
   GITLAB_CI_LIST_CHANNEL,
+  GITLAB_CI_RETRY_CHANNEL,
+  GITLAB_CI_TRACE_CHANNEL,
+  GITLAB_CI_TRIGGER_CHANNEL,
   GITLAB_MR_APPROVE_CHANNEL,
   GITLAB_MR_CHECKOUT_CHANNEL,
   GITLAB_MR_CREATE_CHANNEL,
@@ -2312,6 +2320,77 @@ export function registerIpc(
     const parsed = gitlabRepo(repo)
     if (!parsed.ok) return emptyBranch('Invalid repository.')
     return defaultBranchOf(gitlab, project, parsed.repo)
+  })
+
+  const emptyCi = (error: string) => ({ ok: false, pipeline: null, error })
+  const emptyTrace = (error: string) => ({ ok: false, text: '', truncated: false, error })
+  const emptyArtifact = (error: string | null, canceled = false) => ({ ok: false, canceled, path: null, error })
+
+  router.handle(GITLAB_CI_GET_CHANNEL, async (project: unknown, pipelineId: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return emptyCi(GLAB_BAD_PROJECT)
+    const parsed = gitlabRepo(repo)
+    const id = gitlabIid(pipelineId)
+    if (!parsed.ok) return emptyCi('Invalid repository.')
+    if (id === null) return emptyCi('Invalid request.')
+    return viewPipeline(gitlab, project, parsed.repo, id)
+  })
+
+  router.handle(GITLAB_CI_TRACE_CHANNEL, async (project: unknown, pipelineId: unknown, jobId: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return emptyTrace(GLAB_BAD_PROJECT)
+    const parsed = gitlabRepo(repo)
+    const pipeline = gitlabIid(pipelineId)
+    const job = gitlabIid(jobId)
+    if (!parsed.ok) return emptyTrace('Invalid repository.')
+    if (pipeline === null || job === null) return emptyTrace('Invalid request.')
+    return traceJob(gitlab, project, parsed.repo, pipeline, job)
+  })
+
+  router.handle(GITLAB_CI_RETRY_CHANNEL, async (project: unknown, jobId: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return emptyAction(GLAB_BAD_PROJECT)
+    const parsed = gitlabRepo(repo)
+    const job = gitlabIid(jobId)
+    if (!parsed.ok) return emptyAction('Invalid repository.')
+    if (job === null) return emptyAction('Invalid request.')
+    return retryJob(gitlab, project, parsed.repo, job)
+  })
+
+  router.handle(GITLAB_CI_CANCEL_JOB_CHANNEL, async (project: unknown, jobId: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return emptyAction(GLAB_BAD_PROJECT)
+    const parsed = gitlabRepo(repo)
+    const job = gitlabIid(jobId)
+    if (!parsed.ok) return emptyAction('Invalid repository.')
+    if (job === null) return emptyAction('Invalid request.')
+    return cancelJob(gitlab, project, parsed.repo, job)
+  })
+
+  router.handle(GITLAB_CI_CANCEL_PIPELINE_CHANNEL, async (project: unknown, pipelineId: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return emptyAction(GLAB_BAD_PROJECT)
+    const parsed = gitlabRepo(repo)
+    const id = gitlabIid(pipelineId)
+    if (!parsed.ok) return emptyAction('Invalid repository.')
+    if (id === null) return emptyAction('Invalid request.')
+    return cancelPipeline(gitlab, project, parsed.repo, id)
+  })
+
+  router.handle(GITLAB_CI_TRIGGER_CHANNEL, async (project: unknown, jobId: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return emptyAction(GLAB_BAD_PROJECT)
+    const parsed = gitlabRepo(repo)
+    const job = gitlabIid(jobId)
+    if (!parsed.ok) return emptyAction('Invalid repository.')
+    if (job === null) return emptyAction('Invalid request.')
+    return triggerJob(gitlab, project, parsed.repo, job)
+  })
+
+  router.handle(GITLAB_CI_ARTIFACTS_CHANNEL, async (project: unknown, pipelineId: unknown, jobId: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return emptyArtifact(GLAB_BAD_PROJECT)
+    const parsed = gitlabRepo(repo)
+    const pipeline = gitlabIid(pipelineId)
+    const job = gitlabIid(jobId)
+    if (!parsed.ok) return emptyArtifact('Invalid repository.')
+    if (pipeline === null || job === null) return emptyArtifact('Invalid request.')
+    const picked = await ipc.chooseDirectory()
+    if (picked.canceled || picked.paths.length === 0 || picked.paths[0] === undefined) return emptyArtifact(null, true)
+    return downloadJobArtifacts(gitlab, project, parsed.repo, pipeline, job, picked.paths[0])
   })
 
   router.handle(MCP_REVEAL_CHANNEL, async (project: unknown, scope: unknown) => {

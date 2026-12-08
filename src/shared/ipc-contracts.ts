@@ -7,6 +7,7 @@ import type { KanbanTheme } from './kanban-theme'
 import type { AdvancedOverrides } from './advanced'
 import type { GlabProbeResult } from './glab-probe'
 import type { GitLabCiListResult, GitLabMrListResult } from './gitlab-lists'
+import type { GitLabCiActionResult, GitLabCiArtifactResult, GitLabCiTraceResult, GitLabCiViewResult } from './gitlab-ci'
 import type { GitLabDefaultBranchResult, GitLabMrActionResult, GitLabMrCreateOptions, GitLabMrCreateResult, GitLabMrDiffResult, GitLabMrMergeOptions, GitLabMrViewResult } from './gitlab-mr'
 
 /** Бэкенд проекта: нативный pi на Windows, pi в WSL-дистрибутиве или pi на удалённом сервере по SSH. */
@@ -1768,6 +1769,20 @@ export interface PiWrightApi {
   gitlabMrCreate(project: ProjectEntry, options: GitLabMrCreateOptions, repo?: string): Promise<GitLabMrCreateResult>
   /** Default branch (`glab repo view -F json`, `default_branch`). */
   gitlabDefaultBranch(project: ProjectEntry, repo?: string): Promise<GitLabDefaultBranchResult>
+  /** One pipeline and its jobs (`glab ci get --with-job-details`). */
+  gitlabCiGet(project: ProjectEntry, pipelineId: number, repo?: string): Promise<GitLabCiViewResult>
+  /** Job log snapshot (`glab api` trace). ANSI stripped, tail only when the log is huge. */
+  gitlabCiTrace(project: ProjectEntry, pipelineId: number, jobId: number, repo?: string): Promise<GitLabCiTraceResult>
+  /** `glab ci retry <job-id>`. */
+  gitlabCiRetry(project: ProjectEntry, jobId: number, repo?: string): Promise<GitLabCiActionResult>
+  /** `glab ci cancel job <job-id>`. */
+  gitlabCiCancelJob(project: ProjectEntry, jobId: number, repo?: string): Promise<GitLabCiActionResult>
+  /** `glab ci cancel pipeline <id>`. */
+  gitlabCiCancelPipeline(project: ProjectEntry, pipelineId: number, repo?: string): Promise<GitLabCiActionResult>
+  /** `glab ci trigger <job-id>` for a manual job. Not `glab ci run`. */
+  gitlabCiTrigger(project: ProjectEntry, jobId: number, repo?: string): Promise<GitLabCiActionResult>
+  /** Job artifacts zip into a directory the user picks. Canceled leaves path null and no error. */
+  gitlabCiArtifacts(project: ProjectEntry, pipelineId: number, jobId: number, repo?: string): Promise<GitLabCiArtifactResult>
   gitFileDiff(project: ProjectEntry, path: string): Promise<GitFileDiffResult>
   gitStage(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
   gitUnstage(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
@@ -2209,6 +2224,13 @@ export const GITLAB_MR_DIFF_CHANNEL = 'gitlab:mr-diff'
 export const GITLAB_MR_NOTE_CHANNEL = 'gitlab:mr-note'
 export const GITLAB_MR_CREATE_CHANNEL = 'gitlab:mr-create'
 export const GITLAB_REPO_DEFAULT_CHANNEL = 'gitlab:repo-default'
+export const GITLAB_CI_GET_CHANNEL = 'gitlab:ci-get'
+export const GITLAB_CI_TRACE_CHANNEL = 'gitlab:ci-trace'
+export const GITLAB_CI_RETRY_CHANNEL = 'gitlab:ci-retry'
+export const GITLAB_CI_CANCEL_JOB_CHANNEL = 'gitlab:ci-cancel-job'
+export const GITLAB_CI_CANCEL_PIPELINE_CHANNEL = 'gitlab:ci-cancel-pipeline'
+export const GITLAB_CI_TRIGGER_CHANNEL = 'gitlab:ci-trigger'
+export const GITLAB_CI_ARTIFACTS_CHANNEL = 'gitlab:ci-artifacts'
 export const MCP_REVEAL_CHANNEL = 'mcp:reveal'
 export const SKILLS_LIST_CHANNEL = 'skills:list'
 export const SKILLS_TOGGLE_CHANNEL = 'skills:toggle'

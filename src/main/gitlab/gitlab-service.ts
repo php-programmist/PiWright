@@ -2,12 +2,14 @@
  *  Probe keeps its own spawn in probe-glab.ts: that check also runs with no project. */
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
+import { createWriteStream } from 'node:fs'
+import { unlink } from 'node:fs/promises'
 import { join, posix } from 'node:path'
 import type { ProjectEntry, Settings } from '../../shared/ipc-contracts'
 import { GLAB_NO_SSH, GLAB_NO_WSL } from '../../shared/glab-probe'
 import { isValidGitRepoRel } from '../../shared/git-repos'
 import { errorMessage } from '../../shared/errors'
-import { buildBashCommand, buildWslSpawnArgs } from '../pi/backends/shell'
+import { buildBashCommand, buildWslSpawnArgs, shellQuote } from '../pi/backends/shell'
 import { listWslDistros, wslPathFor } from '../pi/backends/wsl'
 import { getSshService } from '../ssh/ssh-service'
 
@@ -106,6 +108,56 @@ function capture(child: ChildProcess, timeoutMs: number): Promise<GlabRunResult>
   })
 }
 
+/** Binary stdout (a job artifacts zip) goes to dest. A non-zero exit deletes the partial file. */
+function captureFile(child: ChildProcess, dest: string, timeoutMs: number): Promise<GlabRunResult> {
+  return new Promise((resolve) => {
+    let stderr = ''
+    let settled = false
+    const file = createWriteStream(dest)
+    const timer = setTimeout(() => {
+      child.kill()
+      const note = `glab timed out after ${Math.round(timeoutMs / 1000)}s`
+      const previous = stderr.trim()
+      stderr = previous.length > 0 ? `${previous}\n${note}` : note
+    }, timeoutMs)
+    timer.unref()
+    file.on('error', (err: Error) => {
+      stderr = stderr.trim().length > 0 ? `${stderr.trim()}\n${err.message}` : err.message
+      child.kill()
+    })
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      file.write(chunk)
+    })
+    child.stderr?.setEncoding('utf8')
+    child.stderr?.on('data', (chunk: string) => {
+      stderr += chunk
+    })
+    const finish = (code: number): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      const result: GlabRunResult = { code, stdout: '', stderr }
+      const settle = (): void => {
+        if (code === 0) {
+          resolve(result)
+          return
+        }
+        unlink(dest)
+          .catch(() => undefined)
+          .then(() => resolve(result))
+      }
+      file.end(() => settle())
+    }
+    child.on('error', (err: Error) => {
+      stderr = stderr.trim().length > 0 ? `${stderr.trim()}\n${err.message}` : err.message
+      finish(-1)
+    })
+    child.on('close', (code) => {
+      finish(code ?? -1)
+    })
+  })
+}
+
 export class GitLabService {
   constructor(private readonly getSettings: () => Settings) {}
 
@@ -148,11 +200,31 @@ export class GitLabService {
     }
   }
 
-  private async exec(project: ProjectEntry, args: string[], cwd: string, timeoutMs: number): Promise<GlabRunResult> {
+  /** glab stdout written to dest on the window machine. SSH writes a /tmp file, then sftp, then deletes it. */
+  async runToFile(
+    project: ProjectEntry,
+    repo: string | undefined,
+    args: string[],
+    dest: string,
+    timeoutMs = GLAB_TIMEOUT_MS
+  ): Promise<GlabRunResult> {
+    const denied = blocked(args)
+    if (denied !== null) return { code: -1, stdout: '', stderr: denied }
+    const cwd = repoCwd(project, repo)
+    if (typeof cwd !== 'string') return { code: -1, stdout: '', stderr: cwd.error }
+    try {
+      return await this.exec(project, args, cwd, timeoutMs, dest)
+    } catch (err) {
+      return { code: -1, stdout: '', stderr: errorMessage(err) }
+    }
+  }
+
+  private async exec(project: ProjectEntry, args: string[], cwd: string, timeoutMs: number, dest?: string): Promise<GlabRunResult> {
     const settings = this.getSettings()
     if (project.kind === 'ssh') {
       const server = settings.sshServers.find((entry) => entry.id === project.serverId)
       if (server === undefined) throw new Error(GLAB_NO_SSH)
+      if (dest !== undefined) return this.sshSave(server, args, cwd, dest, timeoutMs)
       const result = await getSshService().exec(server, buildBashCommand('glab', args), {
         cwd,
         login: true,
@@ -169,21 +241,61 @@ export class GitLabService {
       const distro = settings.wslDistro.trim() || (await listWslDistros())[0]
       if (distro === undefined) throw new Error(GLAB_NO_WSL)
       const wslCwd = await wslPathFor(distro, cwd)
-      return capture(
-        spawn('wsl.exe', buildWslSpawnArgs(distro, wslCwd, buildBashCommand('glab', args)), {
-          windowsHide: true,
-          stdio: ['ignore', 'pipe', 'pipe']
-        }),
-        timeoutMs
-      )
-    }
-    return capture(
-      spawn('glab', args, {
-        cwd,
+      const wslChild = spawn('wsl.exe', buildWslSpawnArgs(distro, wslCwd, buildBashCommand('glab', args)), {
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe']
-      }),
+      })
+      return dest !== undefined ? captureFile(wslChild, dest, timeoutMs) : capture(wslChild, timeoutMs)
+    }
+    const child = spawn('glab', args, {
+      cwd,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    return dest !== undefined ? captureFile(child, dest, timeoutMs) : capture(child, timeoutMs)
+  }
+
+  /** Zip lands in /tmp on the server, then on dest. The repo cwd is only where glab runs. */
+  private async sshSave(
+    server: Settings['sshServers'][number],
+    args: string[],
+    cwd: string,
+    dest: string,
+    timeoutMs: number
+  ): Promise<GlabRunResult> {
+    const ssh = getSshService()
+    const made = await ssh.exec(server, 'mktemp /tmp/piwright-artifact.XXXXXX', { cwd, login: true, timeoutMs: 15_000 })
+    if (made.timedOut) return { code: -1, stdout: '', stderr: 'glab timed out after 15s' }
+    const remote = made.stdout.trim()
+    if (made.code !== 0 || !/^\/tmp\/piwright-artifact\.[A-Za-z0-9]+$/.test(remote)) {
+      const stderr = made.stderr.trim()
+      return { code: made.code ?? -1, stdout: '', stderr: stderr.length > 0 ? stderr : 'mktemp failed' }
+    }
+    const ran = await ssh.exec(server, `${buildBashCommand('glab', args)} > ${shellQuote(remote)}`, {
+      cwd,
+      login: true,
       timeoutMs
-    )
+    })
+    const remove = async (): Promise<void> => {
+      await ssh.exec(server, `rm -f ${shellQuote(remote)}`, { login: true, timeoutMs: 15_000 }).catch(() => undefined)
+    }
+    if (ran.timedOut || (ran.code ?? -1) !== 0) {
+      await remove()
+      const note = ran.timedOut ? `glab timed out after ${Math.round(timeoutMs / 1000)}s` : ''
+      const stderr = ran.stderr.trim()
+      return { code: ran.code ?? -1, stdout: '', stderr: stderr.length > 0 ? stderr : note.length > 0 ? note : `glab exited with code ${ran.code ?? -1}` }
+    }
+    try {
+      const sftp = await ssh.sftp(server)
+      await new Promise<void>((resolve, reject) => {
+        sftp.fastGet(remote, dest, (err) => (err ? reject(err) : resolve()))
+      })
+    } catch (err) {
+      await remove()
+      await unlink(dest).catch(() => undefined)
+      return { code: -1, stdout: '', stderr: errorMessage(err) }
+    }
+    await remove()
+    return { code: 0, stdout: '', stderr: ran.stderr }
   }
 }
