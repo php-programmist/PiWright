@@ -74,7 +74,7 @@ function scriptedChild(output: { stdout?: string; stderr?: string; code?: number
   return child
 }
 
-function hangChild(): { kill: ReturnType<typeof vi.fn> } {
+function hangChild(): { stdout: unknown; stderr: unknown; kill: ReturnType<typeof vi.fn>; on: ReturnType<typeof vi.fn> } {
   const stream = (): { setEncoding: ReturnType<typeof vi.fn>; on: ReturnType<typeof vi.fn> } => ({
     setEncoding: vi.fn(),
     on: vi.fn()
