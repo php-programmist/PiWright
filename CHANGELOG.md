@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.11.0 (2026-12-08)
+
+### Added
+- Find in project files: Ctrl+Shift+F opens a bottom dock (case, whole word, regex, file mask) that skips dot-directories, `node_modules` and other build dirs, and caps matches, files read and time. A hit opens the file on that line; in markdown live preview the matching block flashes for 2s (the table row or list item, not the heading above). A magnifier on the lower right rail reopens the same query, and opening search or another bottom dock closes the others (9bb5752, c3efa8f, da26f7d, 2836d85, 6111be9, e955be9)
+- Kanban tools take an optional `project` folder (absolute or session-cwd-relative) so the agent can read and write another project's board. With `project` set and no boards, only `kanban_create_card` creates a Default board; other tools return an error and leave the catalog alone. `Board not found` includes the board name and id (9652bba, b4da1e0)
+- Kanban card modal header has an expand control that opens the card in its own tab and closes the modal (ee2e9c5)
+
+### Fix
+- Git: a push with no upstream previews only commits that are not already on any origin branch (or the nearest other local branch when origin has none), instead of the whole history, and an empty preview no longer disables Push for a branch cut from an already-pushed parent (46925f5)
+
 ## v0.10.1 (2026-12-07)
 
 ### Added
