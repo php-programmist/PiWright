@@ -2294,12 +2294,6 @@ pre.code-block {
   min-width: 0;
 }
 
-.tool-block.single[open] .tool-title {
-  overflow: visible;
-  text-overflow: clip;
-  white-space: normal;
-}
-
 .tool-block.single .tool-detail {
   flex-shrink: 0;
 }
