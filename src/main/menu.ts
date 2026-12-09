@@ -1,6 +1,6 @@
-/** Меню приложения: File → Настройки (открывает оверлей настроек в renderer) + Exit,
- *  дальше стандартные роли Edit/View/Window. Пересобирается при смене языка. */
-import { Menu } from 'electron'
+/** Меню приложения: File → Настройки + Exit, дальше Edit/View/Window.
+ *  На Windows и Linux строка скрыта — пункты остаются ради ускорителей. Пересобирается при смене языка. */
+import { BrowserWindow, Menu } from 'electron'
 import type { MenuItemConstructorOptions } from 'electron'
 import { APP_MENU_SETTINGS_CHANNEL, APP_MENU_STATS_CHANNEL, APP_MENU_BROWSER_ZOOM_CHANNEL, APP_MENU_BROWSER_DEVTOOLS_CHANNEL } from '../shared/ipc-contracts'
 import type { BrowserZoomAction, UiLanguage } from '../shared/ipc-contracts'
@@ -71,7 +71,17 @@ export function installAppMenu(getLang: () => UiLanguage, events: EventBroadcast
       { role: 'windowMenu' }
     ]
     Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+    concealAppMenuBar()
   }
   build()
   return build
+}
+
+/** autoHideMenuBar lets a lone Alt show the bar. Keep it false so accelerators stay and the bar does not. */
+export function concealAppMenuBar(): void {
+  if (process.platform === 'darwin') return
+  for (const win of BrowserWindow.getAllWindows()) {
+    win.autoHideMenuBar = false
+    win.setMenuBarVisibility(false)
+  }
 }

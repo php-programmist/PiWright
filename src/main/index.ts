@@ -7,7 +7,7 @@ import { attachIpcServer } from './ipc/ipc-server'
 import type { IpcHost } from './ipc/register'
 import { startAutoUpdater } from './updater'
 import { consumeUpdateInfo } from './update-state'
-import { installAppMenu } from './menu'
+import { concealAppMenuBar, installAppMenu } from './menu'
 import { loadWindowState, saveWindowState } from './window-state'
 import { appendCrashLog, crashDialogPlan, isRecoverableCrash, readSandboxOverride, writeSandboxOverride } from './crash-recovery'
 
@@ -71,6 +71,7 @@ function createWindow(bg: string, lang: () => 'en' | 'ru'): void {
       ...(smokeMode ? { backgroundThrottling: false } : {})
     }
   })
+  concealAppMenuBar()
   const showCrashDialog = (reason: string, exitCode: number): void => {
     const userDataDir = app.getPath('userData')
     const sandboxDisabled = readSandboxOverride(userDataDir) !== null
