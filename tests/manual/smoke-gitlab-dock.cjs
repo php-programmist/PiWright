@@ -36,12 +36,13 @@ function fail(message) {
       width: box?.width ?? 0,
       height: box?.height ?? 0,
       viewBox: svg?.getAttribute("viewBox") ?? "",
-      stroke: svg?.getAttribute("stroke") ?? svg?.querySelector("[stroke]")?.getAttribute("stroke") ?? ""
+      fill: svg?.querySelector("path")?.getAttribute("fill") ?? "",
+      d: svg?.querySelector("path")?.getAttribute("d") ?? ""
     };
   });
   if (!icon.afterFind || !icon.beforeGitLog) fail(`icon position ${JSON.stringify(icon)}`);
   if (icon.width !== 18 || icon.height !== 18 || icon.viewBox !== "0 0 16 16") fail(`icon box ${JSON.stringify(icon)}`);
-  if (icon.stroke !== "currentColor") fail(`icon stroke ${icon.stroke}`);
+  if (icon.fill !== "currentColor" || !icon.d.startsWith("M23.955")) fail(`icon mark ${JSON.stringify(icon)}`);
 
   await page.click('[data-testid="gitlab-toggle"]');
   await page.waitForSelector('[data-testid="gitlab-dock"]');
