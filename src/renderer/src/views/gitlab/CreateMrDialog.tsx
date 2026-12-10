@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ProjectEntry } from '../../../../shared/ipc-contracts'
 import { branchArg } from '../../../../shared/gitlab-mr'
 import { useT } from '../../lib/i18n'
@@ -36,6 +36,7 @@ function CreateMrBox({ dialog }: { dialog: DialogValue }): React.JSX.Element {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [hint, setHint] = useState<string | null>(null)
+  const titleTouched = useRef(false)
 
   const repoArg = dialog.repo.length > 0 ? dialog.repo : undefined
   const repoLabel =
@@ -74,6 +75,22 @@ function CreateMrBox({ dialog }: { dialog: DialogValue }): React.JSX.Element {
       alive = false
     }
   }, [dialog.project, repoArg])
+
+  useEffect(() => {
+    if (!ready || source === null || target.length === 0 || titleTouched.current) return
+    let alive = true
+    void (async () => {
+      const result = await window.piwright
+        .gitFirstCommitSubject(dialog.project, source, target, repoArg)
+        .catch(() => null)
+      if (!alive || titleTouched.current || result === null || !result.ok || result.subject === null) return
+      const subject = result.subject
+      setTitle((current) => (current.length === 0 ? subject : current))
+    })()
+    return () => {
+      alive = false
+    }
+  }, [ready, source, target, dialog.project, repoArg])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
@@ -164,7 +181,10 @@ function CreateMrBox({ dialog }: { dialog: DialogValue }): React.JSX.Element {
             value={title}
             disabled={!ready || busy}
             data-testid="gitlab-create-title-input"
-            onChange={(event) => setTitle(event.target.value)}
+            onChange={(event) => {
+              titleTouched.current = true
+              setTitle(event.target.value)
+            }}
           />
         </label>
         <label className="gitlab-create-field">

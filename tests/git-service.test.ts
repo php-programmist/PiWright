@@ -284,6 +284,20 @@ describe('GitService against a real repository', () => {
       rmSync(notARepo, { recursive: true, force: true })
     }
   })
+
+  it('firstCommitSubject returns the oldest commit reachable from source but not target', async () => {
+    run('git checkout -q -b mr-src')
+    try {
+      run('git commit -q --allow-empty -m older-subject')
+      run('git commit -q --allow-empty -m newer-subject')
+      expect(await git.firstCommitSubject(project, 'mr-src', 'main')).toMatchObject({ ok: true, subject: 'older-subject' })
+      expect((await git.firstCommitSubject(project, 'mr-src', 'mr-src')).subject).toBeNull()
+      expect((await git.firstCommitSubject(project, '-bad', 'main')).ok).toBe(false)
+    } finally {
+      run('git checkout -q main')
+      run('git branch -q -D mr-src')
+    }
+  })
 })
 
 describe('GitService commit history', () => {

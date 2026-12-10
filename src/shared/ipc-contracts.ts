@@ -658,6 +658,10 @@ export interface GitCommitFileDiffResult extends GitOpResult {
   modified: string
 }
 
+export interface GitFirstCommitSubjectResult extends GitOpResult {
+  subject: string | null
+}
+
 export interface GitMessageResult extends GitOpResult {
   message: string
 }
@@ -1804,6 +1808,8 @@ export interface PiWrightApi {
   /** Коммиты и теги, которые уйдут при push ветки (без branch — HEAD). */
   gitPushPreview(project: ProjectEntry, branch?: string, repo?: string): Promise<GitPushPreviewResult>
   gitLog(project: ProjectEntry, page?: number, filter?: GitLogFilter): Promise<GitLogResult>
+  /** Тема самого старого коммита, достижимого из source, но не из target; null — диапазон пуст или ошибка. */
+  gitFirstCommitSubject(project: ProjectEntry, source: string, target: string, repo?: string): Promise<GitFirstCommitSubjectResult>
   /** Репозитории проекта: сам проект (если корень — репозиторий) + вложенные (для селектора репо и фильтра истории). */
   gitRepos(project: ProjectEntry): Promise<GitReposResult>
   /** Список изменённых файлов коммита (diff против первого родителя); repo — вложенный репозиторий. */
@@ -2115,6 +2121,7 @@ export const GIT_PULL_BRANCH_CHANNEL = 'git:pull-branch'
 export const GIT_BRANCH_SYNC_CHANNEL = 'git:branch-sync'
 export const GIT_FETCH_CHANNEL = 'git:fetch'
 export const GIT_LOG_CHANNEL = 'git:log'
+export const GIT_FIRST_COMMIT_SUBJECT_CHANNEL = 'git:first-commit-subject'
 export const GIT_REPOS_CHANNEL = 'git:repos'
 export const GIT_COMMIT_FILES_CHANNEL = 'git:commit-files'
 export const GIT_COMMIT_FILE_DIFF_CHANNEL = 'git:commit-file-diff'

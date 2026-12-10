@@ -18,6 +18,7 @@ import type {
   GitConflictStateResult,
   GitFileDiffResult,
   GitFileEntry,
+  GitFirstCommitSubjectResult,
   GitLogFilter,
   GitLogResult,
   GitMessageResult,
@@ -35,6 +36,7 @@ import type {
   WorktreeRemoveResult
 } from '../../shared/ipc-contracts'
 import { PiConnection } from '../pi/connection'
+import { branchArg, firstCommitSubject } from '../../shared/gitlab-mr'
 import { obj, str } from '../pi/event-translator'
 import { createPiBackend } from '../pi/backends/factory'
 import { buildBashCommand, buildWslSpawnArgs, buildWslUncPath, shellQuote, stripWslUncPrefix } from '../pi/backends/shell'
@@ -467,6 +469,21 @@ export class GitService {
     const result = await this.run(project, ['log', '-1', '--pretty=%B'], GIT_TIMEOUT_MS, this.repoCwd(project, repo))
     if (result.code !== 0) return { ok: false, error: errorOf(result, ['log']), message: '' }
     return { ok: true, error: null, message: result.stdout.replace(/\n+$/, '') }
+  }
+
+  async firstCommitSubject(project: ProjectEntry, source: string, target: string, repo?: string): Promise<GitFirstCommitSubjectResult> {
+    const src = branchArg(source)
+    const dst = branchArg(target)
+    if (src === null || dst === null) return { ok: false, error: 'Invalid branch name', subject: null }
+    const cwd = this.repoCwd(project, repo)
+    const range = await this.run(project, ['rev-list', '--reverse', src, '--not', dst], GIT_TIMEOUT_MS, cwd)
+    if (range.code !== 0) return { ok: false, error: errorOf(range, ['rev-list']), subject: null }
+    const hash = (range.stdout.split('\n')[0] ?? '').trim()
+    if (hash.length === 0) return { ok: true, error: null, subject: null }
+    if (!/^[0-9a-f]{40}$/i.test(hash)) return { ok: false, error: 'Invalid commit hash', subject: null }
+    const log = await this.run(project, ['log', '-1', '--pretty=format:%s', hash], GIT_TIMEOUT_MS, cwd)
+    if (log.code !== 0) return { ok: false, error: errorOf(log, ['log']), subject: null }
+    return { ok: true, error: null, subject: firstCommitSubject([{ subject: log.stdout }]) }
   }
 
   async push(project: ProjectEntry, repo?: string, tags: string[] = [], tagsOnly = false): Promise<GitOpResult> {

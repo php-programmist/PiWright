@@ -57,6 +57,7 @@ import {
   GIT_FILE_DIFF_CHANNEL,
   GIT_GENERATE_MESSAGE_CHANNEL,
   GIT_LOG_CHANNEL,
+  GIT_FIRST_COMMIT_SUBJECT_CHANNEL,
   GIT_PUSH_PREVIEW_CHANNEL,
   GIT_REPOS_CHANNEL,
   GIT_PULL_BRANCH_CHANNEL,
@@ -432,6 +433,8 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     gitBranchSync: (project, repo) => invoke(GIT_BRANCH_SYNC_CHANNEL, project, repo ?? null),
     gitFetch: (project, repo) => invoke(GIT_FETCH_CHANNEL, project, repo ?? null),
     gitLog: (project, page, filter) => invoke(GIT_LOG_CHANNEL, project, page ?? 0, filter ?? null),
+    gitFirstCommitSubject: (project, source, target, repo) =>
+      invoke(GIT_FIRST_COMMIT_SUBJECT_CHANNEL, project, source, target, repo ?? null),
     gitRepos: (project) => invoke(GIT_REPOS_CHANNEL, project),
     gitCommitFiles: (project, hash, repo) => invoke(GIT_COMMIT_FILES_CHANNEL, project, hash, repo ?? null),
     gitCommitFileDiff: (project, hash, path, repo) =>

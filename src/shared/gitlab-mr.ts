@@ -129,6 +129,16 @@ export function branchArg(value: string): string | null {
   return text
 }
 
+/** Newest-first subjects → the oldest usable MR title, or null. */
+export function firstCommitSubject(entries: readonly { subject: string }[]): string | null {
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const subject = (entries[i]!.subject.split(/\r?\n/)[0] ?? '').trim()
+    if (subject.length === 0) continue
+    return subject.length > 255 ? subject.slice(0, 255) : subject
+  }
+  return null
+}
+
 export function parseCreateMrOptions(value: unknown): GitLabMrCreateOptions | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null
   const row = value as Record<string, unknown>

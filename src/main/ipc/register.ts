@@ -61,6 +61,7 @@ import {
   GIT_FILE_DIFF_CHANNEL,
   GIT_GENERATE_MESSAGE_CHANNEL,
   GIT_LOG_CHANNEL,
+  GIT_FIRST_COMMIT_SUBJECT_CHANNEL,
   GIT_REPOS_CHANNEL,
   GIT_COMMIT_FILES_CHANNEL,
   GIT_COMMIT_FILE_DIFF_CHANNEL,
@@ -1606,6 +1607,16 @@ export function registerIpc(
     if (!isProjectEntry(project)) return { ok: false, error: 'Invalid project', entries: [], hasMore: false }
     const parsed = parseLogFilter(filter)
     return git.log(project, typeof page === 'number' && Number.isInteger(page) && page >= 0 ? page : 0, parsed)
+  })
+
+  router.handle(GIT_FIRST_COMMIT_SUBJECT_CHANNEL, async (project: unknown, source: unknown, target: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return { ok: false, error: 'Invalid project', subject: null }
+    return git.firstCommitSubject(
+      project,
+      typeof source === 'string' ? source : '',
+      typeof target === 'string' ? target : '',
+      parseRepo(repo)
+    )
   })
 
   router.handle(GIT_REPOS_CHANNEL, async (project: unknown) => {

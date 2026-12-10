@@ -2,7 +2,7 @@
    Compiles fake-glab.cs into a temp glab.exe and puts it first on PATH.
    electron . --smoke --remote-debugging-port=9355 --user-data-dir=<tmp> */
 const { spawn, execFileSync } = require('node:child_process')
-const { mkdtempSync } = require('node:fs')
+const { mkdtempSync, writeFileSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join } = require('node:path')
 const http = require('node:http')
@@ -13,7 +13,24 @@ const PORT = Number(process.env.SMOKE_CDP_PORT || 9355)
 const CDP = `http://localhost:${PORT}`
 const userData = mkdtempSync(join(tmpdir(), 'piwright-create-mr-'))
 const fakeDir = mkdtempSync(join(tmpdir(), 'piwright-fake-glab-'))
-const PROJECT = { kind: 'native', dir: 'D:/Projects/piwright', name: 'piwright' }
+const repoDir = mkdtempSync(join(tmpdir(), 'piwright-mr-title-repo-'))
+const PROJECT = { kind: 'native', dir: repoDir, name: 'mr-title' }
+
+function git(args) {
+  execFileSync('git', args, { cwd: repoDir, stdio: 'pipe' })
+}
+
+function seedRepo() {
+  git(['init', '-q', '-b', 'main'])
+  git(['config', 'user.email', 'test@test'])
+  git(['config', 'user.name', 'test'])
+  writeFileSync(join(repoDir, 'a.txt'), 'hello')
+  git(['add', '.'])
+  git(['commit', '-q', '-m', 'init'])
+  git(['checkout', '-q', '-b', 'mr-src'])
+  git(['commit', '-q', '--allow-empty', '-m', 'older-subject'])
+  git(['commit', '-q', '--allow-empty', '-m', 'newer-subject'])
+}
 
 function fail(message) {
   console.error('FAIL', message)
@@ -103,6 +120,7 @@ async function appPage(browser) {
 }
 
 async function main() {
+  seedRepo()
   compileFakeGlab()
   killSmokeElectron()
   const proc = await launchApp()
@@ -141,7 +159,15 @@ async function main() {
     await page.waitForFunction(() => {
       const source = document.querySelector('[data-testid="gitlab-create-source"]')
       const target = document.querySelector('[data-testid="gitlab-create-target"]')
-      return source instanceof HTMLInputElement && source.value.length > 0 && target instanceof HTMLSelectElement && target.value === 'main'
+      const title = document.querySelector('[data-testid="gitlab-create-title-input"]')
+      return (
+        source instanceof HTMLInputElement &&
+        source.value === 'mr-src' &&
+        target instanceof HTMLSelectElement &&
+        target.value === 'main' &&
+        title instanceof HTMLInputElement &&
+        title.value === 'older-subject'
+      )
     }, null, { timeout: 20000 })
 
     const opened = await page.evaluate(() => {
@@ -161,6 +187,9 @@ async function main() {
         tabs: document.querySelectorAll('.tab.gitlab-mr').length,
         readOnly: source instanceof HTMLInputElement && source.readOnly,
         draft: draft instanceof HTMLInputElement && draft.checked,
+        title: document.querySelector('[data-testid="gitlab-create-title-input"]') instanceof HTMLInputElement
+          ? document.querySelector('[data-testid="gitlab-create-title-input"]').value
+          : '',
         submitDisabled: submit instanceof HTMLButtonElement && submit.disabled,
         sticksOut,
         scroll: box ? box.scrollWidth > box.clientWidth + 1 : true
@@ -169,7 +198,15 @@ async function main() {
     if (opened.tabs !== 1) fail(`create opened a tab ${JSON.stringify(opened)}`)
     if (!opened.readOnly) fail('source branch is editable')
     if (opened.draft) fail('draft defaults to checked')
-    if (!opened.submitDisabled) fail('submit enabled with empty title')
+    if (opened.title !== 'older-subject') fail(`title ${opened.title}`)
+    if (opened.submitDisabled) fail('submit disabled after autofill')
+    await page.selectOption('[data-testid="gitlab-create-target"]', 'mr-src')
+    await sleep(500)
+    const kept = await page.evaluate(() => {
+      const title = document.querySelector('[data-testid="gitlab-create-title-input"]')
+      return title instanceof HTMLInputElement ? title.value : ''
+    })
+    if (kept !== 'older-subject') fail(`target change rewrote title ${kept}`)
     if (opened.sticksOut || opened.scroll) fail(`dialog overflow ${JSON.stringify(opened)}`)
 
     await page.fill('[data-testid="gitlab-create-title-input"]', 'fail')

@@ -15,6 +15,7 @@ import {
   parseRepoDefaultBranch,
   parseUnifiedDiff,
   pipelineAwaitsChecks,
+  firstCommitSubject,
   viewMrArgs
 } from '../src/shared/gitlab-mr'
 import {
@@ -364,5 +365,30 @@ describe('gitlab mr tab identity', () => {
     expect(entry?.tabs).toHaveLength(2)
     expect(tabId({ kind: 'diff', path: 'src/a.ts', iid: 4, repo: 'web' })).toBe('diff\u0000web\u00004\u0000src/a.ts')
     expect(entry?.activeId).toBe('diff\u0000web\u00004\u0000src/a.ts')
+  })
+})
+
+describe('firstCommitSubject', () => {
+  it('returns the subject of the oldest entry of a newest-first list', () => {
+    expect(firstCommitSubject([{ subject: 'new' }, { subject: 'old' }])).toBe('old')
+  })
+
+  it('skips empty and whitespace-only subjects at the end', () => {
+    expect(firstCommitSubject([{ subject: 'real' }, { subject: '  ' }, { subject: '' }])).toBe('real')
+  })
+
+  it('collapses a multiline subject to its first line', () => {
+    expect(firstCommitSubject([{ subject: 'fix: thing\n\nbody line' }])).toBe('fix: thing')
+    expect(firstCommitSubject([{ subject: 'a\r\nb' }])).toBe('a')
+  })
+
+  it('truncates to 255 characters', () => {
+    const result = firstCommitSubject([{ subject: 'x'.repeat(300) }])
+    expect(result).toHaveLength(255)
+  })
+
+  it('returns null for an empty list or an all-blank list', () => {
+    expect(firstCommitSubject([])).toBeNull()
+    expect(firstCommitSubject([{ subject: '' }, { subject: '   ' }])).toBeNull()
   })
 })
