@@ -109,7 +109,7 @@ export function mergeNotifications(value: unknown): NotificationSettings {
   const raw = value as Record<string, unknown>
   if (raw['sounds'] !== null && typeof raw['sounds'] === 'object' && !Array.isArray(raw['sounds'])) {
     const sounds = raw['sounds'] as Record<string, unknown>
-    for (const key of ['completion', 'await', 'error'] as const) {
+    for (const key of ['completion', 'await', 'error', 'pipelineSuccess', 'pipelineFailure'] as const) {
       if (typeof sounds[key] === 'string') out.sounds[key] = sounds[key]
     }
   }

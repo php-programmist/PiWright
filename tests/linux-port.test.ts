@@ -147,6 +147,8 @@ describe('default sounds', () => {
       const paths = defaultSoundPaths('/opt/piwright/resources')
       expect(paths['completion']).toBe('/opt/piwright/resources/sounds/notify-complete.wav')
       expect(paths['error']).toContain('notify-error.wav')
+      expect(paths['pipelineSuccess']).toMatch(/notify-complete\.wav$/)
+      expect(paths['pipelineFailure']).toMatch(/notify-error\.wav$/)
     })
   })
 

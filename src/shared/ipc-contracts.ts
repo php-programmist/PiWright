@@ -317,6 +317,8 @@ export interface NotificationSounds {
   completion: string
   await: string
   error: string
+  pipelineSuccess: string
+  pipelineFailure: string
 }
 
 export interface NotificationSettings {

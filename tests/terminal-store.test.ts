@@ -57,7 +57,7 @@ const baseSettings: Settings = {
   lastThinkingLevel: null,
   thinkingLevelByModel: {},
   notifications: {
-    sounds: { completion: '', await: '', error: '' },
+    sounds: { completion: '', await: '', error: '', pipelineSuccess: '', pipelineFailure: '' },
     telegram: { chatId: '', events: { turnEnd: true, permission: true, question: true, error: true, loopEnd: false } },
     remote: { enabled: false, port: 7690, staticPin: '' },
     backgroundGraceMinutes: 10

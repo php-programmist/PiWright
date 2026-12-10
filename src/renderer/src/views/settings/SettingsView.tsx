@@ -290,7 +290,13 @@ function SettingsForm({ settings, project, onClose }: { settings: Settings; proj
               {draft.kanbanEnabled && <KanbanThemeSection draft={draft} update={update} />}
             </>
           )}
-          {tab === 'notifications' && <NotificationsTab draft={draft} update={update} />}
+          {tab === 'notifications' && (
+            <NotificationsTab
+              draft={draft}
+              update={update}
+              gitlabSounds={draft.gitlabEnabled || Object.values(draft.projectAdvanced).some((override) => override.gitlabEnabled === true)}
+            />
+          )}
           {tab === 'models' && <ModelsTab />}
           {tab === 'advanced' && (
             <AdvancedFeatures
@@ -749,10 +755,12 @@ function remoteStartErrorText(code: string, port: number, t: TFunc): string {
 
 function NotificationsTab({
   draft,
-  update
+  update,
+  gitlabSounds
 }: {
   draft: Settings
   update: (patch: Partial<Settings>) => void
+  gitlabSounds: boolean
 }): React.JSX.Element {
   const [tokenConfigured, setTokenConfigured] = useState(false)
   const [tokenInput, setTokenInput] = useState('')
@@ -777,6 +785,32 @@ function NotificationsTab({
     else if (!res.ok && res.error !== null) window.alert(res.error)
   }
 
+  const soundField = (key: keyof NotificationSounds, label: string): React.JSX.Element => (
+    <label key={key}>
+      {t(label)}
+      <span className="sound-row">
+        <input
+          value={sounds[key]}
+          placeholder={t('empty = off (wav / aif / aiff / au)')}
+          onChange={(e) => updateSounds({ [key]: e.target.value })}
+        />
+        <button className="ghost" title={t('Choose audio file')} onClick={() => void browseSound(key)}>
+          …
+        </button>
+        <button
+          className="ghost"
+          title={t('Play sound')}
+          disabled={sounds[key].trim().length === 0}
+          onClick={() => previewSound(sounds[key])}
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden style={{ display: 'block' }}>
+            <path d="M8 5v14l11-7z" />
+          </svg>
+        </button>
+      </span>
+    </label>
+  )
+
   const saveToken = async (): Promise<void> => {
     const res = await window.piwright.setTelegramToken(tokenInput)
     if (res.ok) {
@@ -796,32 +830,15 @@ function NotificationsTab({
     <>
       <section className="settings-section">
         <h3>{t('Sounds')}</h3>
-        {SOUND_FIELDS.map(({ key, key2 }) => (
-          <label key={key}>
-            {t(key2)}
-            <span className="sound-row">
-              <input
-                value={sounds[key]}
-                placeholder={t('empty = off (wav / aif / aiff / au)')}
-                onChange={(e) => updateSounds({ [key]: e.target.value })}
-              />
-              <button className="ghost" title={t('Choose audio file')} onClick={() => void browseSound(key)}>
-                …
-              </button>
-              <button
-                className="ghost"
-                title={t('Play sound')}
-                disabled={sounds[key].trim().length === 0}
-                onClick={() => previewSound(sounds[key])}
-              >
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden style={{ display: 'block' }}>
-                  <path d="M8 5v14l11-7z" />
-                </svg>
-              </button>
-            </span>
-          </label>
-        ))}
+        {SOUND_FIELDS.map(({ key, key2 }) => soundField(key, key2))}
       </section>
+      {gitlabSounds && (
+        <section className="settings-section">
+          <h3>{t('GitLab')}</h3>
+          {soundField('pipelineSuccess', 'Pipeline succeeded')}
+          {soundField('pipelineFailure', 'Pipeline failed')}
+        </section>
+      )}
       <section className="settings-section">
         <h3>Telegram</h3>
         <label>

@@ -810,6 +810,8 @@ const RU: Record<string, string> = {
   'empty = off (wav / aif / aiff / au)': 'Пусто = выкл (wav / aif / aiff / au)',
   'Choose audio file': 'Выбрать аудиофайл',
   'Play sound': 'Проиграть звук',
+  'Pipeline succeeded': 'Пайплайн успешен',
+  'Pipeline failed': 'Пайплайн упал',
   'Bot token': 'Токен бота',
   'Token saved — type to replace': 'Токен сохранён — введите новый',
   'Asks permission (confirm)': 'Запрашивает разрешение (confirm)',

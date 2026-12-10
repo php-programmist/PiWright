@@ -42,6 +42,12 @@ describe('mergeNotifications', () => {
     expect(merged.remote.enabled).toBe(true)
     expect(merged.remote.port).toBe(7690)
   })
+
+  it('partial sounds keep defaults for pipeline keys, string override is kept', () => {
+    const merged = mergeNotifications({ sounds: { completion: 'C:\\x.wav', pipelineSuccess: 'C:\\ok.wav' } })
+    expect(merged.sounds.pipelineSuccess).toBe('C:\\ok.wav')
+    expect(merged.sounds.pipelineFailure).toBe(DEFAULT_SETTINGS.notifications.sounds.pipelineFailure)
+  })
 })
 
 describe('telegramMessage', () => {
