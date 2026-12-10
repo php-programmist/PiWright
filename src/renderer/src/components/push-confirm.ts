@@ -1,7 +1,9 @@
 export function canConfirmPush(
-  preview: { ok: boolean; upstream: string | null; commits: readonly unknown[] } | null,
-  busy: boolean
+  preview: { ok: boolean; upstream: string | null; commits: readonly unknown[]; tags?: readonly unknown[] } | null,
+  busy: boolean,
+  pushTags = false
 ): boolean {
   if (preview === null || !preview.ok || busy) return false
-  return preview.commits.length > 0 || preview.upstream === null
+  if (preview.commits.length > 0 || preview.upstream === null) return true
+  return pushTags && (preview.tags?.length ?? 0) > 0
 }

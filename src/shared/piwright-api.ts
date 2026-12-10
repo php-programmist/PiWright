@@ -421,11 +421,12 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     gitCommit: (project, message, amend, repo) =>
       invoke(GIT_COMMIT_CHANNEL, project, message, amend ?? false, repo ?? null),
     gitHeadMessage: (project, repo) => invoke(GIT_HEAD_MESSAGE_CHANNEL, project, repo ?? null),
-    gitPush: (project, repo, tags) => invoke(GIT_PUSH_CHANNEL, project, repo ?? null, tags ?? null),
+    gitPush: (project, repo, tags, tagsOnly) =>
+      invoke(GIT_PUSH_CHANNEL, project, repo ?? null, tags ?? null, ...(tagsOnly ? [true] : [])),
     gitPushPreview: (project, branch, repo) =>
       invoke(GIT_PUSH_PREVIEW_CHANNEL, project, branch ?? null, repo ?? null),
-    gitPushBranch: (project, branch, forceWithLease, repo, tags) =>
-      invoke(GIT_PUSH_BRANCH_CHANNEL, project, branch, forceWithLease, repo ?? null, tags ?? null),
+    gitPushBranch: (project, branch, forceWithLease, repo, tags, tagsOnly) =>
+      invoke(GIT_PUSH_BRANCH_CHANNEL, project, branch, forceWithLease, repo ?? null, tags ?? null, ...(tagsOnly ? [true] : [])),
     gitPullBranch: (project, branch, mode, repo) =>
       invoke(GIT_PULL_BRANCH_CHANNEL, project, branch, mode, repo ?? null),
     gitBranchSync: (project, repo) => invoke(GIT_BRANCH_SYNC_CHANNEL, project, repo ?? null),

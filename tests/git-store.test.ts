@@ -121,7 +121,7 @@ describe('git store repository selection', () => {
       forceWithLease: false
     })
     await useGitStore.getState().confirmPush(['v1'])
-    expect(pushes).toEqual([['branch', project, 'dev', false, 'spec', ['v1']]])
+    expect(pushes).toEqual([['branch', project, 'dev', false, 'spec', ['v1'], false]])
     expect(useGitStore.getState().pushDialog).toBeNull()
 
     await useGitStore.getState().pushBranch(project, 'other', true)

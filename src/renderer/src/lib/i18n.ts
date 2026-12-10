@@ -320,6 +320,7 @@ const RU: Record<string, string> = {
     'Force push (lease) может перезаписать коммиты на remote.',
   'Nothing to push': 'Нечего отправлять',
   'No tags on these commits': 'На этих коммитах нет тегов',
+  'No local tags to push': 'Нет локальных тегов для отправки',
   'Tags': 'Теги',
   'Push these tags': 'Отправить эти теги',
   '{branch} → {upstream}': '{branch} → {upstream}',

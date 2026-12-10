@@ -112,6 +112,23 @@ function branchRank(name: string): number {
   return 2
 }
 
+function remoteName(upstream: string): string {
+  const slash = upstream.indexOf('/')
+  return slash > 0 ? upstream.slice(0, slash) : 'origin'
+}
+
+function remoteTagNames(stdout: string): Set<string> {
+  const names = new Set<string>()
+  for (const line of stdout.split('\n')) {
+    const tab = line.indexOf('\t')
+    if (tab < 0) continue
+    let ref = line.slice(tab + 1).trim()
+    if (ref.endsWith('^{}')) ref = ref.slice(0, -3)
+    if (ref.startsWith('refs/tags/')) names.add(ref.slice('refs/tags/'.length))
+  }
+  return names
+}
+
 function parsePushTags(stdout: string): GitPushTag[] {
   const tags: GitPushTag[] = []
   const seen = new Set<string>()
@@ -452,13 +469,17 @@ export class GitService {
     return { ok: true, error: null, message: result.stdout.replace(/\n+$/, '') }
   }
 
-  async push(project: ProjectEntry, repo?: string, tags: string[] = []): Promise<GitOpResult> {
+  async push(project: ProjectEntry, repo?: string, tags: string[] = [], tagsOnly = false): Promise<GitOpResult> {
     const cwd = this.repoCwd(project, repo)
     const specs = tagRefspecs(tags)
     if (!Array.isArray(specs)) return { ok: false, error: specs.error }
     const upstream = await this.run(project, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], GIT_TIMEOUT_MS, cwd)
     let args: string[]
-    if (specs.length === 0) {
+    if (tagsOnly) {
+      if (specs.length === 0) return { ok: false, error: 'No tags to push' }
+      const remote = upstream.code === 0 ? remoteName(upstream.stdout.trim()) : 'origin'
+      args = ['push', remote, ...specs]
+    } else if (specs.length === 0) {
       args = upstream.code === 0 ? ['push'] : ['push', '-u', 'origin', 'HEAD']
     } else if (upstream.code === 0) {
       const full = upstream.stdout.trim()
@@ -520,8 +541,36 @@ export class GitService {
     return best?.name ?? null
   }
 
+  /** Локальные теги, имени которых нет на remote. Ошибка сети — пустой список, preview не падает. */
+  private async tagsMissingOnRemote(project: ProjectEntry, cwd: string, remote: string): Promise<GitPushTag[]> {
+    const local = await this.run(
+      project,
+      ['for-each-ref', '--format=%(refname:short)%00%(objectname)', 'refs/tags'],
+      GIT_TIMEOUT_MS,
+      cwd
+    )
+    if (local.code !== 0) return []
+    const remoteList = await this.run(project, ['ls-remote', '--tags', remote], FETCH_TIMEOUT_MS, cwd)
+    if (remoteList.code !== 0) return []
+    const onRemote = remoteTagNames(remoteList.stdout)
+    const tags: GitPushTag[] = []
+    for (const line of local.stdout.split('\n')) {
+      const trimmed = line.trim()
+      if (trimmed.length === 0) continue
+      const sep = trimmed.indexOf('\0')
+      if (sep <= 0) continue
+      const name = trimmed.slice(0, sep).trim()
+      const hash = trimmed.slice(sep + 1).trim()
+      if (hash.length === 0 || onRemote.has(name) || !isSafeTagName(name)) continue
+      tags.push({ name, hash })
+    }
+    tags.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    return tags
+  }
+
   /** Коммиты и теги, которые уйдут при push `branch` (или HEAD). С upstream — `@{u}..ветка`.
-   *  Без upstream — `revsWithoutUpstream`. Строки коммитов обрезаны до 100. */
+   *  Без upstream — `revsWithoutUpstream`. Строки коммитов обрезаны до 100.
+   *  Коммитов нет и upstream есть — локальные теги, которых нет на remote. */
   async pushPreview(project: ProjectEntry, branch?: string, repo?: string): Promise<GitPushPreviewResult> {
     const empty = { commits: [] as GitPushCommit[], tags: [] as GitPushTag[], upstream: null, commitCount: 0 }
     const name = branch?.trim() ?? ''
@@ -553,25 +602,31 @@ export class GitService {
     if (log.code !== 0) return { ok: false, error: errorOf(log, ['log']), ...empty }
     const commits = parseLogRich(log.stdout).map(({ hash, subject, author, date }) => ({ hash, subject, author, date }))
     const parsedCount = count.code === 0 ? Number.parseInt(count.stdout.trim(), 10) : commits.length
+    const commitCount = Number.isFinite(parsedCount) ? parsedCount : commits.length
+    let tags = deco.code === 0 ? parsePushTags(deco.stdout) : []
+    if (hasUpstream && commitCount === 0 && commits.length === 0) {
+      tags = await this.tagsMissingOnRemote(project, cwd, remoteName(upstreamName))
+    }
     return {
       ok: true,
       error: null,
       commits,
-      tags: deco.code === 0 ? parsePushTags(deco.stdout) : [],
+      tags,
       upstream: hasUpstream ? upstreamName : null,
-      commitCount: Number.isFinite(parsedCount) ? parsedCount : commits.length
+      commitCount
     }
   }
 
   /** Push конкретной ветки: с upstream — `push <remote> <branch>:<leaf>`, без — `push -u origin <branch>`.
    *  Работает и для не текущей ветки. `tags` — дополнительные refspec тегов; force-with-lease
-   *  тогда только на ветку, чтобы не перезаписать теги. */
+   *  тогда только на ветку, чтобы не перезаписать теги. `tagsOnly` — только теги, ветку не двигает. */
   async pushBranch(
     project: ProjectEntry,
     branch: string,
     forceWithLease: boolean,
     repo?: string,
-    tags: string[] = []
+    tags: string[] = [],
+    tagsOnly = false
   ): Promise<GitOpResult> {
     const name = branch.trim()
     if (name.length === 0 || /\s/.test(name)) return { ok: false, error: 'Invalid branch name' }
@@ -585,7 +640,11 @@ export class GitService {
       cwd
     )
     let args: string[]
-    if (upstream.code === 0) {
+    if (tagsOnly) {
+      if (specs.length === 0) return { ok: false, error: 'No tags to push' }
+      const remote = upstream.code === 0 ? remoteName(upstream.stdout.trim()) : 'origin'
+      args = ['push', remote, ...specs]
+    } else if (upstream.code === 0) {
       const full = upstream.stdout.trim()
       const slash = full.indexOf('/')
       const remote = slash > 0 ? full.slice(0, slash) : 'origin'

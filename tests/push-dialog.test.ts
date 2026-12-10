@@ -21,4 +21,11 @@ describe('canConfirmPush', () => {
     expect(canConfirmPush(null, false)).toBe(false)
     expect(canConfirmPush({ ...empty, ok: false }, false)).toBe(false)
   })
+
+  it('enables a tags-only push only when the user opts in and a tag is listed', () => {
+    const current = { ok: true, upstream: 'origin/main', commits: [] as unknown[], tags: [{ name: 'v1' }] }
+    expect(canConfirmPush(current, false, false)).toBe(false)
+    expect(canConfirmPush(current, false, true)).toBe(true)
+    expect(canConfirmPush({ ...current, tags: [] }, false, true)).toBe(false)
+  })
 })

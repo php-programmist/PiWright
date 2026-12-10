@@ -146,8 +146,25 @@ async function main() {
   )
   const hint = (await page.locator('.push-dialog').innerText()).replace(/\s+/g, ' ')
   check('empty dialog stays open', hint.includes('Nothing to push'), hint.slice(0, 240))
-  check('empty push disabled', await page.locator('.push-dialog button.primary').isDisabled())
+  check('empty dialog lists local tag missing on remote', hint.includes('v-old'), hint.slice(0, 240))
+  check('empty push disabled until tags are checked', await page.locator('.push-dialog button.primary').isDisabled())
+  await page.locator('.push-dialog-check input').check()
+  check('tags-only push enabled', (await page.locator('.push-dialog button.primary').isDisabled()) === false)
   await page.screenshot({ path: 'tests/manual/out-push-dialog-empty.png' })
+  const tip = git('rev-parse HEAD').trim()
+  await page.locator('.push-dialog button.primary').click()
+  await page.waitForSelector('.push-dialog', { state: 'detached', timeout: 20000 })
+  const tagsOnlyRemote = git('ls-remote --tags origin')
+  check('tags-only push sent v-old', tagsOnlyRemote.includes('refs/tags/v-old'), tagsOnlyRemote.trim())
+  check('tags-only push left the branch', git('rev-parse HEAD').trim() === tip && ahead() === '0')
+  await page.keyboard.press('Control+Shift+K')
+  await page.waitForFunction(
+    () => (document.querySelector('.push-dialog')?.textContent ?? '').includes('No local tags to push'),
+    undefined,
+    { timeout: 10000 }
+  )
+  check('no tags left to push', (await page.locator('.push-dialog-tag').count()) === 0)
+  check('push disabled when no tags left', await page.locator('.push-dialog button.primary').isDisabled())
   await page.keyboard.press('Escape')
   await page.waitForSelector('.push-dialog', { state: 'detached', timeout: 5000 })
 

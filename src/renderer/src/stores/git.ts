@@ -104,7 +104,7 @@ interface GitState {
   /** Открыть диалог push конкретной ветки (кнопки в подменю селектора веток). */
   pushBranch: (project: ProjectEntry, branch: string, forceWithLease: boolean) => Promise<void>
   /** Отправить то, что открыто в диалоге. `tags` — имена тегов из превью, если галка включена. */
-  confirmPush: (tags: string[]) => Promise<void>
+  confirmPush: (tags: string[], tagsOnly?: boolean) => Promise<void>
   /** Pull ветки: rebase/merge — текущая, ff — не текущая. */
   pullBranch: (project: ProjectEntry, branch: string, mode: 'rebase' | 'merge' | 'ff') => Promise<void>
   /** Перебазировать текущую ветку на onto (пункт подменю ветки). */
@@ -373,15 +373,15 @@ export const useGitStore = create<GitState>((set, get) => {
     })
   },
 
-  confirmPush: async (tags) => {
+  confirmPush: async (tags, tagsOnly = false) => {
     const dialog = get().pushDialog
     if (dialog === null) return
     set({ busy: true, error: null })
     const repo = dialog.repo.length > 0 ? dialog.repo : undefined
     const result =
       dialog.branch === null
-        ? await window.piwright.gitPush(dialog.project, repo, tags)
-        : await window.piwright.gitPushBranch(dialog.project, dialog.branch, dialog.forceWithLease, repo, tags)
+        ? await window.piwright.gitPush(dialog.project, repo, tags, tagsOnly)
+        : await window.piwright.gitPushBranch(dialog.project, dialog.branch, dialog.forceWithLease, repo, tags, tagsOnly)
     const stillOpen = get().pushDialog !== null
     const sameProject = projectKey(dialog.project) === get().projectKey
     set({

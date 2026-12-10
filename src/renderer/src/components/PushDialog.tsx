@@ -1,5 +1,5 @@
-/** Диалог push одной ветки: коммиты диапазона и теги на них. Push не уходит, пока
- *  пользователь не подтвердит. Галка тегов выключена. Force — то же окно плюс предупреждение. */
+/** Диалог push одной ветки: коммиты диапазона и теги на них. Коммитов нет — локальные
+ *  теги, которых нет на remote, и push только их. Галка тегов выключена. Force — то же окно плюс предупреждение. */
 import { useEffect, useRef, useState } from 'react'
 import { useGitStore } from '../stores/git'
 import { useCenterProject } from '../stores/tabs'
@@ -95,8 +95,9 @@ function PushDialogBox({ dialog }: { dialog: PushDialogValue }): React.JSX.Eleme
     useGitStore.setState({ pushDialog: null })
   }
   const branchLabel = dialog.branch ?? 'HEAD'
-  const canPush = canConfirmPush(preview, busy)
   const tags = preview?.ok ? preview.tags : []
+  const tagsOnly = preview?.ok === true && preview.commits.length === 0 && preview.upstream !== null
+  const canPush = canConfirmPush(preview, busy, pushTags)
 
   return (
     <div
@@ -140,7 +141,9 @@ function PushDialogBox({ dialog }: { dialog: PushDialogValue }): React.JSX.Eleme
               </div>
             )}
             <div className="push-dialog-label">{t('Tags')}</div>
-            {tags.length === 0 && <div className="panel-hint">{t('No tags on these commits')}</div>}
+            {tags.length === 0 && (
+              <div className="panel-hint">{t(tagsOnly ? 'No local tags to push' : 'No tags on these commits')}</div>
+            )}
             <div className="push-dialog-tags">
               {tags.map((tag) => (
                 <div key={tag.name} className="push-dialog-tag" title={tag.hash}>
@@ -167,7 +170,9 @@ function PushDialogBox({ dialog }: { dialog: PushDialogValue }): React.JSX.Eleme
             ref={pushButtonRef}
             className="primary"
             disabled={!canPush}
-            onClick={() => void useGitStore.getState().confirmPush(pushTags ? tags.map((tag) => tag.name) : [])}
+            onClick={() =>
+              void useGitStore.getState().confirmPush(pushTags ? tags.map((tag) => tag.name) : [], tagsOnly && pushTags)
+            }
           >
             {dialog.forceWithLease ? t('Force push') : t('Push')}
           </button>

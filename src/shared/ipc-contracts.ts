@@ -702,7 +702,7 @@ export interface GitPushCommit {
   date: number
 }
 
-/** Тег на коммите из диапазона push. */
+/** Тег на коммите из диапазона push. Коммитов нет — локальный тег, которого нет на remote. */
 export interface GitPushTag {
   name: string
   hash: string
@@ -1791,10 +1791,10 @@ export interface PiWrightApi {
   gitCommit(project: ProjectEntry, message: string, amend?: boolean, repo?: string): Promise<GitOpResult>
   /** Сообщение HEAD-коммита (для префилла при amend); repo — вложенный репозиторий. */
   gitHeadMessage(project: ProjectEntry, repo?: string): Promise<GitMessageResult>
-  /** Push текущей ветки (repo — '' корень / вложенный). `tags` — отправить эти теги тем же push. */
-  gitPush(project: ProjectEntry, repo?: string, tags?: string[]): Promise<GitOpResult>
-  /** Push конкретной ветки в её upstream (нет upstream — `push -u origin <branch>`); forceWithLease — `--force-with-lease`; repo — вложенный репозиторий. `tags` — теги тем же push (lease только на ветку). */
-  gitPushBranch(project: ProjectEntry, branch: string, forceWithLease: boolean, repo?: string, tags?: string[]): Promise<GitOpResult>
+  /** Push текущей ветки (repo — '' корень / вложенный). `tags` — отправить эти теги тем же push. `tagsOnly` — только теги, ветку не двигать. */
+  gitPush(project: ProjectEntry, repo?: string, tags?: string[], tagsOnly?: boolean): Promise<GitOpResult>
+  /** Push конкретной ветки в её upstream (нет upstream — `push -u origin <branch>`); forceWithLease — `--force-with-lease`; repo — вложенный репозиторий. `tags` — теги тем же push (lease только на ветку). `tagsOnly` — только теги. */
+  gitPushBranch(project: ProjectEntry, branch: string, forceWithLease: boolean, repo?: string, tags?: string[], tagsOnly?: boolean): Promise<GitOpResult>
   /** Pull ветки: rebase/merge — только для текущей (`git pull`), ff — fast-forward апдейт не текущей (`fetch . <upstream>:<branch>`); repo — вложенный репозиторий. */
   gitPullBranch(project: ProjectEntry, branch: string, mode: 'rebase' | 'merge' | 'ff', repo?: string): Promise<GitOpResult>
   /** Ahead/behind по всем локальным веткам (для стрелок в селекторе веток); repo — вложенный репозиторий. */
