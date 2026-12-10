@@ -80,7 +80,7 @@ describe('gitlab agent tools', () => {
     const patch = `diff --git a/a b/a\n${'x'.repeat(200 * 1024)}`
     const { gitlab, calls } = runner({ run: () => ({ code: 0, stdout: patch, stderr: '' }) })
     const result = await gitlabAgentCall(gitlab, project, { action: 'mr_diff', iid: 3 })
-    expect(calls[0]).toEqual(['mr', 'diff', '3', '--raw'])
+    expect(calls[0]).toEqual(['mr', 'diff', '3', '--color', 'never'])
     expect(result).toMatchObject({ ok: true, truncated: true })
     const text = (result as { patch: string }).patch
     expect(text.startsWith('diff --git')).toBe(true)

@@ -61,7 +61,7 @@ export default function (pi: ExtensionAPI): void {
   pi.registerTool({
     name: 'gitlab_mr_diff',
     label: 'GitLab: merge request diff',
-    description: 'Raw patch text of a merge request (`glab mr diff --raw`). A long patch is cut to about 200 KB from the start.',
+    description: 'Raw patch text of a merge request (`glab mr diff --color never`). A long patch is cut to about 200 KB from the start.',
     promptSnippet: 'gitlab_mr_diff: clipped raw patch of a merge request',
     parameters: Type.Object({ repo: REPO, iid: IID }),
     async execute(_id, params, signal, _onUpdate, ctx) {

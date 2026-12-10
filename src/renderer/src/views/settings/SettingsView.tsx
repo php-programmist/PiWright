@@ -366,7 +366,7 @@ const GITLAB_MERGE_EXPLANATION =
   'Lets the agent merge merge requests. The Merge button on the merge request tab does not depend on this checkbox. The tool is added only to new sessions, and only while GitLab is enabled.'
 
 const GITLAB_CHECKOUT_DIFF_EXPLANATION =
-  'Checks out the merge request branch in this repository with glab mr checkout. Does not use a worktree and does not clean or stash local changes. Diff runs glab mr diff --raw and opens each file in the diff view. Shown only while GitLab is enabled. Can be overridden per project.'
+  'Checks out the merge request branch in this repository with glab mr checkout. Does not use a worktree and does not clean or stash local changes. Diff runs glab mr diff --color never and opens each file in the diff view. Shown only while GitLab is enabled. Can be overridden per project.'
 
 function AdvancedFeatures({
   values,

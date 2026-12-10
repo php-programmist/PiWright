@@ -83,9 +83,9 @@ export function checkoutMrArgs(iid: number): string[] {
   return ['mr', 'checkout', String(iid)]
 }
 
-/** `glab mr diff <iid> --raw`: unmodified patch, no color. */
+/** `glab mr diff <iid> --color never`: plain unified patch, no color. */
 export function diffMrArgs(iid: number): string[] {
-  return ['mr', 'diff', String(iid), '--raw']
+  return ['mr', 'diff', String(iid), '--color', 'never']
 }
 
 export interface GitLabMrDiffFile {
@@ -425,7 +425,7 @@ function parseDiffFile(lines: string[]): GitLabMrDiffFile | null {
   }
 }
 
-/** Split a `git diff` / `glab mr diff --raw` patch into files. Text outside `diff --git` is ignored. */
+/** Split a `git diff` / `glab mr diff --color never` patch into files. Text outside `diff --git` is ignored. */
 export function parseUnifiedDiff(text: string): GitLabMrDiffFile[] {
   const lines = text.split(/\r?\n/)
   const files: GitLabMrDiffFile[] = []

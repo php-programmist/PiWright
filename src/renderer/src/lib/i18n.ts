@@ -631,8 +631,8 @@ const RU: Record<string, string> = {
     'Включить GitLab (merge request и пайплайны через glab)',
   'Let the agent merge merge requests': 'Разрешить агенту выполнять Merge',
   'Checkout merge requests and view their diffs': 'Checkout merge request и просмотр их diff',
-  'Checks out the merge request branch in this repository with glab mr checkout. Does not use a worktree and does not clean or stash local changes. Diff runs glab mr diff --raw and opens each file in the diff view. Shown only while GitLab is enabled. Can be overridden per project.':
-    'Переключает ветку merge request в этом репозитории командой glab mr checkout. Без worktree, без очистки и без stash локальных изменений. Diff запускает glab mr diff --raw и открывает каждый файл в просмотре diff. Видно только пока GitLab включён. Можно переопределить на уровне проекта.',
+  'Checks out the merge request branch in this repository with glab mr checkout. Does not use a worktree and does not clean or stash local changes. Diff runs glab mr diff --color never and opens each file in the diff view. Shown only while GitLab is enabled. Can be overridden per project.':
+    'Переключает ветку merge request в этом репозитории командой glab mr checkout. Без worktree, без очистки и без stash локальных изменений. Diff запускает glab mr diff --color never и открывает каждый файл в просмотре diff. Видно только пока GitLab включён. Можно переопределить на уровне проекта.',
   'Diff': 'Изменения',
   'No diff': 'Пустой diff',
   'Checked out': 'Ветка переключена',

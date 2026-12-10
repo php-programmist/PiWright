@@ -295,7 +295,7 @@ const PATCH = [
 describe('merge request checkout and diff', () => {
   it('checkout stays on the repo branch and diff asks for a raw patch', () => {
     expect(checkoutMrArgs(4)).toEqual(['mr', 'checkout', '4'])
-    expect(diffMrArgs(4)).toEqual(['mr', 'diff', '4', '--raw'])
+    expect(diffMrArgs(4)).toEqual(['mr', 'diff', '4', '--color', 'never'])
     expect(checkoutMrArgs(4).join(' ')).not.toMatch(/worktree|force|stash|clean/)
   })
 
@@ -319,7 +319,7 @@ describe('merge request checkout and diff', () => {
     const gitlab = {
       async run(_project: ProjectEntry, _repo: string | undefined, args: string[]): Promise<GlabRunResult> {
         if (args[1] === 'checkout') return runResult(1, '', 'local changes would be overwritten')
-        if (args.join(' ') === 'mr diff 4 --raw') return runResult(0, '')
+        if (args.join(' ') === 'mr diff 4 --color never') return runResult(0, '')
         return runResult(0, PATCH)
       },
       async runJson<T>(): Promise<GlabJsonResult<T>> {

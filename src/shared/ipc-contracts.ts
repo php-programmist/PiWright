@@ -1761,7 +1761,7 @@ export interface PiWrightApi {
   gitlabMrApprove(project: ProjectEntry, iid: number, repo?: string): Promise<GitLabMrActionResult>
   /** `glab mr checkout <iid>` in the repo cwd. No worktree, no clean, no stash. */
   gitlabMrCheckout(project: ProjectEntry, iid: number, repo?: string): Promise<GitLabMrActionResult>
-  /** `glab mr diff <iid> --raw`, split per file. */
+  /** `glab mr diff <iid> --color never`, split per file. */
   gitlabMrDiff(project: ProjectEntry, iid: number, repo?: string): Promise<GitLabMrDiffResult>
   /** `glab mr note create <iid> -m`. */
   gitlabMrComment(project: ProjectEntry, iid: number, message: string, repo?: string): Promise<GitLabMrActionResult>

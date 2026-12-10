@@ -94,7 +94,7 @@ export async function checkoutMergeRequest(
   return actionResult(await gitlab.run(project, repo, checkoutMrArgs(iid)))
 }
 
-/** `glab mr diff <iid> --raw`. Empty stdout is a successful empty file list. */
+/** `glab mr diff <iid> --color never`. Empty stdout is a successful empty file list. */
 export async function diffMergeRequest(
   gitlab: Runner,
   project: ProjectEntry,

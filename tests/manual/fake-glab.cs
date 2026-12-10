@@ -69,10 +69,6 @@ class FakeGlab {
       return 0;
     }
     if (args.Length >= 2 && args[0] == "mr" && args[1] == "diff") {
-      if (!args.Contains("--raw")) {
-        Console.Error.WriteLine("needs --raw");
-        return 2;
-      }
       if (args.Contains("8")) return 0;
       Console.WriteLine("diff --git a/src/a.ts b/src/a.ts");
       Console.WriteLine("--- a/src/a.ts");
