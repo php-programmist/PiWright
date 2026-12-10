@@ -7445,6 +7445,11 @@ tr.md-flash > th {
   color: var(--text);
   border-bottom: 1px solid var(--kb-column-border, var(--border));
   box-shadow: inset 4px 0 0 0 var(--kb-accent, transparent);
+  cursor: grab;
+}
+
+.board-column-head:active {
+  cursor: grabbing;
 }
 
 .board-column-count {
@@ -7555,6 +7560,18 @@ tr.md-flash > th {
 
 .board-head-add {
   margin-left: 0;
+}
+
+.board-column.dragging {
+  opacity: 0.4;
+}
+
+.board-column-drop-line {
+  width: 2px;
+  align-self: stretch;
+  border-radius: 1px;
+  background: var(--kb-accent, var(--accent));
+  flex: 0 0 auto;
 }
 
 .board-card.dragging {

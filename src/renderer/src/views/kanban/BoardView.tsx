@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { applyCardMove } from '../../../../shared/kanban'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { applyCardMove, applyColumnMove } from '../../../../shared/kanban'
 import type { KanbanBoard, KanbanCard, KanbanColumn, KanbanWorkflow } from '../../../../shared/kanban'
 import type { KanbanMutationResult } from '../../../../shared/ipc-contracts'
 import { draftMap, loopExitMap, useChatStore } from '../../stores/chat'
@@ -36,8 +36,14 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const [workflowDraft, setWorkflowDraft] = useState('')
   const [dragCardId, setDragCardId] = useState<string | null>(null)
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null)
+  const [dragColumnId, setDragColumnId] = useState<string | null>(null)
+  const [dropColumnIndex, setDropColumnIndex] = useState<number | null>(null)
   const dragCardRef = useRef<string | null>(null)
   const dropTargetRef = useRef<DropTarget | null>(null)
+  const dragColumnRef = useRef<string | null>(null)
+  const dropColumnRef = useRef<number | null>(null)
+  const columnDragDone = useRef(false)
+  const cardDragDone = useRef(false)
 
   const setDragCard = (id: string | null): void => {
     dragCardRef.current = id
@@ -46,6 +52,14 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const setDrop = (target: DropTarget | null): void => {
     dropTargetRef.current = target
     setDropTarget(target)
+  }
+  const setDragColumn = (id: string | null): void => {
+    dragColumnRef.current = id
+    setDragColumnId(id)
+  }
+  const setColumnDrop = (index: number | null): void => {
+    dropColumnRef.current = index
+    setDropColumnIndex(index)
   }
   const [addingColumn, setAddingColumn] = useState(false)
   const [newColumnName, setNewColumnName] = useState('')
@@ -149,7 +163,7 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (dragCardRef.current === null) reload()
+      if (dragCardRef.current === null && dragColumnRef.current === null) reload()
     }, 3000)
     return () => window.clearInterval(timer)
   }, [reload])
@@ -174,15 +188,21 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const cardDragStart = (e: React.DragEvent, card: KanbanCard): void => {
     e.dataTransfer.setData('text/plain', card.id)
     e.dataTransfer.effectAllowed = 'move'
-    setDragCardId(card.id)
+    columnDragDone.current = false
+    cardDragDone.current = false
+    setDragCard(card.id)
   }
 
   const cardDragEnd = (): void => {
-    setDragCard(null)
-    setDrop(null)
+    finishCardDrop()
   }
 
   const columnDragOver = (e: React.DragEvent, columnId: string): void => {
+    if (dragColumnRef.current !== null) {
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'move'
+      return
+    }
     e.preventDefault()
     e.dataTransfer.dropEffect = 'move'
     const els = Array.from((e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('[data-card-id]'))
@@ -214,19 +234,97 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
     return index <= position ? index : index - 1
   }
 
-  const columnDrop = (e: React.DragEvent): void => {
+  const columnDragStart = (e: React.DragEvent, columnId: string): void => {
+    const target = e.target as HTMLElement
+    if (target.closest('button, input') !== null) {
+      e.preventDefault()
+      return
+    }
+    e.dataTransfer.setData('application/x-piwright-column', columnId)
+    e.dataTransfer.effectAllowed = 'move'
+    columnDragDone.current = false
+    setDragColumn(columnId)
+    setDrop(null)
+  }
+
+  const columnDragEnd = (): void => {
+    finishColumnDrop()
+  }
+
+  const columnsDragOver = (e: React.DragEvent): void => {
+    if (dragColumnRef.current === null) return
     e.preventDefault()
-    const id = dragCardRef.current ?? e.dataTransfer.getData('text/plain')
+    e.dataTransfer.dropEffect = 'move'
+    const els = Array.from((e.currentTarget as HTMLElement).children).filter(
+      (node): node is HTMLElement => node instanceof HTMLElement && node.dataset.columnId !== undefined,
+    )
+    let index = els.length
+    for (let i = 0; i < els.length; i += 1) {
+      const rect = els[i].getBoundingClientRect()
+      if (e.clientX < rect.left + rect.width / 2) {
+        index = i
+        break
+      }
+    }
+    setColumnDrop(index)
+  }
+
+  const columnsDragLeave = (e: React.DragEvent): void => {
+    if (dragColumnRef.current === null) return
+    if (e.clientX === 0 && e.clientY === 0) return
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+    if (e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom) return
+    setColumnDrop(null)
+  }
+
+  const finishColumnDrop = (): void => {
+    if (columnDragDone.current) return
+    columnDragDone.current = true
+    const id = dragColumnRef.current
+    const visual = dropColumnRef.current
+    setDragColumn(null)
+    setColumnDrop(null)
+    if (id === null || visual === null) return
+    const position = board.columns.findIndex((column) => column.id === id)
+    if (position < 0) return
+    const index = visual <= position ? visual : visual - 1
+    if (index === position) return
+    moveColumn(id, index)
+  }
+
+  const columnsDrop = (e: React.DragEvent): void => {
+    if (dragColumnRef.current === null && !columnDragDone.current) return
+    e.preventDefault()
+    e.stopPropagation()
+    finishColumnDrop()
+  }
+
+  const columnDrop = (e: React.DragEvent): void => {
+    if (dragColumnRef.current !== null || columnDragDone.current) {
+      e.preventDefault()
+      e.stopPropagation()
+      finishColumnDrop()
+      return
+    }
+    e.preventDefault()
+    finishCardDrop()
+  }
+
+  const finishCardDrop = (): void => {
+    if (cardDragDone.current) return
+    cardDragDone.current = true
+    const id = dragCardRef.current
     const target = dropTargetRef.current
     setDragCard(null)
     setDrop(null)
-    if (id.length === 0 || target === null) return
+    if (id === null || id.length === 0 || target === null) return
     const index = dropIndex(target.columnId, target.index)
     setBoard(applyCardMove(board, { id, columnId: target.columnId, index }))
     void window.piwright.kanbanCardMove(tab.project, boardId ?? '', { id, columnId: target.columnId, index }).then(apply)
   }
 
   const moveColumn = (columnId: string, index: number): void => {
+    setBoard(applyColumnMove(board, { id: columnId, index }))
     void window.piwright.kanbanColumnMove(tab.project, boardId ?? '', columnId, index).then(apply)
   }
 
@@ -436,13 +534,16 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
         </button>
       </div>
       {error !== null && <div className="board-error-banner">{error}</div>}
-      <div className="board-columns">
+      <div className="board-columns" onDragOver={columnsDragOver} onDragLeave={columnsDragLeave} onDrop={columnsDrop}>
         {board.columns.map((column, index) => {
           const cards = board.cards.filter((card) => card.columnId === column.id).sort((a, b) => a.order - b.order)
+          const showColumnLine = dragColumnId !== null && dropColumnIndex === index
           return (
+            <Fragment key={column.id}>
+            {showColumnLine && <div className="board-column-drop-line" />}
             <div
-              key={column.id}
-              className="board-column"
+              data-column-id={column.id}
+              className={dragColumnId === column.id ? 'board-column dragging' : 'board-column'}
               style={kanbanColumnStyle(boardTheme, index)}
               onDragOver={(e) => columnDragOver(e, column.id)}
               onDragLeave={(e) => columnDragLeave(e, column.id)}
@@ -450,6 +551,9 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
             >
               <div
                 className="board-column-head"
+                draggable={renamingColumnId !== column.id}
+                onDragStart={(e) => columnDragStart(e, column.id)}
+                onDragEnd={columnDragEnd}
                 onContextMenu={(e) => {
                   e.preventDefault()
                   openColumnMenu(column.id, e.clientX, e.clientY)
@@ -522,8 +626,10 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
                 )}
               </div>
             </div>
+            </Fragment>
           )
         })}
+        {dragColumnId !== null && dropColumnIndex === board.columns.length && <div className="board-column-drop-line" />}
         {addingColumn && (
           <div className="board-column board-add-column">
             <input
