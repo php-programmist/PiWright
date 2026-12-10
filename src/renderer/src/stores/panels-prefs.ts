@@ -54,7 +54,7 @@ export function hydratePanels(settings: Settings): void {
   if (gitlab !== undefined)
     useGitLabStore.setState({
       ...(gitlab.open !== undefined ? { open: gitlab.open } : {}),
-      ...(gitlab.height !== undefined ? { height: gitlab.height } : {})
+      ...(gitlab.width !== undefined ? { width: gitlab.width } : {})
     })
   if (kanban !== undefined)
     useKanbanStore.setState({
@@ -96,7 +96,7 @@ export function hydratePanels(settings: Settings): void {
     useFilesStore.setState({ open: false })
     persistPanel('files', { open: false })
   }
-  // Эксклюзивность терминал/gitlog/transferlog/gitlab: приоритет терминал > gitlog > transferlog > gitlab.
+  // Эксклюзивность терминал/gitlog/transferlog: приоритет терминал > gitlog > transferlog.
   if ((transferlog?.open ?? false) && ((terminal?.open ?? false) || (gitlog?.open ?? false))) {
     useTransferLogStore.setState({ open: false })
     persistPanel('transferlog', { open: false })
@@ -104,10 +104,6 @@ export function hydratePanels(settings: Settings): void {
   if ((terminal?.open ?? false) && (gitlog?.open ?? false)) {
     useGitLogStore.setState({ open: false })
     persistPanel('gitlog', { open: false })
-  }
-  if ((gitlab?.open ?? false) && ((terminal?.open ?? false) || (gitlog?.open ?? false) || (transferlog?.open ?? false))) {
-    useGitLabStore.setState({ open: false })
-    persistPanel('gitlab', { open: false })
   }
   // DB делит правый рельс с git/files/kanban: сохранена открытой — вытесняет остальные.
   if (db?.open ?? false) {
@@ -165,5 +161,11 @@ export function hydratePanels(settings: Settings): void {
       useDeployStore.setState({ open: false })
       persistPanel('deploy', { open: false })
     }
+  }
+  // GitLab делит правый рельс с git/files/kanban/db/deploy/browser: сохранённый открытым,
+  // но рядом открыта любая из них — закрывается gitlab (терминал/gitlog/transferlog не мешают).
+  if ((gitlab?.open ?? false) && ((git?.open ?? false) || (files?.open ?? false) || (kanban?.open ?? false) || (db?.open ?? false) || (deploy?.open ?? false) || (browser?.open ?? false))) {
+    useGitLabStore.setState({ open: false })
+    persistPanel('gitlab', { open: false })
   }
 }

@@ -1,4 +1,4 @@
-/* GitLab dock: rail icon after find, dock segments, create-MR slot, one bottom dock.
+/* GitLab side panel: rail icon right after Git, panel in .right-side, header fits, git log stays open.
    npx electron . --smoke --remote-debugging-port=9223 --user-data-dir=%TEMP%\piwright-smoke-gitlab
    SMOKE_CDP=http://localhost:9223 node tests/manual/smoke-gitlab-dock.cjs */
 const path = require("path");
@@ -26,13 +26,13 @@ function fail(message) {
 
   const icon = await page.evaluate(() => {
     const button = document.querySelector('[data-testid="gitlab-toggle"]');
+    const git = document.querySelector(".right-bar button");
     const find = document.querySelector(".find-toggle");
-    const gitlog = document.querySelector(".gitlog-toggle");
     const svg = button?.querySelector("svg");
     const box = svg?.getBoundingClientRect();
     return {
-      afterFind: find !== null && button !== null && find.nextElementSibling === button,
-      beforeGitLog: gitlog !== null && button !== null && button.nextElementSibling === gitlog,
+      afterGit: git !== null && button !== null && git.nextElementSibling === button,
+      aboveFind: find !== null && button !== null && Boolean(button.compareDocumentPosition(find) & Node.DOCUMENT_POSITION_FOLLOWING),
       width: box?.width ?? 0,
       height: box?.height ?? 0,
       viewBox: svg?.getAttribute("viewBox") ?? "",
@@ -40,30 +40,41 @@ function fail(message) {
       d: svg?.querySelector("path")?.getAttribute("d") ?? ""
     };
   });
-  if (!icon.afterFind || !icon.beforeGitLog) fail(`icon position ${JSON.stringify(icon)}`);
+  if (!icon.afterGit || !icon.aboveFind) fail(`icon position ${JSON.stringify(icon)}`);
   if (icon.width !== 18 || icon.height !== 18 || icon.viewBox !== "0 0 16 16") fail(`icon box ${JSON.stringify(icon)}`);
   if (icon.fill !== "currentColor" || !icon.d.startsWith("M23.955")) fail(`icon mark ${JSON.stringify(icon)}`);
 
   await page.click('[data-testid="gitlab-toggle"]');
   await page.waitForSelector('[data-testid="gitlab-dock"]');
-  const dock = await page.evaluate(() => ({
-    segments: document.querySelector('[data-testid="gitlab-segment-mrs"]') !== null && document.querySelector('[data-testid="gitlab-segment-pipelines"]') !== null,
-    create: document.querySelector('[data-testid="gitlab-create-mr"]')?.textContent ?? "",
-    gitlog: document.querySelector(".gitlog-dock") !== null,
-    terminal: document.querySelector(".terminal-dock.term-dock, .term-dock") !== null
-  }));
+  const dock = await page.evaluate(() => {
+    const panel = document.querySelector('[data-testid="gitlab-dock"]');
+    const head = panel?.querySelector(".gitlab-head");
+    const headOverflow = head !== null && head.scrollWidth > head.clientWidth + 1;
+    const panelOverflow = panel !== null && panel.scrollWidth > panel.clientWidth + 1;
+    return {
+      inRightSide: panel?.closest(".right-side") !== null,
+      sidePanel: panel?.classList.contains("git-panel") === true && panel?.classList.contains("terminal-dock") !== true,
+      segments: document.querySelector('[data-testid="gitlab-segment-mrs"]') !== null && document.querySelector('[data-testid="gitlab-segment-pipelines"]') !== null,
+      create: document.querySelector('[data-testid="gitlab-create-mr"]')?.textContent ?? "",
+      headOverflow,
+      panelOverflow,
+      headW: head?.clientWidth ?? 0,
+      headScroll: head?.scrollWidth ?? 0
+    };
+  });
+  if (!dock.inRightSide || !dock.sidePanel) fail(`panel placement ${JSON.stringify(dock)}`);
   if (!dock.segments) fail("segments missing");
   if (!dock.create.includes("Create merge request") && !dock.create.includes("Создать MR")) fail(`create label ${dock.create}`);
+  if (dock.headOverflow || dock.panelOverflow) fail(`header overflow ${JSON.stringify(dock)}`);
 
   await page.click(".gitlog-toggle");
   await page.waitForSelector(".gitlog-dock");
-  const closed = await page.evaluate(() => document.querySelector('[data-testid="gitlab-dock"]') === null);
-  if (!closed) fail("git log did not close gitlab");
+  const stillOpen = await page.evaluate(() => document.querySelector('[data-testid="gitlab-dock"]') !== null);
+  if (!stillOpen) fail("git log closed gitlab");
 
-  await page.click('[data-testid="gitlab-toggle"]');
-  await page.waitForSelector('[data-testid="gitlab-dock"]');
-  const gitlogGone = await page.evaluate(() => document.querySelector(".gitlog-dock") === null);
-  if (!gitlogGone) fail("gitlab did not close git log");
+  await page.click(".right-bar button");
+  const closedByGit = await page.evaluate(() => document.querySelector('[data-testid="gitlab-dock"]') === null);
+  if (!closedByGit) fail("git did not close gitlab");
 
   await page.screenshot({ path: path.join(__dirname, "out-gitlab-dock.png") });
   console.log("SMOKE OK");

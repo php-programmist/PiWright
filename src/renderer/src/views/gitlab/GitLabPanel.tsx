@@ -29,8 +29,8 @@ export function GitLabPanel(): React.JSX.Element {
   const t = useT()
   const project = useCenterProject()
   const open = useGitLabStore((s) => s.open)
-  const height = useGitLabStore((s) => s.height)
-  const setHeight = useGitLabStore((s) => s.setHeight)
+  const width = useGitLabStore((s) => s.width)
+  const setWidth = useGitLabStore((s) => s.setWidth)
   const segment = useGitLabStore((s) => s.segment)
   const repos = useGitLabStore((s) => s.repos)
   const repo = useGitLabStore((s) => s.repo)
@@ -58,16 +58,16 @@ export function GitLabPanel(): React.JSX.Element {
 
   const startResize = (down: React.MouseEvent): void => {
     down.preventDefault()
-    const move = (e: MouseEvent): void => setHeight(window.innerHeight - e.clientY)
+    const move = (e: MouseEvent): void => setWidth(window.innerWidth - e.clientX)
     const up = (): void => {
       window.removeEventListener('mousemove', move)
       window.removeEventListener('mouseup', up)
       document.body.style.userSelect = ''
       document.body.style.cursor = ''
-      persistPanel('gitlab', { height: useGitLabStore.getState().height })
+      persistPanel('gitlab', { width: useGitLabStore.getState().width })
     }
     document.body.style.userSelect = 'none'
-    document.body.style.cursor = 'row-resize'
+    document.body.style.cursor = 'col-resize'
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up)
   }
@@ -100,8 +100,8 @@ export function GitLabPanel(): React.JSX.Element {
   const rows = segment === 'mrs' ? mrs : pipelines
 
   return (
-    <aside className="terminal-dock gitlab-dock" style={{ height }} data-testid="gitlab-dock">
-      <div className="terminal-resizer" onMouseDown={startResize} />
+    <aside className="git-panel gitlab-panel" style={{ width }} data-testid="gitlab-dock">
+      <div className="git-resizer" onMouseDown={startResize} />
       <div className="gitlab-head">
         <div className="gitlab-segments" role="tablist">
           <button
@@ -142,7 +142,6 @@ export function GitLabPanel(): React.JSX.Element {
             ))}
           </select>
         )}
-        <span className="spacer" />
         <button
           type="button"
           className="gitlab-create"

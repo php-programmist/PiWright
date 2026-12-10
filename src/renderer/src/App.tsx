@@ -208,6 +208,10 @@ export function App(): React.JSX.Element {
       useBrowserStore.getState().toggleOpen()
       persistPanel('browser', { open: false })
     }
+    if (useGitStore.getState().open && useGitLabStore.getState().open) {
+      useGitLabStore.getState().toggleOpen()
+      persistPanel('gitlab', { open: false })
+    }
     persistPanel('git', { open: useGitStore.getState().open })
   }
   const toggleFiles = (): void => {
@@ -231,6 +235,10 @@ export function App(): React.JSX.Element {
     if (useFilesStore.getState().open && useBrowserStore.getState().open) {
       useBrowserStore.getState().toggleOpen()
       persistPanel('browser', { open: false })
+    }
+    if (useFilesStore.getState().open && useGitLabStore.getState().open) {
+      useGitLabStore.getState().toggleOpen()
+      persistPanel('gitlab', { open: false })
     }
     persistPanel('files', { open: useFilesStore.getState().open })
   }
@@ -257,6 +265,10 @@ export function App(): React.JSX.Element {
       if (useBrowserStore.getState().open) {
         useBrowserStore.getState().toggleOpen()
         persistPanel('browser', { open: false })
+      }
+      if (useGitLabStore.getState().open) {
+        useGitLabStore.getState().toggleOpen()
+        persistPanel('gitlab', { open: false })
       }
     }
     persistPanel('kanban', { open: useKanbanStore.getState().open })
@@ -285,6 +297,10 @@ export function App(): React.JSX.Element {
         useBrowserStore.getState().toggleOpen()
         persistPanel('browser', { open: false })
       }
+      if (useGitLabStore.getState().open) {
+        useGitLabStore.getState().toggleOpen()
+        persistPanel('gitlab', { open: false })
+      }
     }
     persistPanel('db', { open: useDbStore.getState().open })
   }
@@ -311,6 +327,10 @@ export function App(): React.JSX.Element {
       if (useBrowserStore.getState().open) {
         useBrowserStore.getState().toggleOpen()
         persistPanel('browser', { open: false })
+      }
+      if (useGitLabStore.getState().open) {
+        useGitLabStore.getState().toggleOpen()
+        persistPanel('gitlab', { open: false })
       }
     }
     persistPanel('deploy', { open: useDeployStore.getState().open })
@@ -339,6 +359,10 @@ export function App(): React.JSX.Element {
         useDeployStore.getState().toggleOpen()
         persistPanel('deploy', { open: false })
       }
+      if (useGitLabStore.getState().open) {
+        useGitLabStore.getState().toggleOpen()
+        persistPanel('gitlab', { open: false })
+      }
     }
     persistPanel('browser', { open: useBrowserStore.getState().open })
   }
@@ -352,10 +376,6 @@ export function App(): React.JSX.Element {
     if (useTerminalStore.getState().open && useTransferLogStore.getState().open) {
       useTransferLogStore.getState().toggleOpen()
       persistPanel('transferlog', { open: false })
-    }
-    if (useTerminalStore.getState().open && useGitLabStore.getState().open) {
-      useGitLabStore.getState().toggleOpen()
-      persistPanel('gitlab', { open: false })
     }
     if (useTerminalStore.getState().open) useFindStore.getState().hide()
     persistPanel('terminal', { open: useTerminalStore.getState().open })
@@ -375,10 +395,6 @@ export function App(): React.JSX.Element {
       useTransferLogStore.getState().toggleOpen()
       persistPanel('transferlog', { open: false })
     }
-    if (useGitLogStore.getState().open && useGitLabStore.getState().open) {
-      useGitLabStore.getState().toggleOpen()
-      persistPanel('gitlab', { open: false })
-    }
     if (useGitLogStore.getState().open) useFindStore.getState().hide()
     persistPanel('gitlog', { open: useGitLogStore.getState().open })
     if (!useGitLogStore.getState().open) return
@@ -388,19 +404,32 @@ export function App(): React.JSX.Element {
   }
   const toggleGitLab = (): void => {
     useGitLabStore.getState().toggleOpen()
-    if (useGitLabStore.getState().open && useTerminalStore.getState().open) {
-      useTerminalStore.getState().toggleOpen()
-      persistPanel('terminal', { open: false })
+    if (useGitLabStore.getState().open) {
+      if (useGitStore.getState().open) {
+        useGitStore.getState().toggleOpen()
+        persistPanel('git', { open: false })
+      }
+      if (useFilesStore.getState().open) {
+        useFilesStore.getState().toggleOpen()
+        persistPanel('files', { open: false })
+      }
+      if (useKanbanStore.getState().open) {
+        useKanbanStore.getState().toggleOpen()
+        persistPanel('kanban', { open: false })
+      }
+      if (useDbStore.getState().open) {
+        useDbStore.getState().toggleOpen()
+        persistPanel('db', { open: false })
+      }
+      if (useDeployStore.getState().open) {
+        useDeployStore.getState().toggleOpen()
+        persistPanel('deploy', { open: false })
+      }
+      if (useBrowserStore.getState().open) {
+        useBrowserStore.getState().toggleOpen()
+        persistPanel('browser', { open: false })
+      }
     }
-    if (useGitLabStore.getState().open && useGitLogStore.getState().open) {
-      useGitLogStore.getState().toggleOpen()
-      persistPanel('gitlog', { open: false })
-    }
-    if (useGitLabStore.getState().open && useTransferLogStore.getState().open) {
-      useTransferLogStore.getState().toggleOpen()
-      persistPanel('transferlog', { open: false })
-    }
-    if (useGitLabStore.getState().open) useFindStore.getState().hide()
     persistPanel('gitlab', { open: useGitLabStore.getState().open })
   }
   const chat = useChatStore((s) => (activeHostId !== null ? s.hosts[activeHostId] : undefined))
@@ -615,12 +644,12 @@ export function App(): React.JSX.Element {
                 {dbOpen && <DBPanel />}
                 {deployOpen && <DeployPanel />}
                 {browserEnabled && browserOpen && <BrowserPanel />}
+                {gitlabEnabled && gitlabOpen && <GitLabPanel />}
               </div>
             </div>
             {termOpen && <TerminalPanel />}
             {gitLogOpen && <GitLogPanel />}
             {transferLogOpen && <TransferLogPanel />}
-            {gitlabEnabled && gitlabOpen && <GitLabPanel />}
             <FindHost />
           </div>
           <div className="right-bar">
@@ -630,6 +659,22 @@ export function App(): React.JSX.Element {
                 <circle cx="8" cy="8" r="3.2" fill="var(--panel-bg)" stroke="currentColor" strokeWidth="1.4" />
               </svg>
             </button>
+            {gitlabEnabled && (
+              <button
+                className={`gitlab-toggle${gitlabOpen ? ' active' : ''}`}
+                title={t('GitLab')}
+                onClick={toggleGitLab}
+                data-testid="gitlab-toggle"
+              >
+                <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+                  <path
+                    fill="currentColor"
+                    transform="translate(1.16 1.16) scale(0.57)"
+                    d="M23.955 13.587l-1.342-4.135-2.664-8.189a.455.455 0 0 0-.867 0L16.418 9.45H7.582L4.918 1.263a.455.455 0 0 0-.867 0L1.386 9.452.044 13.587a.924.924 0 0 0 .331 1.023L12 23.054l11.625-8.443a.92.92 0 0 0 .33-1.024z"
+                  />
+                </svg>
+              </button>
+            )}
             <button className={filesOpen ? 'active' : ''} title={t('Files')} onClick={toggleFiles}>
               <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
                 <path
@@ -709,22 +754,6 @@ export function App(): React.JSX.Element {
                 <line x1="9.4" y1="9.4" x2="13.2" y2="13.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
               </svg>
             </button>
-            {gitlabEnabled && (
-              <button
-                className={`gitlab-toggle${gitlabOpen ? ' active' : ''}`}
-                title={t('GitLab')}
-                onClick={toggleGitLab}
-                data-testid="gitlab-toggle"
-              >
-                <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
-                  <path
-                    fill="currentColor"
-                    transform="translate(1.16 1.16) scale(0.57)"
-                    d="M23.955 13.587l-1.342-4.135-2.664-8.189a.455.455 0 0 0-.867 0L16.418 9.45H7.582L4.918 1.263a.455.455 0 0 0-.867 0L1.386 9.452.044 13.587a.924.924 0 0 0 .331 1.023L12 23.054l11.625-8.443a.92.92 0 0 0 .33-1.024z"
-                  />
-                </svg>
-              </button>
-            )}
             <button
               className={`gitlog-toggle${gitLogOpen ? ' active' : ''}`}
               title={t('Git Log')}

@@ -9,7 +9,7 @@ export type GitLabSegment = 'mrs' | 'pipelines'
 
 interface GitLabState {
   open: boolean
-  height: number
+  width: number
   project: ProjectEntry | null
   projectKey: string | null
   segment: GitLabSegment
@@ -21,18 +21,18 @@ interface GitLabState {
   pipelinesLoaded: boolean
   loading: boolean
   error: string | null
-  /** Set when glab is missing or not logged in. The dock body renders these lines instead of a list. */
+  /** Set when glab is missing or not logged in. The panel body renders these lines instead of a list. */
   probe: GlabProbeResult | null
-  /** Create-MR modal. repo is the dock selection at open time ('' = project root). */
+  /** Create-MR modal. repo is the panel selection at open time ('' = project root). */
   createDialog: { project: ProjectEntry; repo: string } | null
   toggleOpen: () => void
-  setHeight: (height: number) => void
+  setWidth: (width: number) => void
   setProject: (project: ProjectEntry | null) => void
   setSegment: (segment: GitLabSegment) => void
   loadRepos: (project: ProjectEntry) => Promise<void>
   setRepo: (project: ProjectEntry, repo: string) => Promise<void>
   refresh: (project: ProjectEntry) => Promise<void>
-  /** Reload open MRs without switching the dock segment. */
+  /** Reload open MRs without switching the panel segment. */
   reloadMergeRequests: (project: ProjectEntry) => Promise<void>
   requestCreateMr: () => void
   closeCreateDialog: () => void
@@ -42,7 +42,7 @@ export const useGitLabStore = create<GitLabState>((set, get) => {
   let request = 0
   return {
     open: false,
-    height: 300,
+    width: 340,
     project: null,
     projectKey: null,
     segment: 'mrs',
@@ -57,7 +57,7 @@ export const useGitLabStore = create<GitLabState>((set, get) => {
     probe: null,
     createDialog: null,
     toggleOpen: () => set((state) => ({ open: !state.open })),
-    setHeight: (height) => set({ height: Math.min(Math.max(height, 120), window.innerHeight - 160) }),
+    setWidth: (width) => set({ width: Math.min(Math.max(width, 280), window.innerWidth - 560) }),
     setProject: (project) => {
       const key = project === null ? null : projectKey(project)
       if (key === get().projectKey) {

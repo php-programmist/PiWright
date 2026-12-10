@@ -6,7 +6,6 @@ import type { DeployJournalEntry } from '../../../shared/ipc-contracts'
 import { persistPanel } from './panels-prefs'
 import { useTerminalStore } from './terminal'
 import { useGitLogStore } from './gitlog'
-import { useGitLabStore } from './gitlab'
 
 export type TransferFilter = 'all' | 'errors' | 'success'
 
@@ -28,14 +27,13 @@ interface TransferLogState {
   setHeight: (height: number) => void
 }
 
-export const useTransferLogStore = create<TransferLogState>((set, get) => ({
+export const useTransferLogStore = create<TransferLogState>((set) => ({
   open: false,
   height: 300,
   entries: [],
   filter: 'all',
 
   addEntry: (entry) => {
-    const wasOpen = get().open
     set((state) => {
       const entries = [...state.entries, entry]
       return {
@@ -43,10 +41,6 @@ export const useTransferLogStore = create<TransferLogState>((set, get) => ({
         ...(entry.source === 'auto' && !entry.ok && !state.open ? { open: true } : {})
       }
     })
-    if (entry.source === 'auto' && !entry.ok && !wasOpen && useGitLabStore.getState().open) {
-      useGitLabStore.getState().toggleOpen()
-      persistPanel('gitlab', { open: false })
-    }
   },
 
   setFilter: (filter) => set({ filter }),
@@ -64,10 +58,6 @@ export const useTransferLogStore = create<TransferLogState>((set, get) => ({
           useGitLogStore.getState().toggleOpen()
           persistPanel('gitlog', { open: false })
         }
-        if (useGitLabStore.getState().open) {
-          useGitLabStore.getState().toggleOpen()
-          persistPanel('gitlab', { open: false })
-        }
       }
       persistPanel('transferlog', { open })
       return { open }
@@ -81,10 +71,6 @@ export const useTransferLogStore = create<TransferLogState>((set, get) => ({
     if (useGitLogStore.getState().open) {
       useGitLogStore.getState().toggleOpen()
       persistPanel('gitlog', { open: false })
-    }
-    if (useGitLabStore.getState().open) {
-      useGitLabStore.getState().toggleOpen()
-      persistPanel('gitlab', { open: false })
     }
     persistPanel('transferlog', { open: true })
     set({ open: true })

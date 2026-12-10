@@ -4096,7 +4096,6 @@ pre.code-block {
   margin-top: auto;
 }
 
-.right-bar .gitlab-toggle,
 .right-bar .gitlog-toggle {
   margin-top: 0;
 }
@@ -6363,12 +6362,17 @@ tr.md-flash > th {
   height: 100%;
 }
 
-.gitlab-dock .panel-hint {
+.gitlab-panel {
+  height: 100%;
+}
+
+.gitlab-panel .panel-hint {
   padding: 12px;
 }
 
 .gitlab-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   padding: 4px 8px;
@@ -6377,6 +6381,7 @@ tr.md-flash > th {
 
 .gitlab-segments {
   display: flex;
+  flex: none;
   gap: 2px;
 }
 
@@ -6389,6 +6394,8 @@ tr.md-flash > th {
   padding: 2px 8px;
   border-radius: 4px;
   cursor: pointer;
+  flex: none;
+  white-space: nowrap;
 }
 
 .gitlab-segments button.active {
@@ -6404,7 +6411,7 @@ tr.md-flash > th {
   border-radius: 4px;
   font: inherit;
   font-size: 12px;
-  max-width: 120px;
+  max-width: 100%;
   padding: 2px 4px;
 }
 
@@ -6417,6 +6424,13 @@ tr.md-flash > th {
   padding: 2px 8px;
   border-radius: 4px;
   cursor: pointer;
+  flex: none;
+  white-space: nowrap;
+}
+
+.gitlab-head .icon,
+.gitlab-head .term-collapse {
+  flex: none;
 }
 
 .gitlab-create:disabled {
@@ -6454,6 +6468,13 @@ tr.md-flash > th {
 .gitlab-create-dialog textarea {
   min-height: 96px;
   resize: vertical;
+}
+
+.gitlab-probe,
+.gitlab-error {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
 }
 
 .gitlab-list {

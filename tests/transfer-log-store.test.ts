@@ -6,7 +6,7 @@ import { useGitLabStore } from '../src/renderer/src/stores/gitlab'
 import type { DeployJournalEntry } from '../src/shared/ipc-contracts'
 
 /** Док «Журнал передачи файлов»: кольцевой буфер записей, авто-открытие по ошибке автозагрузки,
- *  эксклюзивность с терминалом и Историей Git. */
+ *  эксклюзивность с терминалом и Историей Git (GitLab правого рельса не закрывает). */
 
 const entry = (over: Partial<DeployJournalEntry> = {}): DeployJournalEntry => ({
   ts: Date.now(),
@@ -48,7 +48,7 @@ describe('transfer log store', () => {
     expect(useTransferLogStore.getState().open).toBe(true)
   })
 
-  it('openDock closes terminal, git log and gitlab (dock exclusivity)', () => {
+  it('openDock closes terminal and git log, gitlab stays open', () => {
     useTerminalStore.setState({ open: true })
     useGitLogStore.setState({ open: true })
     useGitLabStore.setState({ open: true })
@@ -56,7 +56,7 @@ describe('transfer log store', () => {
     expect(useTransferLogStore.getState().open).toBe(true)
     expect(useTerminalStore.getState().open).toBe(false)
     expect(useGitLogStore.getState().open).toBe(false)
-    expect(useGitLabStore.getState().open).toBe(false)
+    expect(useGitLabStore.getState().open).toBe(true)
   })
 
   it('toggleOpen closes other dock panels when opening, keeps them when closing', () => {
