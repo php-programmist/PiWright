@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { advancedFlag } from '../../../../shared/advanced'
+import { pipelineAwaitsChecks } from '../../../../shared/gitlab-mr'
 import type { GitLabMrComment, GitLabMrDetail, GitLabMrDiffFile, GitLabMrViewResult } from '../../../../shared/gitlab-mr'
 import { useT } from '../../lib/i18n'
 import { useGitStore } from '../../stores/git'
@@ -80,6 +81,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   })
   const [squash, setSquash] = useState(false)
   const [removeSource, setRemoveSource] = useState(false)
+  const [mergeAuto, setMergeAuto] = useState(false)
   const alive = useRef(true)
   const loadGen = useRef(0)
   const current = loadedScope === scope
@@ -149,6 +151,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
     if (busy) return
     setSquash(false)
     setRemoveSource(false)
+    setMergeAuto(pipelineAwaitsChecks(shownDetail?.pipelineStatus ?? null))
     setMergeScope(scope)
   }
 
@@ -159,7 +162,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
     const result = await window.piwright.gitlabMrMerge(
       tab.project,
       iid,
-      { squash, removeSourceBranch: removeSource },
+      { squash, removeSourceBranch: removeSource, autoMerge: mergeAuto },
       tab.repo
     )
     if (!alive.current) return
@@ -269,6 +272,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
     void window.piwright.shellOpenExternal(shownDetail.webUrl)
   }
 
+  const autoMergePending = pipelineAwaitsChecks(shownDetail?.pipelineStatus ?? null)
   const heading = iid !== undefined ? `!${iid}` : ''
   const title = shownDetail?.title || tab.title || ''
   const stateLabel =
@@ -321,7 +325,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
           </button>
         )}
         <button type="button" className="primary" data-testid="gitlab-mr-merge" disabled={busy || iid === undefined} onClick={openMerge}>
-          {t('Merge')}
+          {autoMergePending ? t('Set to auto-merge') : t('Merge')}
         </button>
         <button type="button" data-testid="gitlab-mr-approve" disabled={busy || iid === undefined} onClick={() => void runApprove()}>
           {t('Approve')}
@@ -332,6 +336,11 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
           </button>
         )}
       </div>
+      {autoMergePending && (
+        <div className="panel-hint" data-testid="gitlab-mr-auto-merge-hint">
+          {t('Merge when all merge checks pass')}
+        </div>
+      )}
       {localMr && diffFiles !== null && diffFiles.length === 0 && (
         <div className="panel-hint" data-testid="gitlab-mr-diff-empty">
           {t('No diff')}
@@ -411,7 +420,9 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
           }}
         >
           <div className="files-rename-box" role="dialog" aria-modal="true" data-testid="gitlab-merge-dialog">
-            <div className="files-rename-title">{t('Merge !{iid}?', { iid })}</div>
+            <div className="files-rename-title">
+              {mergeAuto ? t('Set auto-merge !{iid}?', { iid }) : t('Merge !{iid}?', { iid })}
+            </div>
             <label className="push-dialog-check">
               <input
                 type="checkbox"
@@ -437,7 +448,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
                 {t('Cancel')}
               </button>
               <button type="button" className="primary" data-testid="gitlab-merge-confirm" disabled={busy} onClick={() => void runMerge()}>
-                {t('Merge')}
+                {mergeAuto ? t('Set to auto-merge') : t('Merge')}
               </button>
             </div>
           </div>

@@ -109,6 +109,7 @@ describe('gitlab agent tools', () => {
     expect(merged).toEqual({ ok: true, message: 'merged' })
     expect(calls[1]).toEqual(['mr', 'merge', '9', '--yes', '--squash'])
     expect(calls[1]).not.toContain('--remove-source-branch')
+    expect(calls[1]).not.toContain('--auto-merge')
   })
 
   it('triggers a manual job and refuses an artifact path outside the project', async () => {

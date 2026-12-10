@@ -2250,12 +2250,19 @@ export function registerIpc(
     const id = gitlabIid(iid)
     const flags = options !== null && typeof options === 'object' && !Array.isArray(options) ? (options as Record<string, unknown>) : null
     if (!parsed.ok) return emptyAction('Invalid repository.')
-    if (id === null || flags === null || typeof flags['squash'] !== 'boolean' || typeof flags['removeSourceBranch'] !== 'boolean') {
+    if (
+      id === null ||
+      flags === null ||
+      typeof flags['squash'] !== 'boolean' ||
+      typeof flags['removeSourceBranch'] !== 'boolean' ||
+      typeof flags['autoMerge'] !== 'boolean'
+    ) {
       return emptyAction('Invalid request.')
     }
     return mergeMergeRequest(gitlab, project, parsed.repo, id, {
       squash: flags['squash'],
-      removeSourceBranch: flags['removeSourceBranch']
+      removeSourceBranch: flags['removeSourceBranch'],
+      autoMerge: flags['autoMerge']
     })
   })
 

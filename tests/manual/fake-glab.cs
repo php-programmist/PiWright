@@ -3,7 +3,7 @@ using System.Linq;
 
 class FakeGlab {
   static int Main(string[] args) {
-    if (args.Any(arg => arg.Contains("auto-merge"))) {
+    if (args.Any(arg => arg.Contains("auto-merge")) && !(args.Length >= 2 && args[0] == "mr" && args[1] == "merge" && args.Contains("--auto-merge"))) {
       Console.Error.WriteLine("auto-merge was passed");
       return 2;
     }
@@ -55,6 +55,7 @@ class FakeGlab {
         return 2;
       }
       Console.WriteLine("Auto-merge enabled");
+      if (args.Contains("--auto-merge")) Console.WriteLine("flag-auto-merge");
       if (args.Contains("--squash")) Console.WriteLine("squash");
       if (args.Contains("--remove-source-branch")) Console.WriteLine("remove-source-branch");
       return 0;

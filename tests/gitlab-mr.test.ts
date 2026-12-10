@@ -14,6 +14,7 @@ import {
   parseMrNotes,
   parseRepoDefaultBranch,
   parseUnifiedDiff,
+  pipelineAwaitsChecks,
   viewMrArgs
 } from '../src/shared/gitlab-mr'
 import {
@@ -112,22 +113,33 @@ describe('parseMrNotes', () => {
 })
 
 describe('merge request commands', () => {
-  it('adds squash and remove-source-branch only when set, and never auto-merge', () => {
+  it('adds squash, remove-source-branch, and auto-merge only when set', () => {
     const cases = [
-      mergeMrArgs(12, { squash: false, removeSourceBranch: false }),
-      mergeMrArgs(12, { squash: true, removeSourceBranch: false }),
-      mergeMrArgs(12, { squash: false, removeSourceBranch: true }),
-      mergeMrArgs(12, { squash: true, removeSourceBranch: true })
+      mergeMrArgs(12, { squash: false, removeSourceBranch: false, autoMerge: false }),
+      mergeMrArgs(12, { squash: true, removeSourceBranch: false, autoMerge: false }),
+      mergeMrArgs(12, { squash: false, removeSourceBranch: true, autoMerge: false }),
+      mergeMrArgs(12, { squash: true, removeSourceBranch: true, autoMerge: false }),
+      mergeMrArgs(12, { squash: true, removeSourceBranch: true, autoMerge: true })
     ]
     expect(cases[0]).toEqual(['mr', 'merge', '12', '--yes'])
     expect(cases[1]).toEqual(['mr', 'merge', '12', '--yes', '--squash'])
     expect(cases[2]).toEqual(['mr', 'merge', '12', '--yes', '--remove-source-branch'])
     expect(cases[3]).toEqual(['mr', 'merge', '12', '--yes', '--squash', '--remove-source-branch'])
-    for (const args of cases) expect(args.join(' ')).not.toContain('auto-merge')
+    expect(cases[4]).toEqual(['mr', 'merge', '12', '--yes', '--squash', '--remove-source-branch', '--auto-merge'])
+    for (const args of cases.slice(0, 4)) expect(args.join(' ')).not.toContain('auto-merge')
     expect(approveMrArgs(12)).toEqual(['mr', 'approve', '12'])
     expect(commentMrArgs(12, 'hello')).toEqual(['mr', 'note', 'create', '12', '-m', 'hello'])
     expect(viewMrArgs(12)).toEqual(['mr', 'view', '12'])
     expect(noteListArgs(12)).toEqual(['mr', 'note', 'list', '12'])
+  })
+
+  it('reports awaiting pipeline checks', () => {
+    for (const status of ['created', 'waiting_for_resource', 'preparing', 'pending', 'running', 'scheduled', 'manual']) {
+      expect(pipelineAwaitsChecks(status)).toBe(true)
+    }
+    for (const status of [null, 'success', 'failed', 'canceled', 'cancelled', 'skipped', '']) {
+      expect(pipelineAwaitsChecks(status)).toBe(false)
+    }
   })
 
   it('views the merge request even when note list fails, and keeps merge stdout', async () => {
@@ -150,7 +162,7 @@ describe('merge request commands', () => {
     expect(viewed.detail?.iid).toBe(12)
     expect(viewed.comments).toEqual([])
     expect(viewed.commentsError).toBe('notes unavailable')
-    const merged = await mergeMergeRequest(gitlab, project, 'web', 12, { squash: true, removeSourceBranch: false })
+    const merged = await mergeMergeRequest(gitlab, project, 'web', 12, { squash: true, removeSourceBranch: false, autoMerge: false })
     expect(merged).toEqual({ ok: true, error: null, stdout: '✓ Auto-merge enabled\n', stderr: '' })
     const approved = await approveMergeRequest(gitlab, project, undefined, 12)
     expect(approved.ok).toBe(false)

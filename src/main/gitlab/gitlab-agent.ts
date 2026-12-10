@@ -180,7 +180,8 @@ async function dispatch(gitlab: Runner, project: ProjectEntry, body: Record<stri
     return action(
       await mergeMergeRequest(gitlab, project, repo, iid, {
         squash: body['squash'] === true,
-        removeSourceBranch: body['removeSourceBranch'] === true
+        removeSourceBranch: body['removeSourceBranch'] === true,
+        autoMerge: false
       })
     )
   }

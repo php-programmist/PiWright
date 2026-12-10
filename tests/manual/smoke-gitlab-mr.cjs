@@ -83,6 +83,12 @@ function fail(message) {
   if (refresh.height > 36 || refresh.text.includes("\n")) fail(`refresh wraps ${JSON.stringify(refresh)}`);
   if (layout.pipeline.trim() !== "running") fail(`pipeline ${layout.pipeline}`);
   if (!layout.web) fail("web link missing");
+  const autoMergeUi = await page.evaluate(() => ({
+    mergeText: document.querySelector('[data-testid="gitlab-mr-merge"]')?.textContent?.trim() ?? "",
+    hint: document.querySelector('[data-testid="gitlab-mr-auto-merge-hint"]')?.textContent ?? ""
+  }));
+  if (autoMergeUi.mergeText !== "Set to auto-merge") fail(`merge button ${JSON.stringify(autoMergeUi.mergeText)}`);
+  if (!autoMergeUi.hint.includes("Merge when all merge checks pass")) fail(`auto-merge hint ${JSON.stringify(autoMergeUi.hint)}`);
   await page.screenshot({ path: path.join(__dirname, "out-gitlab-mr.png") });
 
   await page.click('[data-testid="gitlab-mr-merge"]');
@@ -100,7 +106,7 @@ function fail(message) {
     dialog: document.querySelector('[data-testid="gitlab-merge-dialog"]') !== null
   }));
   if (merged.dialog) fail("merge dialog stayed open");
-  if (!merged.output.includes("Auto-merge enabled") || !merged.output.includes("squash") || merged.output.includes("remove-source-branch")) {
+  if (!merged.output.includes("Auto-merge enabled") || !merged.output.includes("squash") || merged.output.includes("remove-source-branch") || !merged.output.includes("flag-auto-merge")) {
     fail(`stdout ${merged.output}`);
   }
 

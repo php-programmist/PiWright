@@ -34,6 +34,7 @@ export interface GitLabMrViewResult {
 export interface GitLabMrMergeOptions {
   squash: boolean
   removeSourceBranch: boolean
+  autoMerge: boolean
 }
 
 export interface GitLabMrActionResult {
@@ -101,12 +102,19 @@ export interface GitLabMrDiffResult {
   error: string | null
 }
 
-/** `--squash` and `--remove-source-branch` only when asked. Never `--auto-merge`. */
 export function mergeMrArgs(iid: number, options: GitLabMrMergeOptions): string[] {
   const args = ['mr', 'merge', String(iid), '--yes']
   if (options.squash) args.push('--squash')
   if (options.removeSourceBranch) args.push('--remove-source-branch')
+  if (options.autoMerge) args.push('--auto-merge')
   return args
+}
+
+export function pipelineAwaitsChecks(status: string | null): boolean {
+  return (
+    status !== null &&
+    ['created', 'waiting_for_resource', 'preparing', 'pending', 'running', 'scheduled', 'manual'].includes(status)
+  )
 }
 
 export function commentMrArgs(iid: number, message: string): string[] {
