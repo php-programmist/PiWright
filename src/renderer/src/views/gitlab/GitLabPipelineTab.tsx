@@ -3,6 +3,7 @@ import type { GitLabCiJob, GitLabCiPipeline, GitLabCiViewResult } from '../../..
 import { useT } from '../../lib/i18n'
 import { useGitLabTabLoadStore } from '../../stores/gitlab-tab-load'
 import { tabId, type ProjectTab } from '../../stores/tabs'
+import { GITLAB_TAB_FRESH_MS, readPipeline, refreshPlan, writePipeline, type PipelineCacheValue } from './gitlab-tab-cache'
 
 const PIPELINE_STATUSES = new Set([
   'success',
@@ -45,13 +46,22 @@ function showError(text: string | null, translate: (key: string) => string): str
   return KNOWN_ERRORS.has(text) ? translate(text) : text
 }
 
+function cacheValue(result: GitLabCiViewResult): PipelineCacheValue {
+  if (result.ok && result.pipeline !== null) return { pipeline: result.pipeline, error: null }
+  return { pipeline: null, error: result.ok ? 'glab failed' : result.error ?? 'glab failed' }
+}
+
 export function GitLabPipelineTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const t = useT()
   const pipelineId = tab.pipelineId
   const scope = `${tab.project.kind}\0${tab.project.dir}\0${tab.project.serverId ?? ''}\0${tab.repo ?? ''}\0${pipelineId ?? ''}`
-  const [loadedScope, setLoadedScope] = useState<string | null>(null)
-  const [pipeline, setPipeline] = useState<GitLabCiPipeline | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [hydrated] = useState<{ scope: string; pipeline: GitLabCiPipeline | null; error: string | null } | null>(() => {
+    const cached = readPipeline(scope, Date.now())
+    return cached === null ? null : { scope, pipeline: cached.pipeline, error: cached.error }
+  })
+  const [loadedScope, setLoadedScope] = useState<string | null>(hydrated?.scope ?? null)
+  const [pipeline, setPipeline] = useState<GitLabCiPipeline | null>(hydrated?.pipeline ?? null)
+  const [error, setError] = useState<string | null>(hydrated?.error ?? null)
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [selected, setSelected] = useState<number | null>(null)
@@ -65,6 +75,13 @@ export function GitLabPipelineTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
   const alive = useRef(true)
   const loadGen = useRef(0)
   const logGen = useRef(0)
+  const busyRef = useRef(false)
+  const armRef = useRef<(waitMs: number) => void>(() => {})
+  const paramsRef = useRef({ project: tab.project, repo: tab.repo })
+  useEffect(() => {
+    paramsRef.current = { project: tab.project, repo: tab.repo }
+    busyRef.current = busy
+  }, [tab.project, tab.repo, busy])
   const current = loadedScope === scope
   const shown = current ? pipeline : null
   const shownError = pipelineId === undefined ? t('Invalid request.') : current ? showError(error, t) : null
@@ -101,30 +118,47 @@ export function GitLabPipelineTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
 
   useEffect(() => {
     if (pipelineId === undefined) return
-    const ticket = ++loadGen.current
-    const requested = scope
-    void window.piwright.gitlabCiGet(tab.project, pipelineId, tab.repo).then((result) => {
-      if (ticket !== loadGen.current) return
-      setLoadedScope(requested)
-      if (!result.ok || result.pipeline === null) {
-        setPipeline(null)
-        setError(result.error ?? 'glab failed')
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let ticket = -1
+    const arm = (waitMs: number): void => {
+      if (stopped) return
+      if (timer !== null) clearTimeout(timer)
+      timer = setTimeout(() => void fetchAuto(), waitMs)
+    }
+    const fetchAuto = async (): Promise<void> => {
+      if (stopped) return
+      if (busyRef.current) {
+        arm(GITLAB_TAB_FRESH_MS)
         return
       }
-      setError(null)
-      setPipeline(result.pipeline)
-      setSelected((jobId) => (result.pipeline?.jobs.some((job) => job.id === jobId) ? jobId : null))
-    })
+      ticket = ++loadGen.current
+      const result = await window.piwright.gitlabCiGet(paramsRef.current.project, pipelineId, paramsRef.current.repo)
+      if (stopped || ticket !== loadGen.current) return
+      applyView(result, scope)
+      writePipeline(scope, cacheValue(result), Date.now())
+      arm(GITLAB_TAB_FRESH_MS)
+    }
+    armRef.current = arm
+    const now = Date.now()
+    const cached = readPipeline(scope, now)
+    const plan = refreshPlan(cached === null ? null : cached.at, now)
+    if (plan.fetchNow) void fetchAuto()
+    else arm(plan.waitMs)
     return () => {
+      stopped = true
+      if (timer !== null) clearTimeout(timer)
+      armRef.current = () => {}
       if (loadGen.current === ticket) loadGen.current += 1
     }
-  }, [pipelineId, tab.repo, tab.project, scope])
+  }, [pipelineId, scope])
 
   useEffect(() => {
     if (pipelineId === undefined || selectedJob === null || logKey === null) return
     const ticket = ++logGen.current
     const jobId = selectedJob.id
     const requested = logKey
+    // A refreshed pipeline payload replaces selectedJob with a new object, so this effect refetches the log without a loading flash: logKey stays the same.
     void window.piwright.gitlabCiTrace(tab.project, pipelineId, jobId, tab.repo).then((result) => {
       if (ticket !== logGen.current) return
       setLogLoaded(requested)
@@ -157,9 +191,12 @@ export function GitLabPipelineTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
 
   const reload = async (): Promise<void> => {
     if (pipelineId === undefined) return
+    const ticket = ++loadGen.current
     const result = await window.piwright.gitlabCiGet(tab.project, pipelineId, tab.repo)
-    if (!alive.current) return
+    if (!alive.current || ticket !== loadGen.current) return
     applyView(result, scope)
+    writePipeline(scope, cacheValue(result), Date.now())
+    armRef.current(GITLAB_TAB_FRESH_MS)
   }
 
   const runJobAction = async (kind: 'retry' | 'cancel-job' | 'trigger'): Promise<void> => {

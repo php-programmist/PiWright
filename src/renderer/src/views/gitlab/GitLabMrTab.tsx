@@ -8,6 +8,7 @@ import { useGitLabTabLoadStore } from '../../stores/gitlab-tab-load'
 import { openMrFileDiff } from '../../stores/mr-diff'
 import { projectKey, useSessionsStore } from '../../stores/sessions'
 import { tabId, useTabsStore, type ProjectTab } from '../../stores/tabs'
+import { GITLAB_TAB_FRESH_MS, readMr, refreshPlan, writeMr } from './gitlab-tab-cache'
 
 const PIPELINE_STATUSES = new Set([
   'success',
@@ -65,11 +66,15 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const t = useT()
   const iid = tab.iid
   const scope = `${tab.project.kind}\0${tab.project.dir}\0${tab.project.serverId ?? ''}\0${tab.repo ?? ''}\0${iid ?? ''}`
-  const [loadedScope, setLoadedScope] = useState<string | null>(null)
-  const [detail, setDetail] = useState<GitLabMrDetail | null>(null)
-  const [comments, setComments] = useState<GitLabMrComment[]>([])
-  const [commentsError, setCommentsError] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [hydrated] = useState<{ scope: string; detail: GitLabMrDetail | null; comments: GitLabMrComment[]; commentsError: string | null; error: string | null } | null>(() => {
+    const cached = readMr(scope, Date.now())
+    return cached === null ? null : { scope, ...cached }
+  })
+  const [loadedScope, setLoadedScope] = useState<string | null>(hydrated?.scope ?? null)
+  const [detail, setDetail] = useState<GitLabMrDetail | null>(hydrated?.detail ?? null)
+  const [comments, setComments] = useState<GitLabMrComment[]>(hydrated?.comments ?? [])
+  const [commentsError, setCommentsError] = useState<string | null>(hydrated?.commentsError ?? null)
+  const [error, setError] = useState<string | null>(hydrated?.error ?? null)
   const [notice, setNotice] = useState<{ scope: string; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [draft, setDraft] = useState('')
@@ -86,6 +91,13 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const [hiddenError, setHiddenError] = useState<string | null>(null)
   const alive = useRef(true)
   const loadGen = useRef(0)
+  const busyRef = useRef(false)
+  const armRef = useRef<(waitMs: number) => void>(() => {})
+  const paramsRef = useRef({ project: tab.project, repo: tab.repo })
+  useEffect(() => {
+    paramsRef.current = { project: tab.project, repo: tab.repo }
+    busyRef.current = busy
+  }, [tab.project, tab.repo, busy])
   const current = loadedScope === scope
   const mergeOpen = mergeScope === scope
   const shownDetail = current ? detail : null
@@ -112,21 +124,45 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
 
   useEffect(() => {
     if (iid === undefined) return
-    const ticket = ++loadGen.current
-    const requested = scope
-    void window.piwright.gitlabMrView(tab.project, iid, tab.repo).then((result) => {
-      if (ticket !== loadGen.current) return
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    let ticket = -1
+    const arm = (waitMs: number): void => {
+      if (stopped) return
+      if (timer !== null) clearTimeout(timer)
+      timer = setTimeout(() => void fetchAuto(), waitMs)
+    }
+    const fetchAuto = async (): Promise<void> => {
+      if (stopped) return
+      if (busyRef.current) {
+        arm(GITLAB_TAB_FRESH_MS)
+        return
+      }
+      ticket = ++loadGen.current
+      const result = await window.piwright.gitlabMrView(paramsRef.current.project, iid, paramsRef.current.repo)
+      if (stopped || ticket !== loadGen.current) return
       const fields = viewFields(result)
-      setLoadedScope(requested)
+      writeMr(scope, fields, Date.now())
+      setLoadedScope(scope)
       setDetail(fields.detail)
       setComments(fields.comments)
       setCommentsError(fields.commentsError)
       setError(fields.error)
-    })
+      arm(GITLAB_TAB_FRESH_MS)
+    }
+    armRef.current = arm
+    const now = Date.now()
+    const cached = readMr(scope, now)
+    const plan = refreshPlan(cached === null ? null : cached.at, now)
+    if (plan.fetchNow) void fetchAuto()
+    else arm(plan.waitMs)
     return () => {
+      stopped = true
+      if (timer !== null) clearTimeout(timer)
+      armRef.current = () => {}
       if (loadGen.current === ticket) loadGen.current += 1
     }
-  }, [iid, tab.repo, tab.project, scope])
+  }, [iid, scope])
 
   useEffect(() => {
     if (!mergeOpen) return
@@ -142,6 +178,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
 
   const acceptView = (result: GitLabMrViewResult): void => {
     const fields = viewFields(result)
+    writeMr(scope, fields, Date.now())
     setLoadedScope(scope)
     setDetail(fields.detail)
     setComments(fields.comments)
@@ -155,6 +192,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
     const result = await window.piwright.gitlabMrView(tab.project, iid, tab.repo)
     if (!alive.current || ticket !== loadGen.current) return
     acceptView(result)
+    armRef.current(GITLAB_TAB_FRESH_MS)
   }
 
   const openMerge = (): void => {
