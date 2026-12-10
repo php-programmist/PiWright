@@ -269,6 +269,7 @@ describe('GitLabService', () => {
     expect((await service.run(native, undefined, ['auth', 'login'])).stderr).toContain('TTY')
     expect((await service.run(native, undefined, ['mr', 'merge', '1'])).stderr).toContain('--yes')
     expect((await service.run(native, undefined, ['mr', 'checkout', '4', '--worktree', '../review'])).stderr).toContain('--worktree')
+    expect((await service.run(native, undefined, ['ci', 'status', '--show-token'])).stderr).toContain('--show-token')
     expect(spawnMock).not.toHaveBeenCalled()
   })
 

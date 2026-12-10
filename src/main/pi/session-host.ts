@@ -24,6 +24,9 @@ import { ensureLoopStopExtension } from './loop-stop-extension'
 import { ensureModelsRefreshExtension, MODELS_REFRESH_COMMAND } from './models-refresh-extension'
 import { ensureKanbanExtension } from './kanban-extension'
 import { ensureBrowserExtension } from './browser-extension'
+import { ensureGitlabExtension, gitlabMergeEnv } from './gitlab-extension'
+import { decodeGitlabAgentTitle, gitlabAgentCall } from '../gitlab/gitlab-agent'
+import { GitLabService } from '../gitlab/gitlab-service'
 import { ensureSubagentBridgeExtension } from './subagent-bridge-extension'
 import { readAttachmentImages } from '../attachments/attachments'
 import { runHandshake, decodeSessionTokens, decodeCommands, decodeModel, dataObject } from './handshake'
@@ -114,7 +117,8 @@ function ensurePiwrightExtensions(project: ProjectEntry, settings: Settings): Pr
     ...(advancedFlag(settings, project, 'handoffEnabled') ? [ensureHandoffExtension(project, settings)] : []),
     ...(advancedFlag(settings, project, 'loopsEnabled') ? [ensureLoopStopExtension(project, settings)] : []),
     ...(advancedFlag(settings, project, 'kanbanEnabled') ? [ensureKanbanExtension(project, settings)] : []),
-    ...(advancedFlag(settings, project, 'browserEnabled') ? [ensureBrowserExtension(project, settings)] : [])
+    ...(advancedFlag(settings, project, 'browserEnabled') ? [ensureBrowserExtension(project, settings)] : []),
+    ...(advancedFlag(settings, project, 'gitlabEnabled') ? [ensureGitlabExtension(project, settings)] : [])
   ]
   return Promise.all(extensions)
 }
@@ -207,6 +211,8 @@ export class SessionHost {
   private idleKillTimer: NodeJS.Timeout | null = null
   /** prompt/edit/rewind ещё не дошёл до agent_start — процесс не гасить. */
   private idleKillHeld = false
+  /** Запрос GitLab-tool ещё выполняется — процесс не гасить. */
+  private gitlabInflight = 0
   private queuedSteering = 0
   private queuedFollowUp = 0
   /** Таймер ожидания nudge от pi-subagents после завершения последнего субагента. */
@@ -480,11 +486,13 @@ export class SessionHost {
       const installed = await this.installExtensions(this.project, settings)
       // Env браузера (CDP) + managed MCP-запись — до спавна: pi читает mcp.json на старте.
       const browserEnv = this.browserTools !== null ? await this.browserTools(this.project) : null
+      const mergeEnv = gitlabMergeEnv(settings, this.project)
+      const spawnEnv = browserEnv === null && mergeEnv === null ? null : { ...(browserEnv ?? {}), ...(mergeEnv ?? {}) }
       // WSL: pi внутри дистрибутива UNC-путь не видит — для `-e` нужен POSIX-путь.
       const extensionPaths = installed.map((path) =>
         path !== null && this.project.kind === 'wsl' ? (stripWslUncPrefix(path) ?? path) : path
       )
-      await conn.start({ cwd: projectDir, args: piArgs(this.sessionFile, extensionPaths, splitArgs(settings.piExtraArgs)), env: browserEnv })
+      await conn.start({ cwd: projectDir, args: piArgs(this.sessionFile, extensionPaths, splitArgs(settings.piExtraArgs)), env: spawnEnv })
       // Форк/клон до хендшейка — иначе pi писал бы в файл родительской сессии (как в jb-pi).
       if (this.forkSpec !== undefined) await this.branchAtStart(conn)
       // Handoff: линидж родителя — new_session до хендшейка, чтобы хендшейк увидел уже финальный файл.
@@ -741,7 +749,7 @@ export class SessionHost {
   }
 
   private canIdleKill(): boolean {
-    if (this.idleKillHeld || this.ownPromptPending) return false
+    if (this.idleKillHeld || this.ownPromptPending || this.gitlabInflight > 0) return false
     if (this.conn === null || !this.conn.running) return false
     if (this.lastState !== 'ready') return false
     if (this.pendingDialogs.size > 0) return false
@@ -783,8 +791,33 @@ export class SessionHost {
       .catch(() => {})
   }
 
-  /** Диалоги (confirm/select/input/editor) — в реестр и renderer; fire-and-forget методы — мимо. */
+  /** Ответ tool GitLab без карточки диалога. Префикс уже проверен. */
+  private answerGitlabAgent(id: string, title: string): void {
+    this.gitlabInflight += 1
+    this.cancelIdleKill()
+    const finish = (text: string): void => {
+      this.gitlabInflight = Math.max(0, this.gitlabInflight - 1)
+      this.conn?.respondExtensionUi(id, { value: text })
+      this.armIdleKill()
+    }
+    const body = decodeGitlabAgentTitle(title)
+    if (body === undefined || body === null) {
+      finish(JSON.stringify({ ok: false, error: 'Invalid request.' }))
+      return
+    }
+    void gitlabAgentCall(new GitLabService(this.getSettings), this.project, body).then(
+      (value) => finish(JSON.stringify(value)),
+      (err: unknown) => finish(JSON.stringify({ ok: false, error: errorMessage(err) }))
+    )
+  }
+
+  /** Диалоги (confirm/select/input/editor) — в реестр и renderer; fire-and-forget методы — мимо.
+   *  input с префиксом GitLab — не диалог: ответ пишет GitLabService. */
   private handleDialogRequest(id: string, method: string, payload: Record<string, unknown>): void {
+    if (method === 'input' && typeof payload['title'] === 'string' && decodeGitlabAgentTitle(payload['title']) !== undefined) {
+      this.answerGitlabAgent(id, payload['title'])
+      return
+    }
     const dialog = decodeExtensionDialog(method, payload)
     if (dialog === null) {
       const ui = decodeExtensionUi(method, payload)

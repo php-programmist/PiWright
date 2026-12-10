@@ -38,6 +38,7 @@ function blocked(args: string[]): string | null {
     if (arg === '--live' || arg === '--wait' || arg.startsWith('--live=') || arg.startsWith('--wait=')) {
       return 'glab does not run with --live or --wait'
     }
+    if (arg === '--show-token' || arg.startsWith('--show-token=')) return 'glab --show-token is not allowed'
   }
   const positional = args.filter((arg) => !arg.startsWith('-'))
   const command = `${positional[0] ?? ''} ${positional[1] ?? ''}`

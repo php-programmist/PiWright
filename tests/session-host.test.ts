@@ -457,6 +457,60 @@ it('resume from history keeps the persisted session name, not the first prompt',
     host.dispose()
   })
 
+  it('answers a gitlab tool request without opening a dialog', async () => {
+    const title = 'piwright:gitlab:' + Buffer.from('not-json', 'utf8').toString('base64')
+    const child = new ScriptedChild((type) => {
+      if (type === 'get_state') return handshakeData('C:\\proj\\.pi\\sessions\\a.jsonl')
+      if (type === 'get_available_models') return { models: [] }
+      if (type === 'get_commands') return { commands: [] }
+      if (type === 'get_available_thinking_levels') return { levels: ['off'] }
+      if (type === 'prompt') {
+        queueMicrotask(() => {
+          child?.emitData(`{"type":"extension_ui_request","id":"g1","method":"input","title":${JSON.stringify(title)}}\n`)
+        })
+        return { disposition: 'started' }
+      }
+      return null
+    })
+    currentChild = child
+    const { host, events } = makeHost([child])
+    await host.prompt('go')
+    await vi.waitFor(() => {
+      expect(child.sent.some((c) => c['type'] === 'extension_ui_response')).toBe(true)
+    })
+    expect(events.some((e) => e.type === 'dialog_open')).toBe(false)
+    expect(child.sent.find((c) => c['type'] === 'extension_ui_response')).toMatchObject({
+      id: 'g1',
+      value: '{"ok":false,"error":"Invalid request."}'
+    })
+    host.dispose()
+  })
+
+  it('passes the gitlab merge env only into a new pi process', async () => {
+    const child = scriptedChild('C:\\proj\\.pi\\sessions\\a.jsonl')
+    currentChild = child
+    const envs: (Record<string, string> | null | undefined)[] = []
+    const backend: PiBackend = {
+      displayName: 'fake',
+      spawner: async (req) => {
+        envs.push(req.env)
+        return child as unknown as ChildProcess
+      }
+    }
+    const host = new SessionHost(
+      () => ({ ...SETTINGS, gitlabEnabled: true, gitlabAgentMerge: true }),
+      { onEvent: () => {}, onStatus: () => {}, onHandoffRequest: () => {}, onBrowserOpenPanel: () => {} },
+      PROJECT,
+      {
+        createBackend: async () => ({ backend, error: null }),
+        installExtensions: async () => []
+      }
+    )
+    await host.prompt('ping')
+    expect(envs[0]?.['PIWRIGHT_GITLAB_AGENT_MERGE']).toBe('1')
+    host.dispose()
+  })
+
   it('WSL bundled extension UNC paths are converted to POSIX for pi args', async () => {
     const child = scriptedChild('/home/u/proj/.pi/sessions/a.jsonl')
     currentChild = child
