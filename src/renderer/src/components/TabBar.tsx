@@ -12,6 +12,7 @@ import { useFilesStore } from '../stores/files'
 import { useDeployStore } from '../stores/deploy'
 import { useDeploySyncStore } from '../stores/deploy-sync'
 import { useGitStore } from '../stores/git'
+import { useGitLabTabLoadStore } from '../stores/gitlab-tab-load'
 import { useMrDiffStore } from '../stores/mr-diff'
 import { useT } from '../lib/i18n'
 import { closeSessionAndSweepWorktree, makeSessionBackground } from '../lib/worktree-cleanup'
@@ -227,6 +228,7 @@ export function TabBar(): React.JSX.Element | null {
   )
   const chatHosts = useChatStore((s) => s.hosts)
   const deploySyncStates = useDeploySyncStore((s) => s.byTab)
+  const gitlabLoading = useGitLabTabLoadStore((s) => s.loadingIds)
   const entry = useTabsStore((s) => (s.activeProjectKey !== null ? s.byProject[s.activeProjectKey] : undefined))
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [wtCreating, setWtCreating] = useState(false)
@@ -392,6 +394,13 @@ export function TabBar(): React.JSX.Element | null {
         <span className={`tab-dot sync-${deploySyncStates[tabId(tab)].phase}`} title={deploySyncStates[tabId(tab)].phase} />
       )}
       <span className="tab-name">{tabLabel(tab, t)}</span>
+      {(tab.kind === 'gitlab-mr' || tab.kind === 'gitlab-pipeline') && gitlabLoading[tabId(tab)] === true && (
+        <span className="tab-loader" data-testid="tab-loader" aria-hidden="true">
+          <svg width="12" height="12" viewBox="0 0 16 16">
+            <path d="M8 2.2a5.8 5.8 0 1 1-5.2 3.2" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+          </svg>
+        </span>
+      )}
       <button
         className="icon tab-close"
         title={t('Close tab')}

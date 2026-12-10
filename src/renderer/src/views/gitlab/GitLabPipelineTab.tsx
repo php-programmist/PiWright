@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { GitLabCiJob, GitLabCiPipeline, GitLabCiViewResult } from '../../../../shared/gitlab-ci'
 import { useT } from '../../lib/i18n'
-import type { ProjectTab } from '../../stores/tabs'
+import { useGitLabTabLoadStore } from '../../stores/gitlab-tab-load'
+import { tabId, type ProjectTab } from '../../stores/tabs'
 
 const PIPELINE_STATUSES = new Set([
   'success',
@@ -72,6 +73,12 @@ export function GitLabPipelineTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
   const logKey = pipelineId !== undefined && selectedJob !== null ? `${scope}\0${selectedJob.id}\0${logNonce}` : null
   const logLoading = logKey !== null && logLoaded !== logKey
   const loading = pipelineId !== undefined && !current
+
+  const tabKey = tabId(tab)
+  useEffect(() => {
+    useGitLabTabLoadStore.getState().setLoading(tabKey, loading)
+    return () => useGitLabTabLoadStore.getState().setLoading(tabKey, false)
+  }, [tabKey, loading])
 
   useEffect(() => {
     alive.current = true

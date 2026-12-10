@@ -5958,6 +5958,20 @@ pre.code-block {
   font-size: 12px;
 }
 
+.tab-loader {
+  flex: none;
+  display: flex;
+  animation: tab-loader-spin 0.8s linear infinite;
+}
+
+.tab-loader svg {
+  display: block;
+}
+
+@keyframes tab-loader-spin {
+  to { transform: rotate(360deg); }
+}
+
 .tab-close {
   flex: none;
   font-size: 12px;

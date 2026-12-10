@@ -4,9 +4,10 @@ import { pipelineAwaitsChecks } from '../../../../shared/gitlab-mr'
 import type { GitLabMrComment, GitLabMrDetail, GitLabMrDiffFile, GitLabMrViewResult } from '../../../../shared/gitlab-mr'
 import { useT } from '../../lib/i18n'
 import { useGitStore } from '../../stores/git'
+import { useGitLabTabLoadStore } from '../../stores/gitlab-tab-load'
 import { openMrFileDiff } from '../../stores/mr-diff'
 import { projectKey, useSessionsStore } from '../../stores/sessions'
-import { useTabsStore, type ProjectTab } from '../../stores/tabs'
+import { tabId, useTabsStore, type ProjectTab } from '../../stores/tabs'
 
 const PIPELINE_STATUSES = new Set([
   'success',
@@ -95,6 +96,12 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const banner = shownError !== null && shownError !== hiddenError ? shownError : null
   const shownNotice = notice !== null && notice.scope === scope ? notice.text : null
   const loading = iid !== undefined && !current
+
+  const tabKey = tabId(tab)
+  useEffect(() => {
+    useGitLabTabLoadStore.getState().setLoading(tabKey, loading)
+    return () => useGitLabTabLoadStore.getState().setLoading(tabKey, false)
+  }, [tabKey, loading])
 
   useEffect(() => {
     alive.current = true
