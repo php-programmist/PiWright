@@ -87,6 +87,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const current = loadedScope === scope
   const mergeOpen = mergeScope === scope
   const shownDetail = current ? detail : null
+  const actionable = shownDetail !== null && shownDetail.state !== 'merged' && shownDetail.state !== 'closed'
   const shownComments = current ? comments : []
   const shownCommentsError = current ? showError(commentsError, t) : null
   const shownError = iid === undefined ? t('Invalid request.') : current ? showError(error, t) : null
@@ -148,7 +149,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   }
 
   const openMerge = (): void => {
-    if (busy) return
+    if (!actionable || busy) return
     setSquash(false)
     setRemoveSource(false)
     setMergeAuto(pipelineAwaitsChecks(shownDetail?.pipelineStatus ?? null))
@@ -156,7 +157,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   }
 
   const runMerge = async (): Promise<void> => {
-    if (iid === undefined || busy) return
+    if (!actionable || iid === undefined || busy) return
     setBusy(true)
     setError(null)
     const result = await window.piwright.gitlabMrMerge(
@@ -224,7 +225,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   }
 
   const runApprove = async (): Promise<void> => {
-    if (iid === undefined || busy) return
+    if (!actionable || iid === undefined || busy) return
     setBusy(true)
     setError(null)
     const result = await window.piwright.gitlabMrApprove(tab.project, iid, tab.repo)
@@ -324,12 +325,16 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
             {t('Diff')}
           </button>
         )}
-        <button type="button" className="primary" data-testid="gitlab-mr-merge" disabled={busy || iid === undefined} onClick={openMerge}>
-          {autoMergePending ? t('Set to auto-merge') : t('Merge')}
-        </button>
-        <button type="button" data-testid="gitlab-mr-approve" disabled={busy || iid === undefined} onClick={() => void runApprove()}>
-          {t('Approve')}
-        </button>
+        {actionable && (
+          <button type="button" className="primary" data-testid="gitlab-mr-merge" disabled={busy || iid === undefined} onClick={openMerge}>
+            {autoMergePending ? t('Set to auto-merge') : t('Merge')}
+          </button>
+        )}
+        {actionable && (
+          <button type="button" data-testid="gitlab-mr-approve" disabled={busy || iid === undefined} onClick={() => void runApprove()}>
+            {t('Approve')}
+          </button>
+        )}
         {shownDetail !== null && httpUrl(shownDetail.webUrl) && (
           <button type="button" data-testid="gitlab-mr-web" onClick={openWeb}>
             {t('Open in browser')}
@@ -412,7 +417,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
           {t('Send')}
         </button>
       </div>
-      {mergeOpen && iid !== undefined && (
+      {mergeOpen && actionable && iid !== undefined && (
         <div
           className="files-rename-overlay"
           onMouseDown={(event) => {
