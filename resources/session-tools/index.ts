@@ -16,10 +16,10 @@ export default function (pi: ExtensionAPI): void {
 		name: RENAME_SESSION_TOOL_NAME,
 		label: "Rename session",
 		description: `Rename the current session so the user can find it later in the session list and history.
-Call it once as soon as the work item is known — normally right after taking a task from the kanban board, with that task's title as the name. The name replaces the first-message heuristic everywhere the session is listed, so a loop that works through many tasks stays navigable. Call it again if the scope of the work turns out to be different.`,
-		promptSnippet: "rename_session: name the current session (right after taking a task, use the task title)",
+kanban_pick_task already names the session from the card title — call this only when the scope changes, not again right after a pick. The name replaces the first-message heuristic everywhere the session is listed.`,
+		promptSnippet: "rename_session: rename the session when its scope changes (kanban_pick_task already names it)",
 		promptGuidelines: [
-			"Rename the session as the first action after taking a kanban task, using the task title as the session name.",
+			"Do not call rename_session right after kanban_pick_task — that tool already set the session name to the card title. Call rename_session only when the scope of the work changes.",
 		],
 		parameters: Type.Object({
 			name: Type.String({

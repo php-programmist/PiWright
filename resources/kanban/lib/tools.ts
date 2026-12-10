@@ -277,8 +277,15 @@ function checklistSection(card: KanbanCard): string {
   return `\n\nChecklist (${done}/${items.length} done) — acceptance criteria; mark nothing yourself, the user checks items off during acceptance:\n${lines.join('\n')}`
 }
 
+const PICK_SESSION_NAME_MAX = 120
+
+/** Same collapse/trim/120 as rename_session. Duplicated: the kanban extension is copied standalone and cannot import session-tools. */
+function sessionNameFromTitle(title: string): string {
+  return title.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, PICK_SESSION_NAME_MAX)
+}
+
 /** Читает задачу: с id — конкретную карточку, без id — первую по order в колонке.
- *  Карточку не перемещает — агент двигает её сам через kanban_move согласно воркфлоу. */
+ *  Карточку не перемещает. При id сессии пишет details.sessionName и один комментарий-ссылку. */
 export async function kanbanPickTask(
   env: KanbanToolEnv,
   args: { board?: string; project?: string; column?: string; id?: string }
@@ -330,6 +337,29 @@ export async function kanbanPickTask(
     }
     card = first
   }
+  const sessionName = sessionNameFromTitle(card.title)
+  const sessionId = env.session?.id.trim() ?? ''
+  let sessionNote = ' No session id — rename and session-link comment skipped.'
+  if (sessionId.length > 0 && sessionName.length > 0) {
+    const already = card.comments.some((comment) => comment.session?.id === sessionId)
+    if (already) {
+      sessionNote = ` Session renamed to "${sessionName}". This session already has a comment on the card — no duplicate link added.`
+    } else {
+      const comment = buildComment(env, 'Session linked.', { sessionName }, [])
+      try {
+        await casMutate(createFsStore(ctx.dir), ctx.board.id, (board) => ({
+          board: applyCardComment(board, { id: card.id, comment }),
+          value: true
+        }))
+        card = { ...card, comments: [...card.comments, comment] }
+        sessionNote =
+          ` Session renamed to "${sessionName}". Session-link comment added.` +
+          ' Do not call rename_session or add another session-link comment for this pick.'
+      } catch (err) {
+        sessionNote = ` Session rename requested as "${sessionName}", but the session-link comment failed: ${errorText(err)}`
+      }
+    }
+  }
   const description = card.description.length > 0 ? `\n\nDescription:\n${card.description}` : ''
   const checklist = checklistSection(card)
   const comments = await commentsSection(ctx.root, card)
@@ -338,8 +368,14 @@ export async function kanbanPickTask(
   return {
     text:
       `Picked card ${card.id} "${card.title}" (column "${column.name}").` +
-      ` The card is not moved — move it with kanban_move according to the workflow when appropriate.${description}${checklist}${comments.text}${workflowText}`,
-    details: { picked: true, cardId: card.id, title: card.title, columnId: column.id },
+      ` The card is not moved — move it with kanban_move according to the workflow when appropriate.${sessionNote}${description}${checklist}${comments.text}${workflowText}`,
+    details: {
+      picked: true,
+      cardId: card.id,
+      title: card.title,
+      columnId: column.id,
+      ...(sessionId.length > 0 && sessionName.length > 0 ? { sessionName } : {})
+    },
     images: comments.images
   }
 }

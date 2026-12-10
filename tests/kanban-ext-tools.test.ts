@@ -102,6 +102,37 @@ describe('kanban_pick_task', () => {
     expect(match.text).toContain('Solo')
   })
 
+  it('links the session once and does not move the card', async () => {
+    const dir = tmpDir('piwright-kanban-tool-')
+    await kanbanCreateCard(env(dir), { title: '  Line\nbreak   task  ', column: 'Todo' })
+    const session = { id: 'sess-1', name: 'old' }
+    const result = await kanbanPickTask(env(dir, session), { column: 'Todo' })
+    expect(result.text).toContain('Session renamed to "Line break task"')
+    expect(result.text).toContain('Session-link comment added')
+    expect(result.text).toContain('The card is not moved')
+    expect(result.details).toMatchObject({ picked: true, sessionName: 'Line break task' })
+    const board = await findBoard(dir)
+    const card = board.cards.find((item) => item.title === 'Line\nbreak   task')!
+    expect(card.columnId).toBe(board.columns.find((item) => item.name === 'Todo')!.id)
+    expect(card.comments).toHaveLength(1)
+    expect(card.comments[0].text).toBe('Session linked.')
+    expect(card.comments[0].session).toEqual({ id: 'sess-1', title: 'Line break task' })
+    const again = await kanbanPickTask(env(dir, session), { column: 'Todo' })
+    expect(again.text).toContain('no duplicate link added')
+    const reread = await findBoard(dir)
+    expect(reread.cards.find((item) => item.id === card.id)!.comments).toHaveLength(1)
+  })
+
+  it('skips the session link when the pick has no session', async () => {
+    const dir = tmpDir('piwright-kanban-tool-')
+    await kanbanCreateCard(env(dir), { title: 'Plain', column: 'Todo' })
+    const result = await kanbanPickTask(env(dir), { column: 'Todo' })
+    expect(result.text).toContain('No session id')
+    expect(result.details).not.toHaveProperty('sessionName')
+    const board = await findBoard(dir)
+    expect(board.cards.find((item) => item.title === 'Plain')!.comments).toHaveLength(0)
+  })
+
   it('requires column or id', async () => {
     const dir = tmpDir('piwright-kanban-tool-')
     const result = await kanbanPickTask(env(dir), {})

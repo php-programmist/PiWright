@@ -59,10 +59,10 @@ export default function (pi: ExtensionAPI): void {
     name: 'kanban_pick_task',
     label: 'Kanban: pick task',
     description:
-      'Read a kanban task to work on: with id — that exact card, without id — the first card of the given column. Returns the card with the workflow bound to its column. The card is NOT moved — move it with kanban_move according to the workflow when appropriate. Call this when the user asks to take or work on a task from the kanban board, including when they give a card id.',
-    promptSnippet: 'kanban_pick_task: read a kanban task by id or the first card of an explicit column (card is not moved)',
+      'Read a kanban task to work on: with id — that exact card, without id — the first card of the given column. Returns the card with the workflow bound to its column. Renames the current session to the card title and adds one session-link comment. The card is NOT moved — move it with kanban_move according to the workflow when appropriate. Call this when the user asks to take or work on a task from the kanban board, including when they give a card id.',
+    promptSnippet: 'kanban_pick_task: read a kanban task by id or the first card of an explicit column; renames the session and links it; card is not moved',
     promptGuidelines: [
-      'When taking a kanban task: call kanban_pick_task first (with the card id if the user gave one, otherwise with the column) — the result includes the workflow of the card\'s column, follow it; then rename_session to the task title. Move the card with kanban_move only when the workflow says so.',
+      'When taking a kanban task: call kanban_pick_task first (with the card id if the user gave one, otherwise with the column). The tool renames the session to the card title and adds a session-link comment — do not call rename_session or add another session-link comment for that pick. The result includes the workflow of the card\'s column, follow it. Move the card with kanban_move only when the workflow says so.',
       'Card images are returned as image blocks in the same result — study them before implementing. The attachments/ paths are relative to <repoRoot>/.piwright/kanban, so use the absolute path printed next to each file to read it directly.',
       'If the card has no acceptance checklist yet, propose one after you have asked the user your clarifying questions (ask_question): 3–7 concrete, verifiable acceptance criteria derived from the task and the answers, and add them with kanban_checklist (action add). Never mark checklist items done — only the user checks them off during acceptance.'
     ],
@@ -76,7 +76,10 @@ export default function (pi: ExtensionAPI): void {
     }),
     executionMode: 'sequential',
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-      return run(kanbanPickTask(env(ctx), params))
+      const resolved = await kanbanPickTask(env(ctx), params)
+      const name = resolved.details?.sessionName
+      if (typeof name === 'string' && name.length > 0) pi.setSessionName(name)
+      return run(Promise.resolve(resolved))
     }
   })
 

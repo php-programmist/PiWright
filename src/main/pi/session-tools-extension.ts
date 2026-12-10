@@ -4,7 +4,7 @@ import type { ProjectEntry, Settings } from '../../shared/ipc-contracts'
 import { installBundledExtension, piwrightExtensionTarget, type ExtensionTarget } from './bundled-extensions'
 import sessionToolsIndexTs from '../../../resources/session-tools/index.ts?raw'
 
-export const SESSION_TOOLS_EXTENSION_VERSION = 'session-tools-1'
+export const SESSION_TOOLS_EXTENSION_VERSION = 'session-tools-2'
 
 const SESSION_TOOLS_EXTENSION_FILES: Record<string, string> = {
   'index.ts': sessionToolsIndexTs
