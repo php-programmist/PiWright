@@ -60,12 +60,14 @@ export function GitLabPipelineTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
   const [logNonce, setLogNonce] = useState(0)
   const [logLoaded, setLogLoaded] = useState<string | null>(null)
   const [confirm, setConfirm] = useState<null | 'job' | 'pipeline'>(null)
+  const [hiddenError, setHiddenError] = useState<string | null>(null)
   const alive = useRef(true)
   const loadGen = useRef(0)
   const logGen = useRef(0)
   const current = loadedScope === scope
   const shown = current ? pipeline : null
   const shownError = pipelineId === undefined ? t('Invalid request.') : current ? showError(error, t) : null
+  const banner = shownError !== null && shownError !== hiddenError ? shownError : null
   const selectedJob: GitLabCiJob | null = shown?.jobs.find((job) => job.id === selected) ?? null
   const logKey = pipelineId !== undefined && selectedJob !== null ? `${scope}\0${selectedJob.id}\0${logNonce}` : null
   const logLoading = logKey !== null && logLoaded !== logKey
@@ -221,52 +223,71 @@ export function GitLabPipelineTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
 
   return (
     <div className="gitlab-tab" data-testid="gitlab-pipeline-tab">
-      <div className="gitlab-mr-head">
-        <h2 className="gitlab-mr-title" data-testid="gitlab-pipeline-title">
-          {heading} {title}
-        </h2>
-        <button type="button" data-testid="gitlab-pipeline-refresh" disabled={busy || pipelineId === undefined} onClick={() => void reload()}>
-          {t('Refresh')}
-        </button>
+      <div className="gitlab-tab-head">
+        <div className="gitlab-mr-head">
+          <h2 className="gitlab-mr-title" data-testid="gitlab-pipeline-title">
+            {heading} {title}
+          </h2>
+          <button type="button" data-testid="gitlab-pipeline-refresh" disabled={busy || pipelineId === undefined} onClick={() => void reload()}>
+            {t('Refresh')}
+          </button>
+        </div>
+        {shown !== null && (
+          <div className="gitlab-mr-meta" data-testid="gitlab-pipeline-meta">
+            {shown.status.length > 0 && (
+              <span className={`gitlab-badge gitlab-badge-${statusClass(shown.status)}`} data-testid="gitlab-pipeline-status">
+                {shown.status}
+              </span>
+            )}
+            {shown.sha.length > 0 && (
+              <span className="gitlab-chip" data-testid="gitlab-pipeline-sha">
+                {shown.sha}
+              </span>
+            )}
+          </div>
+        )}
+        <div className="gitlab-mr-actions">
+          <div className="gitlab-mr-actions-main">
+            <button type="button" data-testid="gitlab-job-retry" disabled={jobActionsDisabled} onClick={() => void runJobAction('retry')}>
+              {t('Retry')}
+            </button>
+            {shown !== null && httpUrl(shown.webUrl) && (
+              <button type="button" data-testid="gitlab-pipeline-web" onClick={openWeb}>
+                {t('Open in browser')}
+              </button>
+            )}
+            <button type="button" data-testid="gitlab-job-trigger" disabled={jobActionsDisabled} onClick={() => void runJobAction('trigger')}>
+              {t('Trigger')}
+            </button>
+            <button type="button" data-testid="gitlab-job-artifacts" disabled={jobActionsDisabled} onClick={() => void runArtifacts()}>
+              {t('Download artifacts')}
+            </button>
+          </div>
+          <div className="gitlab-mr-actions-side">
+            <button type="button" className="danger" data-testid="gitlab-job-cancel" disabled={jobActionsDisabled} onClick={() => setConfirm('job')}>
+              {t('Cancel job')}
+            </button>
+            <button
+              type="button"
+              className="danger"
+              data-testid="gitlab-pipeline-cancel"
+              disabled={busy || pipelineId === undefined}
+              onClick={() => setConfirm('pipeline')}
+            >
+              {t('Cancel pipeline')}
+            </button>
+          </div>
+        </div>
+        {banner !== null && (
+          <div className="gitlab-alert" role="alert" data-testid="gitlab-pipeline-error">
+            <span className="gitlab-alert-text">{banner}</span>
+            <button type="button" data-testid="gitlab-pipeline-error-dismiss" aria-label={t('Close')} onClick={() => setHiddenError(banner)}>
+              ×
+            </button>
+          </div>
+        )}
       </div>
       {loading && <div className="panel-hint">{t('loading…')}</div>}
-      {shown !== null && (
-        <div className="gitlab-mr-meta" data-testid="gitlab-pipeline-meta">
-          {shown.status.length > 0 && (
-            <span className={`gitlab-badge gitlab-badge-${statusClass(shown.status)}`} data-testid="gitlab-pipeline-status">
-              {shown.status}
-            </span>
-          )}
-          {shown.sha.length > 0 && <span data-testid="gitlab-pipeline-sha">{shown.sha}</span>}
-        </div>
-      )}
-      <div className="gitlab-mr-actions">
-        {shown !== null && httpUrl(shown.webUrl) && (
-          <button type="button" data-testid="gitlab-pipeline-web" onClick={openWeb}>
-            {t('Open in browser')}
-          </button>
-        )}
-        <button type="button" data-testid="gitlab-job-retry" disabled={jobActionsDisabled} onClick={() => void runJobAction('retry')}>
-          {t('Retry')}
-        </button>
-        <button type="button" data-testid="gitlab-job-cancel" disabled={jobActionsDisabled} onClick={() => setConfirm('job')}>
-          {t('Cancel job')}
-        </button>
-        <button type="button" data-testid="gitlab-job-trigger" disabled={jobActionsDisabled} onClick={() => void runJobAction('trigger')}>
-          {t('Trigger')}
-        </button>
-        <button type="button" data-testid="gitlab-job-artifacts" disabled={jobActionsDisabled} onClick={() => void runArtifacts()}>
-          {t('Download artifacts')}
-        </button>
-        <button
-          type="button"
-          data-testid="gitlab-pipeline-cancel"
-          disabled={busy || pipelineId === undefined}
-          onClick={() => setConfirm('pipeline')}
-        >
-          {t('Cancel pipeline')}
-        </button>
-      </div>
       {shown !== null && shown.jobs.length === 0 && (
         <div className="panel-hint" data-testid="gitlab-jobs-empty">
           {t('No jobs')}
@@ -290,11 +311,6 @@ export function GitLabPipelineTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
             </li>
           ))}
         </ul>
-      )}
-      {shownError !== null && (
-        <p className="gitlab-mr-error" data-testid="gitlab-pipeline-error">
-          {shownError}
-        </p>
       )}
       {notice !== null && (
         <p className="gitlab-mr-output" data-testid="gitlab-pipeline-output">

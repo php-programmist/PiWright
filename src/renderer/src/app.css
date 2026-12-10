@@ -6497,6 +6497,24 @@ tr.md-flash > th {
 .gitlab-badge-created,
 .gitlab-badge-preparing { color: var(--yellow); }
 
+.gitlab-tab-head .gitlab-badge-success,
+.gitlab-tab-head .gitlab-badge-merged { color: var(--green); background: color-mix(in srgb, var(--green) 18%, transparent); }
+.gitlab-tab-head .gitlab-badge-failed,
+.gitlab-tab-head .gitlab-badge-canceled,
+.gitlab-tab-head .gitlab-badge-cancelled,
+.gitlab-tab-head .gitlab-badge-closed,
+.gitlab-tab-head .gitlab-badge-locked { color: var(--red); background: color-mix(in srgb, var(--red) 18%, transparent); }
+.gitlab-tab-head .gitlab-badge-running,
+.gitlab-tab-head .gitlab-badge-pending,
+.gitlab-tab-head .gitlab-badge-created,
+.gitlab-tab-head .gitlab-badge-preparing,
+.gitlab-tab-head .gitlab-badge-scheduled,
+.gitlab-tab-head .gitlab-badge-waiting-for-resource,
+.gitlab-tab-head .gitlab-badge-manual,
+.gitlab-tab-head .gitlab-badge-opened { color: var(--yellow); background: color-mix(in srgb, var(--yellow) 18%, transparent); }
+.gitlab-tab-head .gitlab-badge-skipped,
+.gitlab-tab-head .gitlab-badge-unknown { color: var(--text-dim); }
+
 .gitlab-probe,
 .gitlab-error {
   padding: 12px;
@@ -6516,7 +6534,7 @@ tr.md-flash > th {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 16px;
+  padding: 0 16px 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -6556,6 +6574,11 @@ tr.md-flash > th {
   border-color: var(--accent);
 }
 
+.gitlab-mr-actions button.danger {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 55%, var(--border-strong));
+}
+
 .gitlab-mr-head button:disabled,
 .gitlab-mr-actions button:disabled,
 .gitlab-mr-form button:disabled {
@@ -6572,10 +6595,77 @@ tr.md-flash > th {
   font-size: 12.5px;
 }
 
+.gitlab-tab-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0 -16px;
+  padding: 16px 16px 12px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.gitlab-chip {
+  flex: none;
+  border-radius: 4px;
+  padding: 0 6px;
+  background: var(--hover);
+  color: var(--text);
+  font-size: 12px;
+}
+
 .gitlab-mr-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
+}
+
+.gitlab-mr-actions-main,
+.gitlab-mr-actions-side {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.gitlab-mr-actions-side {
+  margin-left: auto;
+}
+
+.gitlab-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, var(--red) 40%, var(--border));
+  border-radius: 4px;
+  background: var(--error-bg);
+  color: var(--error-text);
+  font-size: 13px;
+  white-space: pre-wrap;
+}
+
+.gitlab-alert-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.gitlab-alert button {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
 }
 
 .gitlab-mr-files {

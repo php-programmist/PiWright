@@ -82,6 +82,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const [squash, setSquash] = useState(false)
   const [removeSource, setRemoveSource] = useState(false)
   const [mergeAuto, setMergeAuto] = useState(false)
+  const [hiddenError, setHiddenError] = useState<string | null>(null)
   const alive = useRef(true)
   const loadGen = useRef(0)
   const current = loadedScope === scope
@@ -91,6 +92,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const shownComments = current ? comments : []
   const shownCommentsError = current ? showError(commentsError, t) : null
   const shownError = iid === undefined ? t('Invalid request.') : current ? showError(error, t) : null
+  const banner = shownError !== null && shownError !== hiddenError ? shownError : null
   const shownNotice = notice !== null && notice.scope === scope ? notice.text : null
   const loading = iid !== undefined && !current
 
@@ -281,66 +283,80 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
 
   return (
     <div className="gitlab-tab" data-testid="gitlab-mr-tab">
-      <div className="gitlab-mr-head">
-        <h2 className="gitlab-mr-title" data-testid="gitlab-mr-title">
-          {heading} {title}
-        </h2>
-        <button type="button" data-testid="gitlab-mr-refresh" disabled={busy || iid === undefined} onClick={() => void reload()}>
-          {t('Refresh')}
-        </button>
+      <div className="gitlab-tab-head">
+        <div className="gitlab-mr-head">
+          <h2 className="gitlab-mr-title" data-testid="gitlab-mr-title">
+            {heading} {title}
+          </h2>
+          <button type="button" data-testid="gitlab-mr-refresh" disabled={busy || iid === undefined} onClick={() => void reload()}>
+            {t('Refresh')}
+          </button>
+        </div>
+        {shownDetail !== null && (
+          <div className="gitlab-mr-meta" data-testid="gitlab-mr-meta">
+            <span className={`gitlab-badge gitlab-badge-${shownDetail.state}`}>{stateLabel}</span>
+            <span>{shownDetail.author}</span>
+            <span className="gitlab-chip">
+              {shownDetail.sourceBranch} → {shownDetail.targetBranch}
+            </span>
+            {shownDetail.pipelineStatus !== null &&
+              (shownDetail.pipelineId !== null ? (
+                <button
+                  type="button"
+                  className={`gitlab-badge gitlab-badge-${statusClass(shownDetail.pipelineStatus)}`}
+                  data-testid="gitlab-mr-pipeline"
+                  onClick={openPipeline}
+                >
+                  {shownDetail.pipelineStatus}
+                </button>
+              ) : (
+                <span className={`gitlab-badge gitlab-badge-${statusClass(shownDetail.pipelineStatus)}`} data-testid="gitlab-mr-pipeline">
+                  {shownDetail.pipelineStatus}
+                </span>
+              ))}
+          </div>
+        )}
+        <div className="gitlab-mr-actions">
+          <div className="gitlab-mr-actions-main">
+            {actionable && (
+              <button type="button" className="primary" data-testid="gitlab-mr-merge" disabled={busy || iid === undefined} onClick={openMerge}>
+                {autoMergePending ? t('Set to auto-merge') : t('Merge')}
+              </button>
+            )}
+            {actionable && (
+              <button type="button" data-testid="gitlab-mr-approve" disabled={busy || iid === undefined} onClick={() => void runApprove()}>
+                {t('Approve')}
+              </button>
+            )}
+          </div>
+          <div className="gitlab-mr-actions-side">
+            {localMr && (
+              <button type="button" data-testid="gitlab-mr-checkout" disabled={busy || iid === undefined} onClick={() => void runCheckout()}>
+                {t('Checkout')}
+              </button>
+            )}
+            {localMr && (
+              <button type="button" data-testid="gitlab-mr-diff" disabled={busy || iid === undefined} onClick={() => void runDiff()}>
+                {t('Diff')}
+              </button>
+            )}
+            {shownDetail !== null && httpUrl(shownDetail.webUrl) && (
+              <button type="button" data-testid="gitlab-mr-web" onClick={openWeb}>
+                {t('Open in browser')}
+              </button>
+            )}
+          </div>
+        </div>
+        {banner !== null && (
+          <div className="gitlab-alert" role="alert" data-testid="gitlab-mr-error">
+            <span className="gitlab-alert-text">{banner}</span>
+            <button type="button" data-testid="gitlab-mr-error-dismiss" aria-label={t('Close')} onClick={() => setHiddenError(banner)}>
+              ×
+            </button>
+          </div>
+        )}
       </div>
       {loading && <div className="panel-hint">{t('loading…')}</div>}
-      {shownDetail !== null && (
-        <div className="gitlab-mr-meta" data-testid="gitlab-mr-meta">
-          <span>{shownDetail.author}</span>
-          <span>
-            {shownDetail.sourceBranch} → {shownDetail.targetBranch}
-          </span>
-          <span>{stateLabel}</span>
-          {shownDetail.pipelineStatus !== null &&
-            (shownDetail.pipelineId !== null ? (
-              <button
-                type="button"
-                className={`gitlab-badge gitlab-badge-${statusClass(shownDetail.pipelineStatus)}`}
-                data-testid="gitlab-mr-pipeline"
-                onClick={openPipeline}
-              >
-                {shownDetail.pipelineStatus}
-              </button>
-            ) : (
-              <span className={`gitlab-badge gitlab-badge-${statusClass(shownDetail.pipelineStatus)}`} data-testid="gitlab-mr-pipeline">
-                {shownDetail.pipelineStatus}
-              </span>
-            ))}
-        </div>
-      )}
-      <div className="gitlab-mr-actions">
-        {localMr && (
-          <button type="button" data-testid="gitlab-mr-checkout" disabled={busy || iid === undefined} onClick={() => void runCheckout()}>
-            {t('Checkout')}
-          </button>
-        )}
-        {localMr && (
-          <button type="button" data-testid="gitlab-mr-diff" disabled={busy || iid === undefined} onClick={() => void runDiff()}>
-            {t('Diff')}
-          </button>
-        )}
-        {actionable && (
-          <button type="button" className="primary" data-testid="gitlab-mr-merge" disabled={busy || iid === undefined} onClick={openMerge}>
-            {autoMergePending ? t('Set to auto-merge') : t('Merge')}
-          </button>
-        )}
-        {actionable && (
-          <button type="button" data-testid="gitlab-mr-approve" disabled={busy || iid === undefined} onClick={() => void runApprove()}>
-            {t('Approve')}
-          </button>
-        )}
-        {shownDetail !== null && httpUrl(shownDetail.webUrl) && (
-          <button type="button" data-testid="gitlab-mr-web" onClick={openWeb}>
-            {t('Open in browser')}
-          </button>
-        )}
-      </div>
       {autoMergePending && (
         <div className="panel-hint" data-testid="gitlab-mr-auto-merge-hint">
           {t('Merge when all merge checks pass')}
@@ -361,11 +377,6 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
             </li>
           ))}
         </ul>
-      )}
-      {shownError !== null && (
-        <pre className="gitlab-mr-error" data-testid="gitlab-mr-error">
-          {shownError}
-        </pre>
       )}
       {shownNotice !== null && (
         <pre className="gitlab-mr-output" data-testid="gitlab-mr-output">
