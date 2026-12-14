@@ -49,6 +49,7 @@ export function HttpFileEditor({ tab, wordWrap }: { tab: ProjectTab; wordWrap: b
   const project = tab.project
   const contents = useFilesStore((s) => s.contents)
   const content = contents[path] ?? ''
+  const fileLoaded = contents[path] !== undefined
   const env = useFilesStore((s) => s.httpEnv[path] ?? null)
   const setHttpEnv = useFilesStore((s) => s.setHttpEnv)
   const saveContent = useFilesStore((s) => s.saveContent)
@@ -203,18 +204,19 @@ export function HttpFileEditor({ tab, wordWrap }: { tab: ProjectTab; wordWrap: b
   }, [project])
 
   useEffect(() => {
-    if (!editorReady) return
+    if (!editorReady || !fileLoaded) return
     const editor = editorRef.current
     if (editor === null) return
     const model = editor.getModel()
     if (model === null) return
     const handler = registerHttpRunHandler(model.uri, runAtLine)
     const contentListener = model.onDidChangeContent(() => fireHttpLensRefresh())
+    fireHttpLensRefresh()
     return () => {
       handler()
       contentListener.dispose()
     }
-  }, [editorReady, runAtLine])
+  }, [editorReady, runAtLine, fileLoaded])
 
   const startResize = useCallback(
     (event: React.MouseEvent): void => {
@@ -344,7 +346,7 @@ export function HttpFileEditor({ tab, wordWrap }: { tab: ProjectTab; wordWrap: b
           content={content}
           wordWrap={wordWrap}
           language="http"
-          ready={contents[path] !== undefined}
+          ready={fileLoaded}
           onReady={(editor) => {
             editorRef.current = editor
             setEditorReady(true)

@@ -39,7 +39,7 @@ describe('file-scroll', () => {
   })
 
   it('saveDomScroll ignores NaN and negative values without overwriting', () => {
-    const key = domScrollKey('p4', 'e.png', 'image')
+    const key = domScrollKey('p4', 'e.md', 'md')
     saveDomScroll(key, 50, 10)
     saveDomScroll(key, NaN, 0)
     saveDomScroll(key, -1, 0)

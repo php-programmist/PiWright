@@ -7,7 +7,7 @@ export function editorScrollKey(projectId: string, path: string, scope = ''): st
   return `${scope}\0${projectId}\0${path}\0editor`
 }
 
-export function domScrollKey(projectId: string, path: string, mode: 'md' | 'image'): string {
+export function domScrollKey(projectId: string, path: string, mode: 'md'): string {
   return `\0${projectId}\0${path}\0${mode}`
 }
 
