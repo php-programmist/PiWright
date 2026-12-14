@@ -58,7 +58,7 @@ export function RemoteFileViewer({ tab }: { tab: ProjectTab }): React.JSX.Elemen
         {state === undefined || state.loading ? (
           <div className="db-tree-hint" style={{ paddingLeft: 12 }}>{t('loading…')}</div>
         ) : state.error === null ? (
-          <FileEditor project={tab.project} path={path} content={state.content} wordWrap={wordWrap} onSave={onSave} />
+          <FileEditor project={tab.project} path={path} content={state.content} wordWrap={wordWrap} onSave={onSave} scrollScope={`remote:${connectionId}`} />
         ) : null}
       </div>
     </div>

@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef } from 'react'
 import * as monaco from 'monaco-editor'
 import type { ProjectEntry } from '../../../shared/ipc-contracts'
 import { useFilesStore } from '../stores/files'
+import { projectKey } from '../stores/sessions'
+import { editorScrollKey, peekEditorView, saveEditorView } from '../views/files/file-scroll'
 
 interface FileEditorProps {
   project: ProjectEntry
@@ -16,9 +18,11 @@ interface FileEditorProps {
   onSave?: (value: string) => void
   /** Доступ к редактору для надстроек (HTTP-клиент: запуск запросов). */
   onReady?: (editor: monaco.editor.IStandaloneCodeEditor) => void
+  ready?: boolean
+  scrollScope?: string
 }
 
-export function FileEditor({ project, path, content, wordWrap, language, onSave, onReady }: FileEditorProps): React.JSX.Element {
+export function FileEditor({ project, path, content, wordWrap, language, onSave, onReady, ready = true, scrollScope = '' }: FileEditorProps): React.JSX.Element {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null)
   const modelRef = useRef<monaco.editor.ITextModel | null>(null)
@@ -28,6 +32,7 @@ export function FileEditor({ project, path, content, wordWrap, language, onSave,
   const pendingRef = useRef<{ project: ProjectEntry; path: string; value: string } | null>(null)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const applyingRef = useRef(false)
+  const scrollKeyRef = useRef<string | null>(null)
   const targetRef = useRef({ project, path })
   const flushRef = useRef<() => void>(() => {})
 
@@ -78,6 +83,7 @@ export function FileEditor({ project, path, content, wordWrap, language, onSave,
     return () => {
       disposable.dispose()
       flushRef.current()
+      if (scrollKeyRef.current !== null) saveEditorView(scrollKeyRef.current, editor.saveViewState())
       editor.dispose()
       editorRef.current = null
       modelRef.current?.dispose()
@@ -94,21 +100,43 @@ export function FileEditor({ project, path, content, wordWrap, language, onSave,
 
   useEffect(() => {
     const editor = editorRef.current
-    if (editor === null) return
+    if (editor === null || !ready) return
     const safePath = path.replace(/^[\/\\]+/, '')
     const uri = monaco.Uri.parse(`inmemory://file/${safePath}`)
+    const newKey = editorScrollKey(projectKey(project), path, scrollScope)
     if (modelRef.current?.uri.toString() !== uri.toString()) {
+      if (scrollKeyRef.current !== null) saveEditorView(scrollKeyRef.current, editor.saveViewState())
       flushRef.current()
       modelRef.current?.dispose()
       const model = monaco.editor.createModel(content, language ?? undefined, uri)
       modelRef.current = model
       editor.setModel(model)
+      const view = peekEditorView(newKey)
+      if (view !== undefined) editor.restoreViewState(view)
+      scrollKeyRef.current = newKey
     } else if (modelRef.current.getValue() !== content) {
-      applyingRef.current = true
-      modelRef.current.setValue(content)
-      applyingRef.current = false
+      if (scrollKeyRef.current !== null && scrollKeyRef.current !== newKey) {
+        saveEditorView(scrollKeyRef.current, editor.saveViewState())
+        applyingRef.current = true
+        modelRef.current.setValue(content)
+        applyingRef.current = false
+        const view = peekEditorView(newKey)
+        if (view !== undefined) editor.restoreViewState(view)
+      } else {
+        const view = editor.saveViewState()
+        applyingRef.current = true
+        modelRef.current.setValue(content)
+        applyingRef.current = false
+        editor.restoreViewState(view)
+      }
+      scrollKeyRef.current = newKey
+    } else if (scrollKeyRef.current !== newKey) {
+      if (scrollKeyRef.current !== null) saveEditorView(scrollKeyRef.current, editor.saveViewState())
+      const view = peekEditorView(newKey)
+      if (view !== undefined) editor.restoreViewState(view)
+      scrollKeyRef.current = newKey
     }
-  }, [path, content, language])
+  }, [path, content, language, ready, project, scrollScope])
 
   useEffect(() => {
     if (!loaded || jump === null) return

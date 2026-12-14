@@ -1,10 +1,12 @@
 /** Markdown live-preview в стиле Obsidian (фича 29): блоки рендерятся, клик по блоку
  *  открывает его исходник в textarea, уход фокуса/Escape/Ctrl+S — запись в файл. */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ProjectEntry } from '../../../shared/ipc-contracts'
 import { joinMarkdownDoc, markdownTargetAtLine, splitMarkdownDoc } from '../../../shared/markdown-blocks'
 import { continueListItem } from '../../../shared/markdown-enter'
 import { useFilesStore } from '../stores/files'
+import { projectKey } from '../stores/sessions'
+import { domScrollKey, peekDomScroll, saveDomScroll } from '../views/files/file-scroll'
 import { Markdown } from './Markdown'
 
 function flashElement(root: HTMLElement, blockIndex: number, lineInPiece: number): HTMLElement | null {
@@ -58,6 +60,35 @@ export function MarkdownLive({ project, path, content, wordWrap }: MarkdownLiveP
   const saveContent = useFilesStore((s) => s.saveContent)
   const jump = useFilesStore((s) => (s.jump?.path === path ? s.jump : null))
   const loaded = useFilesStore((s) => s.contents[path] !== undefined)
+  const scrollKey = domScrollKey(projectKey(project), path, 'md')
+  const scrollRestoredRef = useRef(false)
+
+  const restoreScroll = useCallback((): void => {
+    const el = rootRef.current
+    if (el === null) return
+    const saved = peekDomScroll(scrollKey)
+    if (saved === undefined) {
+      scrollRestoredRef.current = true
+      return
+    }
+    el.scrollTop = saved.top
+    el.scrollLeft = saved.left
+    const topStuck = saved.top > 0 && el.scrollTop === 0
+    const leftStuck = saved.left > 0 && el.scrollLeft === 0
+    scrollRestoredRef.current = !topStuck && !leftStuck
+  }, [scrollKey])
+
+  useLayoutEffect(() => {
+    if (!loaded || scrollRestoredRef.current) return
+    restoreScroll()
+  }, [loaded, doc, scrollKey, restoreScroll])
+
+  useLayoutEffect(() => {
+    return () => {
+      const el = rootRef.current
+      if (el !== null && scrollRestoredRef.current) saveDomScroll(scrollKey, el.scrollTop, el.scrollLeft)
+    }
+  }, [scrollKey])
 
   useLayoutEffect(() => {
     const pos = caretRef.current
@@ -152,6 +183,11 @@ export function MarkdownLive({ project, path, content, wordWrap }: MarkdownLiveP
     <div
       ref={rootRef}
       className={`md-live${wordWrap ? ' wrap' : ''}`}
+      onScroll={() => {
+        if (!scrollRestoredRef.current) return
+        const el = rootRef.current
+        if (el !== null) saveDomScroll(scrollKey, el.scrollTop, el.scrollLeft)
+      }}
       onMouseDown={() => {
         if (activeRef.current !== null) commit()
       }}

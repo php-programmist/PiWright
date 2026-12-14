@@ -344,6 +344,7 @@ export function HttpFileEditor({ tab, wordWrap }: { tab: ProjectTab; wordWrap: b
           content={content}
           wordWrap={wordWrap}
           language="http"
+          ready={contents[path] !== undefined}
           onReady={(editor) => {
             editorRef.current = editor
             setEditorReady(true)
