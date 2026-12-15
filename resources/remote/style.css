@@ -149,7 +149,6 @@ main {
 .tool .caret { color: var(--muted); flex: none; width: 10px; }
 .tool .name { color: #a9b7c6; font-weight: 600; }
 .tool .args { color: var(--muted); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tool.expanded .args { white-space: normal; text-overflow: clip; }
 .tool .status { flex: none; }
 .tool .status.ok { color: var(--green); }
 .tool .status.err { color: var(--red); }
