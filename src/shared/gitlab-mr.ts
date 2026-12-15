@@ -367,9 +367,10 @@ function headerPaths(line: string): { oldPath: string; newPath: string } | null 
   return { oldPath: rest.slice(2, splitAt), newPath: rest.slice(splitAt + 3) }
 }
 
-function metaPath(line: string, prefix: string): string | null {
+function metaPath(line: string, prefix: string, stripPrefix: boolean): string | null {
   if (!line.startsWith(prefix)) return null
-  return stripAb(unescapeGitPath(line.slice(prefix.length).trim()))
+  const path = unescapeGitPath(line.slice(prefix.length).trim())
+  return stripPrefix ? stripAb(path) : path
 }
 
 function joinSide(lines: string[], trailingNewline: boolean): string {
@@ -379,7 +380,9 @@ function joinSide(lines: string[], trailingNewline: boolean): string {
 }
 
 function parseDiffFile(lines: string[]): GitLabMrDiffFile | null {
-  const header = headerPaths(lines[0] ?? '')
+  const first = lines[0] ?? ''
+  const gitHeader = first.startsWith(DIFF_GIT)
+  const header = gitHeader ? headerPaths(first) : null
   let oldPath = header?.oldPath ?? ''
   let newPath = header?.newPath ?? ''
   let binary = false
@@ -389,11 +392,11 @@ function parseDiffFile(lines: string[]): GitLabMrDiffFile | null {
   let originalNl = true
   let modifiedNl = true
   let last: 'old' | 'new' | 'both' | null = null
-  for (let i = 1; i < lines.length; i++) {
+  for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? ''
     if (!inHunk) {
-      const minus = metaPath(line, '--- ')
-      const plus = metaPath(line, '+++ ')
+      const minus = metaPath(line, '--- ', gitHeader)
+      const plus = metaPath(line, '+++ ', gitHeader)
       if (minus !== null) oldPath = minus
       else if (plus !== null) newPath = plus
       else if (line.startsWith('Binary files ') || line.startsWith('GIT binary patch')) binary = true
@@ -435,19 +438,39 @@ function parseDiffFile(lines: string[]): GitLabMrDiffFile | null {
   }
 }
 
-/** Split a `git diff` / `glab mr diff --color never` patch into files. Text outside `diff --git` is ignored. */
+const GLAB_FILE_MARKERS = ['@@', '--- ', DIFF_GIT, 'Binary files ', 'GIT binary patch']
+
+function glabFileStart(lines: string[], index: number): boolean {
+  if (!lines[index]?.startsWith('--- ')) return false
+  if (!lines[index + 1]?.startsWith('+++ ')) return false
+  const next = lines[index + 2]
+  return next === undefined || next === '' || GLAB_FILE_MARKERS.some((marker) => next.startsWith(marker))
+}
+
+/**
+ * Split a patch into files. A file starts at `diff --git ` or at a glab `--- ` / `+++ ` pair whose
+ * following line begins a hunk, a binary marker, another file, or the end of the patch.
+ */
 export function parseUnifiedDiff(text: string): GitLabMrDiffFile[] {
   const lines = text.split(/\r?\n/)
   const files: GitLabMrDiffFile[] = []
   let index = 0
   while (index < lines.length) {
-    if (!lines[index]?.startsWith(DIFF_GIT)) {
+    const line = lines[index] ?? ''
+    let start: number | null = null
+    if (line.startsWith(DIFF_GIT)) {
+      start = index
+      index += 1
+      while (index < lines.length && !lines[index]?.startsWith(DIFF_GIT)) index += 1
+    } else if (glabFileStart(lines, index)) {
+      start = index
+      index += 2
+      while (index < lines.length && !glabFileStart(lines, index) && !lines[index]?.startsWith(DIFF_GIT)) index += 1
+    }
+    if (start === null) {
       index += 1
       continue
     }
-    const start = index
-    index += 1
-    while (index < lines.length && !lines[index]?.startsWith(DIFF_GIT)) index += 1
     const parsed = parseDiffFile(lines.slice(start, index))
     if (parsed !== null) files.push(parsed)
   }

@@ -293,6 +293,28 @@ const PATCH = [
   '+hi'
 ].join('\n')
 
+const GLAB_PATCH = [
+  'Merge request !4',
+  '--- src/a.ts',
+  '+++ src/a.ts',
+  '@@ -1,2 +1,2 @@',
+  ' same',
+  '-old',
+  '+new',
+  '--- old.ts',
+  '+++ new.ts',
+  '@@ -1 +1 @@',
+  '-a',
+  '\\ No newline at end of file',
+  '+b',
+  '--- pic.bin',
+  '+++ pic.bin',
+  '--- my file.ts',
+  '+++ my file.ts',
+  '@@ -0,0 +1 @@',
+  '+hi'
+].join('\n')
+
 describe('merge request checkout and diff', () => {
   it('checkout stays on the repo branch and diff asks for a raw patch', () => {
     expect(checkoutMrArgs(4)).toEqual(['mr', 'checkout', '4'])
@@ -314,6 +336,45 @@ describe('merge request checkout and diff', () => {
     expect(files[1]).toMatchObject({ original: 'a', modified: 'b\n' })
     expect(files[2]).toMatchObject({ original: '', modified: '' })
     expect(files[3]).toMatchObject({ original: '', modified: 'hi\n' })
+  })
+
+  it('splits a glab patch without `diff --git` headers into the same files', () => {
+    const files = parseUnifiedDiff(GLAB_PATCH)
+    expect(files.map((file) => [file.oldPath, file.path, file.binary])).toEqual([
+      ['src/a.ts', 'src/a.ts', false],
+      ['old.ts', 'new.ts', false],
+      ['pic.bin', 'pic.bin', false],
+      ['my file.ts', 'my file.ts', false]
+    ])
+    expect(files[0]).toMatchObject({ original: 'same\nold\n', modified: 'same\nnew\n' })
+    expect(files[1]).toMatchObject({ original: 'a', modified: 'b\n' })
+    expect(files[2]).toMatchObject({ original: '', modified: '' })
+    expect(files[3]).toMatchObject({ original: '', modified: 'hi\n' })
+  })
+
+  it('keeps a hunk that looks like a glab header inside one file', () => {
+    const files = parseUnifiedDiff(
+      [
+        '--- src/a.ts',
+        '+++ src/a.ts',
+        '@@ -1,3 +1,2 @@',
+        ' keep',
+        '--- not-a-path',
+        '+++ also-not',
+        ' stay'
+      ].join('\n')
+    )
+    expect(files).toHaveLength(1)
+    expect(files[0]).toMatchObject({
+      path: 'src/a.ts',
+      original: 'keep\n-- not-a-path\nstay\n',
+      modified: 'keep\n++ also-not\nstay\n'
+    })
+  })
+
+  it('keeps a glab path that starts with a/ or b/', () => {
+    const files = parseUnifiedDiff(['--- a/foo.ts', '+++ b/bar.ts', '@@ -1 +1 @@', '-a', '+b'].join('\n'))
+    expect(files.map((file) => [file.oldPath, file.path])).toEqual([['a/foo.ts', 'b/bar.ts']])
   })
 
   it('keeps a non-zero glab exit and parses a successful patch', async () => {
