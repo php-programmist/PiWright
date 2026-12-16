@@ -225,7 +225,7 @@ describe('merge request commands', () => {
         if (path.endsWith('/cancel_auto_merge')) return runResult(1, '', '409 Conflict')
         return runResult(0, '{"id":12}\n')
       },
-      async runJson(): Promise<GlabJsonResult<unknown>> {
+      async runJson<T>(): Promise<GlabJsonResult<T>> {
         throw new Error('unused')
       }
     }

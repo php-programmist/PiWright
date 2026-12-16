@@ -831,7 +831,6 @@ const RU: Record<string, string> = {
   'Port {port} is busy — retrying automatically': 'Порт {port} занят — автоматически повторяем попытку',
   'No permission to listen on port {port}': 'Нет прав слушать порт {port}',
   'Remote server did not start on port {port}: {error}': 'Remote-сервер не поднялся на порту {port}: {error}',
-  Retry: 'Повторить',
   'Static PIN code': 'Статичный пин-код',
   '6 digits (empty = random PIN)': '6 цифр (пусто = случайный пин)',
   'PIN must be exactly 6 digits': 'Пин-код должен быть ровно из 6 цифр',

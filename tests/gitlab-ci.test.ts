@@ -113,9 +113,9 @@ describe('pipeline commands', () => {
 function scripted(data: unknown, run: GlabRunResult = runResult(0, 'line'), file: GlabRunResult = runResult(0)) {
   const calls: { kind: string; args: string[]; dest?: string; timeout?: number }[] = []
   const gitlab = {
-    async runJson(_project: ProjectEntry, _repo: string | undefined, args: string[]): Promise<GlabJsonResult<unknown>> {
+    async runJson<T>(_project: ProjectEntry, _repo: string | undefined, args: string[]): Promise<GlabJsonResult<T>> {
       calls.push({ kind: 'json', args })
-      return json(data)
+      return json(data) as GlabJsonResult<T>
     },
     async run(_project: ProjectEntry, _repo: string | undefined, args: string[]): Promise<GlabRunResult> {
       calls.push({ kind: 'run', args })
@@ -144,9 +144,9 @@ describe('viewPipeline', () => {
     expect(ok.calls).toEqual([{ kind: 'json', args: ['ci', 'get', '-p', '90', '--with-job-details'] }])
 
     const bad = scripted(null, runResult(1, '', 'denied'))
-    bad.gitlab.runJson = async (_project, _repo, args) => {
+    bad.gitlab.runJson = async <T>(_project: ProjectEntry, _repo: string | undefined, args: string[]): Promise<GlabJsonResult<T>> => {
       bad.calls.push({ kind: 'json', args })
-      return json(null, false, 'denied')
+      return json(null, false, 'denied') as GlabJsonResult<T>
     }
     const failed = await viewPipeline(bad.gitlab, project, undefined, 90)
     expect(failed).toMatchObject({ ok: false, pipeline: null, error: 'denied' })
@@ -216,7 +216,7 @@ describe('downloadJobArtifacts', () => {
     expect(saved.ok).toBe(false)
     expect(saved.error).toBe('404 no artifacts')
     expect(saved.path).toBeNull()
-    expect(box.calls.find((call) => call.kind === 'file')?.dest.startsWith('D:')).toBe(true)
-    expect(box.calls.find((call) => call.kind === 'file')?.dest.includes('D:/proj')).toBe(false)
+    expect(box.calls.find((call) => call.kind === 'file')?.dest?.startsWith('D:')).toBe(true)
+    expect(box.calls.find((call) => call.kind === 'file')?.dest?.includes('D:/proj')).toBe(false)
   })
 })

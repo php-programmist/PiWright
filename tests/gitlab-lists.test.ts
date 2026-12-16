@@ -247,7 +247,7 @@ describe('gitlab list commands', () => {
     const result = await listMergeRequests(gitlab, project, undefined)
     expect(result).toEqual({ ok: true, items: [], error: null })
     const weird = await listPipelines(
-      { async runJson<T>() { return json<T>({ pipelines: [] }) } },
+      { async runJson<T>() { return json<T>({ pipelines: [] }) }, async run() { return run(0, '{}') } },
       project,
       undefined
     )

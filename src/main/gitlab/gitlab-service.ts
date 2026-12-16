@@ -219,16 +219,16 @@ export class GitLabService {
     timeoutMs: number
   ): Promise<GlabJsonResult<T> | null> {
     const apiArgs = legacyGlabApiArgs(args)
-    if (apiArgs !== null) return parsed(await this.run(project, repo, apiArgs, timeoutMs))
+    if (apiArgs !== null) return parsed<T>(await this.run(project, repo, apiArgs, timeoutMs))
     const pair = legacyGlabPipelineQueries(args)
     if (pair === null) return null
     const header = parsed<unknown>(await this.run(project, repo, ['api', pair.pipeline], timeoutMs))
     if (!header.ok || header.data === null || typeof header.data !== 'object' || Array.isArray(header.data)) {
-      if (!header.ok) return header
+      if (!header.ok) return { ...header, data: null }
       return { ...header, ok: false, data: null, error: GLAB_UNEXPECTED_JSON }
     }
     const jobs = parsed<unknown>(await this.run(project, repo, ['api', pair.jobs], timeoutMs))
-    if (!jobs.ok) return jobs
+    if (!jobs.ok) return { ...jobs, data: null }
     if (!Array.isArray(jobs.data)) return { ...jobs, ok: false, data: null, error: GLAB_UNEXPECTED_JSON }
     return { ...header, data: { ...header.data, jobs: jobs.data } as T }
   }

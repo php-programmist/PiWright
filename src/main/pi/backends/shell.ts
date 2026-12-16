@@ -40,7 +40,7 @@ export function shellQuote(arg: string): string {
 }
 
 /** Команда для bash -lic: исполняемый файл + аргументы, каждый в одинарных кавычках. */
-export function buildBashCommand(executable: string, args: string[]): string {
+export function buildBashCommand(executable: string, args: readonly string[]): string {
   return [executable, ...args].map(shellQuote).join(' ')
 }
 
