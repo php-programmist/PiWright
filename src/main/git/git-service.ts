@@ -19,6 +19,7 @@ import type {
   GitFileDiffResult,
   GitFileEntry,
   GitFirstCommitSubjectResult,
+  GitLogEntry,
   GitLogFilter,
   GitLogResult,
   GitMessageResult,
@@ -37,6 +38,7 @@ import type {
 } from '../../shared/ipc-contracts'
 import { PiConnection } from '../pi/connection'
 import { branchArg, firstCommitSubject } from '../../shared/gitlab-mr'
+import { classifyCommitGraph } from '../../shared/git-log-color'
 import { obj, str } from '../pi/event-translator'
 import { createPiBackend } from '../pi/backends/factory'
 import { buildBashCommand, buildWslSpawnArgs, buildWslUncPath, shellQuote, stripWslUncPrefix } from '../pi/backends/shell'
@@ -885,7 +887,95 @@ export class GitService {
         }
       }
     }
-    return { ok: true, error: null, entries: pageEntries.slice(0, GIT_LOG_PAGE_SIZE), hasMore }
+    const finalEntries = await this.attachGraphMarks(project, pageEntries.slice(0, GIT_LOG_PAGE_SIZE), cwd)
+    return { ok: true, error: null, entries: finalEntries, hasMore }
+  }
+
+  /** Base-ветка графа: origin/HEAD (если ref существует), иначе первый из origin/main, origin/master, main, master. */
+  private async resolveGraphBase(project: ProjectEntry, cwd: string): Promise<string | null> {
+    const symbolic = await this.run(project, ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'], GIT_TIMEOUT_MS, cwd)
+    if (symbolic.code === 0) {
+      const ref = symbolic.stdout.trim()
+      if (ref.length > 0) {
+        const ok = await this.run(project, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], GIT_TIMEOUT_MS, cwd)
+        if (ok.code === 0) return ref
+      }
+    }
+    for (const candidate of ['origin/main', 'origin/master', 'main', 'master']) {
+      const ok = await this.run(project, ['rev-parse', '--verify', '--quiet', `${candidate}^{commit}`], GIT_TIMEOUT_MS, cwd)
+      if (ok.code === 0) return candidate
+    }
+    return null
+  }
+
+  /** Маркеры фрагментов графа для страницы лога; сбой любой git-команды — записи без graph, лог не ломаем. */
+  private async attachGraphMarks(project: ProjectEntry, entries: GitLogEntry[], cwd: string): Promise<GitLogEntry[]> {
+    if (entries.length === 0) return entries
+    const base = await this.resolveGraphBase(project, cwd)
+    if (base === null) return entries
+    const pageHashes = new Set(entries.map((e) => e.hash))
+    const intersect = async (args: string[]): Promise<Set<string>> => {
+      const result = await this.run(project, args, GIT_TIMEOUT_MS, cwd)
+      const set = new Set<string>()
+      if (result.code !== 0) return set
+      for (const line of result.stdout.split('\n')) {
+        const hash = line.trim()
+        if (pageHashes.has(hash)) set.add(hash)
+      }
+      return set
+    }
+    const refs = await this.run(
+      project,
+      ['for-each-ref', 'refs/heads', '--format=%(refname:short)%09%(upstream:short)%09%(upstream:track,nobracket)'],
+      GIT_TIMEOUT_MS,
+      cwd
+    )
+    if (refs.code !== 0) return entries
+    const locals: { name: string; upstream: string | null }[] = []
+    for (const line of refs.stdout.split('\n')) {
+      if (line.trim().length === 0) continue
+      const [name = '', upstream = '', track = ''] = line.split('\t')
+      if (name.length === 0) continue
+      locals.push({ name, upstream: upstream.length > 0 && track.trim() !== 'gone' ? upstream : null })
+    }
+    const head = await this.run(project, ['rev-parse', '--abbrev-ref', 'HEAD'], GIT_TIMEOUT_MS, cwd)
+    const headBranch = head.code === 0 && head.stdout.trim() !== 'HEAD' ? head.stdout.trim() : null
+    const unpushed = new Map<string, ReadonlySet<string>>()
+    const pushed = new Map<string, ReadonlySet<string>>()
+    await Promise.all(
+      locals.map(async (branch) => {
+        if (branch.upstream === null) {
+          unpushed.set(branch.name, await intersect(['rev-list', branch.name, '--not', base]))
+          return
+        }
+        const [ahead, onRemote] = await Promise.all([
+          intersect(['rev-list', branch.name, '--not', branch.upstream]),
+          intersect(['rev-list', branch.upstream, '--not', base])
+        ])
+        unpushed.set(branch.name, ahead)
+        pushed.set(branch.name, onRemote)
+      })
+    )
+    const upstreamNames = new Set(locals.map((b) => b.upstream).filter((u): u is string => u !== null))
+    const remotes = await this.run(project, ['for-each-ref', 'refs/remotes', '--format=%(refname:short)'], GIT_TIMEOUT_MS, cwd)
+    if (remotes.code === 0) {
+      const remoteNames = remotes.stdout
+        .split('\n')
+        .map((line) => line.trim())
+        .filter((name) => name.length > 0 && !name.endsWith('/HEAD') && name !== base && !upstreamNames.has(name))
+      await Promise.all(
+        remoteNames.map(async (name) => {
+          const set = await intersect(['rev-list', name, '--not', base])
+          if (set.size > 0) pushed.set(name, set)
+        })
+      )
+    }
+    const marks = classifyCommitGraph(entries.map((e) => e.hash), unpushed, pushed, headBranch)
+    if (marks.size === 0) return entries
+    return entries.map((entry) => {
+      const mark = marks.get(entry.hash)
+      return mark === undefined ? entry : { ...entry, graph: { branch: mark.branch, pushed: mark.pushed } }
+    })
   }
 
   /** Изменённые файлы коммита: diff против первого родителя (merge — только первая ветка),

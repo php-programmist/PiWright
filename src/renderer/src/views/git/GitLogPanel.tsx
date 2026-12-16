@@ -11,7 +11,7 @@ import { persistPanel } from '../../stores/panels-prefs'
 import { useLang, useT } from '../../lib/i18n'
 import { confirmDialog } from '../../components/ConfirmDialog'
 import { renameDialog } from '../../components/RenameDialog'
-import { computeLanes, formatGitDate, laneColor, type LaneRow } from './git-log-model'
+import { computeLanes, formatGitDate, laneColor, paintLaneColors, type LaneRow, type PaintedLane } from './git-log-model'
 import { BADGE_CLASS } from '../../lib/git-file-class'
 import type { GitCommitFileEntry, GitLogEntry, GitOpResult } from '../../../../shared/ipc-contracts'
 
@@ -32,22 +32,25 @@ async function copyText(text: string): Promise<void> {
 }
 
 /** SVG графа одной строки: вертикали дорожек, точка коммита, кривые к родителям. */
-function LaneGraph({ row, maxLanes }: { row: LaneRow; maxLanes: number }): React.JSX.Element {
+function LaneGraph({ row, paint, maxLanes }: { row: LaneRow; paint: PaintedLane; maxLanes: number }): React.JSX.Element {
   const width = Math.max(maxLanes, row.nextLanes.length) * LANE_STEP + 4
   const x = (lane: number): number => lane * LANE_STEP + 8
   const midY = ROW_HEIGHT / 2
   const lines: React.JSX.Element[] = []
   for (let c = 0; c < row.nextLanes.length; c++) {
-    if (row.nextLanes[c] === null) continue
-    lines.push(
-      <line key={`v${c}`} x1={x(c)} y1={0} x2={x(c)} y2={ROW_HEIGHT} stroke={laneColor(c)} strokeWidth={1.5} />
-    )
-  }
-  // Вход в точку: дорожка коммита могла закончиться в этой строке (nextLanes[lane] уже родитель).
-  if (row.nextLanes[row.lane] === null || row.lane >= row.nextLanes.length) {
-    lines.push(
-      <line key="in" x1={x(row.lane)} y1={0} x2={x(row.lane)} y2={midY} stroke={laneColor(row.lane)} strokeWidth={1.5} />
-    )
+    const above = paint.above[c] ?? null
+    const below = paint.below[c] ?? null
+    if (above === null && below === null) continue
+    if (below === null) {
+      lines.push(<line key={`v${c}`} x1={x(c)} y1={0} x2={x(c)} y2={midY} stroke={above!} strokeWidth={1.5} />)
+    } else if (above === null || above === below) {
+      lines.push(<line key={`v${c}`} x1={x(c)} y1={0} x2={x(c)} y2={ROW_HEIGHT} stroke={below} strokeWidth={1.5} />)
+    } else {
+      lines.push(
+        <line key={`v${c}a`} x1={x(c)} y1={0} x2={x(c)} y2={midY} stroke={above} strokeWidth={1.5} />,
+        <line key={`v${c}b`} x1={x(c)} y1={midY} x2={x(c)} y2={ROW_HEIGHT} stroke={below} strokeWidth={1.5} />
+      )
+    }
   }
   const curves = row.edges
     .filter((target) => target !== row.lane)
@@ -56,7 +59,7 @@ function LaneGraph({ row, maxLanes }: { row: LaneRow; maxLanes: number }): React
         key={`e${i}:${target}`}
         d={`M ${x(row.lane)} ${midY} C ${x(row.lane)} ${ROW_HEIGHT}, ${x(target)} 0, ${x(target)} ${ROW_HEIGHT}`}
         fill="none"
-        stroke={laneColor(target)}
+        stroke={paint.below[target] ?? laneColor(target)}
         strokeWidth={1.5}
       />
     ))
@@ -66,7 +69,7 @@ function LaneGraph({ row, maxLanes }: { row: LaneRow; maxLanes: number }): React
       key={`i${i}:${source}`}
       d={`M ${x(source)} 0 C ${x(source)} ${midY}, ${x(row.lane)} ${midY}, ${x(row.lane)} ${midY}`}
       fill="none"
-      stroke={laneColor(source)}
+      stroke={paint.above[source] ?? laneColor(source)}
       strokeWidth={1.5}
     />
   ))
@@ -75,7 +78,7 @@ function LaneGraph({ row, maxLanes }: { row: LaneRow; maxLanes: number }): React
       {lines}
       {curves}
       {ins}
-      <circle cx={x(row.lane)} cy={midY} r={3.5} fill={laneColor(row.lane)} />
+      <circle cx={x(row.lane)} cy={midY} r={3.5} fill={paint.dot} />
     </svg>
   )
 }
@@ -104,6 +107,7 @@ function RefChip({ label, onTagMenu }: { label: string; onTagMenu?: (name: strin
 function CommitRow({
   entry,
   row,
+  paint,
   maxLanes,
   selected,
   onSelect,
@@ -112,6 +116,7 @@ function CommitRow({
 }: {
   entry: GitLogEntry
   row: LaneRow
+  paint: PaintedLane
   maxLanes: number
   selected: boolean
   onSelect: (hash: string | null) => void
@@ -137,7 +142,7 @@ function CommitRow({
     >
       <span className="gitlog-author">{entry.author}</span>
       <span className="gitlog-date">{formatGitDate(entry.date, lang)}</span>
-      <LaneGraph row={row} maxLanes={maxLanes} />
+      <LaneGraph row={row} paint={paint} maxLanes={maxLanes} />
       <span className="gitlog-subject">{entry.subject}</span>
       <span className="gitlog-refs">
         {entry.refs.map((r) => (
@@ -284,6 +289,7 @@ export function GitLogPanel(): React.JSX.Element {
   }
 
   const rows = useMemo(() => computeLanes(entries), [entries])
+  const paints = useMemo(() => paintLaneColors(rows, entries.map((e) => e.graph ?? null)), [rows, entries])
   const maxLanes = useMemo(() => rows.reduce((max, r) => Math.max(max, r.nextLanes.length), 3), [rows])
   // selectedHash приходит из канбан-чипов коротким (7 символов) — матчим и по префиксу.
   const selected = useMemo(
@@ -567,6 +573,7 @@ export function GitLogPanel(): React.JSX.Element {
               key={entries[i]!.hash}
               entry={entries[i]!}
               row={row}
+              paint={paints[i]!}
               maxLanes={maxLanes}
               selected={entries[i]!.hash === selectedHash}
               onSelect={select}

@@ -1,5 +1,8 @@
 /** Модель графа веток для дока Git Log: раскладка коммитов по дорожкам (lanes)
  *  и форматирование дат. Чистые функции — покрываются юнит-тестами. */
+import { classifyCommitGraph, type GraphMark } from '../../../../shared/git-log-color'
+
+export { classifyCommitGraph, type GraphMark }
 
 export interface LaneInput {
   hash: string
@@ -79,6 +82,86 @@ const LANE_COLORS = [
 
 export function laneColor(lane: number): string {
   return LANE_COLORS[lane % LANE_COLORS.length]!
+}
+
+export interface PaintedLane {
+  dot: string
+  /** Color of the vertical segment above the dot per lane index. null = inactive. */
+  above: (string | null)[]
+  /** Color of the vertical segment below the dot / outgoing edge per lane. null = inactive. */
+  below: (string | null)[]
+}
+
+interface FragmentGroup {
+  branch: string
+  pushed: boolean
+  lanes: Set<number>
+  rows: number[]
+}
+
+function hashName(name: string): number {
+  let h = 0
+  for (let i = 0; i < name.length; i++) {
+    h = (h * 33 + name.charCodeAt(i)) >>> 0
+  }
+  return h
+}
+
+function assignFragmentColors(rows: readonly LaneRow[], marks: readonly (GraphMark | null)[]): Map<number, string> {
+  const groups = new Map<string, FragmentGroup>()
+  for (let i = 0; i < rows.length; i++) {
+    const mark = marks[i]
+    if (mark === null || mark === undefined) continue
+    const key = `${mark.branch}\u0000${mark.pushed}`
+    let group = groups.get(key)
+    if (group === undefined) {
+      group = { branch: mark.branch, pushed: mark.pushed, lanes: new Set(), rows: [] }
+      groups.set(key, group)
+    }
+    group.lanes.add(rows[i]!.lane)
+    group.rows.push(i)
+  }
+  // pushed-группа красится раньше unpushed-сестры, чтобы unpushed мог её избежать.
+  const ordered = [...groups.values()].sort((a, b) => {
+    if (a.branch !== b.branch) return a.branch < b.branch ? -1 : 1
+    return a.pushed === b.pushed ? 0 : a.pushed ? -1 : 1
+  })
+  const chosen = new Map<string, string>()
+  const result = new Map<number, string>()
+  for (const group of ordered) {
+    const forbidden = new Set([...group.lanes].map((lane) => laneColor(lane)))
+    const sibling = chosen.get(`${group.branch}\u0000${!group.pushed}`) ?? null
+    let color: string | null = null
+    for (let i = 0; color === null && i < LANE_COLORS.length; i++) {
+      const candidate = LANE_COLORS[(hashName(group.branch) + (group.pushed ? 0 : 1) + i) % LANE_COLORS.length]!
+      if (!forbidden.has(candidate) && candidate !== sibling) color = candidate
+    }
+    color ??= LANE_COLORS.find((c) => c !== sibling) ?? LANE_COLORS[0]!
+    chosen.set(`${group.branch}\u0000${group.pushed}`, color)
+    for (const i of group.rows) result.set(i, color)
+  }
+  return result
+}
+
+export function paintLaneColors(rows: readonly LaneRow[], marks: readonly (GraphMark | null)[]): PaintedLane[] {
+  const colors = assignFragmentColors(rows, marks)
+  const painted: PaintedLane[] = []
+  const down: (string | null)[] = []
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!
+    const own = colors.get(i) ?? null
+    const above: (string | null)[] = []
+    const below: (string | null)[] = []
+    for (let c = 0; c < row.nextLanes.length; c++) {
+      above.push(down[c] ?? null)
+      if (row.nextLanes[c] === null) below.push(null)
+      else if (row.edges.includes(c)) below.push(own ?? laneColor(c))
+      else below.push(down[c] ?? laneColor(c))
+    }
+    painted.push({ dot: own ?? laneColor(row.lane), above, below })
+    for (let c = 0; c < below.length; c++) down[c] = below[c] ?? null
+  }
+  return painted
 }
 
 const RU_MONTHS = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']

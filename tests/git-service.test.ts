@@ -724,6 +724,22 @@ describe('GitService log filters and commit actions', () => {
     expect(local.branches).not.toContain('origin/main')
   })
 
+  it('log marks pushed and unpushed graph fragments', async () => {
+    const savedBranch = execSync('git rev-parse --abbrev-ref HEAD', { cwd: dir, encoding: 'utf8' }).trim()
+    run('git checkout -q -b graph-color-feature')
+    run('git commit -q --allow-empty -m graph-color-pushed')
+    run('git push -q -u origin graph-color-feature')
+    run('git commit -q --allow-empty -m graph-color-unpushed')
+    run(`git checkout -q ${savedBranch}`)
+    run('git commit -q --allow-empty -m graph-color-main-unpushed')
+    const log = await git.log(project, 0, { all: true })
+    const entryOf = (subject: string) => log.entries.find((e) => e.subject === subject)
+    expect(entryOf('graph-color-pushed')?.graph).toEqual({ branch: 'graph-color-feature', pushed: true })
+    expect(entryOf('graph-color-unpushed')?.graph).toEqual({ branch: 'graph-color-feature', pushed: false })
+    expect(entryOf('graph-color-main-unpushed')?.graph).toEqual({ branch: savedBranch, pushed: false })
+    expect(log.entries.find((e) => e.hash === revParse('origin/main'))?.graph).toBeUndefined()
+  })
+
   it('cherry-pick copies a commit onto the current branch', async () => {
     run('git checkout -q -b cherry-src')
     writeFileSync(join(dir, 'cherry.txt'), 'picked')

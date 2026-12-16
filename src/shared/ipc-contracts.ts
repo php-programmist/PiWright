@@ -590,6 +590,8 @@ export interface GitLogEntry {
   parents: string[]
   /** Имена ref'ов, указывающих на коммит (ветки/теги, без origin/ префикса удалений — как отдал git). */
   refs: string[]
+  /** Фрагмент графа вне base-ветки; отсутствует, если коммит входит в base. pushed=false — впереди upstream. */
+  graph?: { branch: string; pushed: boolean }
 }
 
 /** Строка списка изменений коммита (`git diff-tree --name-status`). */

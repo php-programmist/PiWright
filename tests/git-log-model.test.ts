@@ -1,6 +1,6 @@
-/** computeLanes (раскладка графа) и formatGitDate (даты в стиле PHPStorm). */
+/** computeLanes (раскладка графа), paintLaneColors (цвета фрагментов), classifyCommitGraph и formatGitDate. */
 import { describe, expect, it } from 'vitest'
-import { computeLanes, formatGitDate, laneColor } from '../src/renderer/src/views/git/git-log-model'
+import { classifyCommitGraph, computeLanes, formatGitDate, laneColor, paintLaneColors } from '../src/renderer/src/views/git/git-log-model'
 
 describe('computeLanes', () => {
   it('linear history stays on lane 0', () => {
@@ -71,6 +71,92 @@ describe('laneColor', () => {
   it('cycles the palette', () => {
     expect(laneColor(0)).toBe(laneColor(8))
     expect(laneColor(1)).not.toBe(laneColor(0))
+  })
+})
+
+describe('classifyCommitGraph', () => {
+  it('unpushed wins over pushed for the same hash', () => {
+    const marks = classifyCommitGraph(
+      ['x'],
+      new Map([['feat', new Set(['x'])]]),
+      new Map([['feat', new Set(['x'])]]),
+      null
+    )
+    expect(marks.get('x')).toEqual({ branch: 'feat', pushed: false })
+  })
+
+  it('prefers the head branch, else the lexicographically smallest name', () => {
+    const unpushed = new Map([
+      ['aa', new Set(['x'])],
+      ['zz', new Set(['x'])]
+    ])
+    expect(classifyCommitGraph(['x'], unpushed, new Map(), null).get('x')).toEqual({ branch: 'aa', pushed: false })
+    expect(classifyCommitGraph(['x'], unpushed, new Map(), 'zz').get('x')).toEqual({ branch: 'zz', pushed: false })
+  })
+
+  it('leaves hashes that hit no set unmarked', () => {
+    const marks = classifyCommitGraph(['y'], new Map([['feat', new Set(['x'])]]), new Map(), null)
+    expect(marks.has('y')).toBe(false)
+    expect(marks.size).toBe(0)
+  })
+})
+
+describe('paintLaneColors', () => {
+  it('all-null marks keep today lane colors on a linear history', () => {
+    const rows = computeLanes([
+      { hash: 'a', parents: ['b'] },
+      { hash: 'b', parents: [] }
+    ])
+    const paints = paintLaneColors(rows, [null, null])
+    expect(paints[0]?.dot).toBe(laneColor(0))
+    expect(paints[0]?.below[0]).toBe(laneColor(0))
+    expect(paints[1]?.dot).toBe(laneColor(0))
+    expect(paints[1]?.above[0]).toBe(laneColor(0))
+    expect(paints[1]?.below[0]).toBeNull()
+  })
+
+  it('fragment rows get pairwise distinct colors and pass them down', () => {
+    const rows = computeLanes([
+      { hash: 'a', parents: ['b'] },
+      { hash: 'b', parents: ['c'] },
+      { hash: 'c', parents: [] }
+    ])
+    const paints = paintLaneColors(rows, [
+      { branch: 'feature', pushed: false },
+      { branch: 'feature', pushed: true },
+      null
+    ])
+    expect(paints[0]?.dot).not.toBe(laneColor(0))
+    expect(paints[1]?.dot).not.toBe(laneColor(0))
+    expect(paints[2]?.dot).toBe(laneColor(0))
+    expect(new Set([paints[0]?.dot, paints[1]?.dot, paints[2]?.dot]).size).toBe(3)
+    expect(paints[0]?.below[0]).toBe(paints[1]?.above[0])
+    expect(paints[1]?.below[0]).toBe(paints[2]?.above[0])
+  })
+
+  it('a lane that ended does not keep painting its color', () => {
+    const rows = computeLanes([
+      { hash: 'tip', parents: ['base', 'side'] },
+      { hash: 'side', parents: [] },
+      { hash: 'base', parents: [] }
+    ])
+    const paints = paintLaneColors(rows, [null, { branch: 'feature', pushed: false }, null])
+    expect(paints[2]?.above[1] ?? null).toBeNull()
+    expect(paints[2]?.below[1] ?? null).toBeNull()
+  })
+
+  it('different branch names on the same lane get different colors', () => {
+    const rows = computeLanes([
+      { hash: 'a', parents: ['b'] },
+      { hash: 'b', parents: [] }
+    ])
+    const paints = paintLaneColors(rows, [
+      { branch: 'alpha', pushed: true },
+      { branch: 'beta', pushed: true }
+    ])
+    expect(paints[0]?.dot).not.toBe(laneColor(0))
+    expect(paints[1]?.dot).not.toBe(laneColor(0))
+    expect(paints[0]?.dot).not.toBe(paints[1]?.dot)
   })
 })
 
