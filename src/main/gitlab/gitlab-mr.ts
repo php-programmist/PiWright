@@ -11,6 +11,7 @@ import {
   mergeMrArgs,
   noteListArgs,
   parseCreatedMrIid,
+  parseMergeOutcome,
   parseMergeRequestDetail,
   parseMrNotes,
   parseRepoDefaultBranch,
@@ -111,7 +112,7 @@ export async function cancelAutoMerge(
   return { ok: true, error: null, stdout: result.stdout, stderr: result.stderr }
 }
 
-/** `glab mr merge <iid> --yes` plus squash / remove-source-branch only when set. Stdout is kept. */
+/** Immediate merge keeps `mr merge`; auto-merge calls the merge API and judges its response. */
 export async function mergeMergeRequest(
   gitlab: Runner,
   project: ProjectEntry,
@@ -119,7 +120,30 @@ export async function mergeMergeRequest(
   iid: number,
   options: GitLabMrMergeOptions
 ): Promise<GitLabMrActionResult> {
-  return actionResult(await gitlab.run(project, repo, mergeMrArgs(iid, options)))
+  const result = await gitlab.run(project, repo, mergeMrArgs(iid, options))
+  if (!options.autoMerge || result.code !== 0) return actionResult(result)
+  let data: unknown
+  try {
+    data = JSON.parse(result.stdout)
+  } catch {
+    return { ok: true, error: null, stdout: result.stdout, stderr: result.stderr }
+  }
+  const outcome = parseMergeOutcome(data)
+  if (outcome === null) return { ok: true, error: null, stdout: result.stdout, stderr: result.stderr }
+  if (!outcome.merged) return { ok: true, error: null, stdout: 'Will auto-merge', stderr: result.stderr }
+  if (outcome.pipelineStatus === 'success' || outcome.pipelineStatus === 'skipped') {
+    return { ok: true, error: null, stdout: 'Merged', stderr: result.stderr }
+  }
+  const status = outcome.pipelineStatus
+  return {
+    ok: false,
+    error:
+      status !== null
+        ? `Merge request merged before the pipeline succeeded (${status})`
+        : 'Merge request merged before the pipeline succeeded',
+    stdout: result.stdout,
+    stderr: result.stderr
+  }
 }
 
 /** `glab mr checkout <iid>` in the repo cwd. Does not pass `--worktree` or `--force`. */

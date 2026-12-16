@@ -12,6 +12,7 @@ import {
   noteListArgs,
   parseCreateMrOptions,
   parseCreatedMrIid,
+  parseMergeOutcome,
   parseMergeRequestDetail,
   parseMrNotes,
   parseRepoDefaultBranch,
@@ -85,6 +86,29 @@ describe('parseMergeRequestDetail', () => {
   })
 })
 
+describe('parseMergeOutcome', () => {
+  it('reads state and the head pipeline, falling back to pipeline', () => {
+    expect(parseMergeOutcome({ iid: 12, state: 'opened', head_pipeline: { status: 'running' } })).toEqual({
+      merged: false,
+      pipelineStatus: 'running'
+    })
+    expect(parseMergeOutcome({ iid: 12, state: 'merged', head_pipeline: { status: 'running' } })).toEqual({
+      merged: true,
+      pipelineStatus: 'running'
+    })
+    expect(parseMergeOutcome({ iid: 12, state: 'merged', head_pipeline: { status: 'success' } })).toEqual({
+      merged: true,
+      pipelineStatus: 'success'
+    })
+    expect(parseMergeOutcome({ iid: 12, state: 'merged', pipeline: { status: 'failed' } })).toEqual({
+      merged: true,
+      pipelineStatus: 'failed'
+    })
+    expect(parseMergeOutcome({ state: 'merged' })).toBeNull()
+    expect(parseMergeOutcome(['merged'])).toBeNull()
+  })
+})
+
 describe('parseMrNotes', () => {
   it('flattens non-system notes and keeps a diff location', () => {
     const notes = parseMrNotes([
@@ -119,20 +143,48 @@ describe('parseMrNotes', () => {
 })
 
 describe('merge request commands', () => {
-  it('adds squash, remove-source-branch, and auto-merge only when set', () => {
+  it('waits through the merge API when auto-merge is on, and merges immediately otherwise', () => {
     const cases = [
       mergeMrArgs(12, { squash: false, removeSourceBranch: false, autoMerge: false }),
       mergeMrArgs(12, { squash: true, removeSourceBranch: false, autoMerge: false }),
       mergeMrArgs(12, { squash: false, removeSourceBranch: true, autoMerge: false }),
       mergeMrArgs(12, { squash: true, removeSourceBranch: true, autoMerge: false }),
-      mergeMrArgs(12, { squash: true, removeSourceBranch: true, autoMerge: true })
+      mergeMrArgs(12, { squash: true, removeSourceBranch: true, autoMerge: true }),
+      mergeMrArgs(12, { squash: false, removeSourceBranch: false, autoMerge: true })
     ]
     expect(cases[0]).toEqual(['mr', 'merge', '12', '--yes'])
     expect(cases[1]).toEqual(['mr', 'merge', '12', '--yes', '--squash'])
     expect(cases[2]).toEqual(['mr', 'merge', '12', '--yes', '--remove-source-branch'])
     expect(cases[3]).toEqual(['mr', 'merge', '12', '--yes', '--squash', '--remove-source-branch'])
-    expect(cases[4]).toEqual(['mr', 'merge', '12', '--yes', '--squash', '--remove-source-branch', '--auto-merge'])
-    for (const args of cases.slice(0, 4)) expect(args.join(' ')).not.toContain('auto-merge')
+    expect(cases[4]).toEqual([
+      'api',
+      '--method',
+      'PUT',
+      'projects/:fullpath/merge_requests/12/merge',
+      '--field',
+      'auto_merge=true',
+      '--field',
+      'merge_when_pipeline_succeeds=true',
+      '--field',
+      'squash=true',
+      '--field',
+      'should_remove_source_branch=true'
+    ])
+    expect(cases[5]).toEqual([
+      'api',
+      '--method',
+      'PUT',
+      'projects/:fullpath/merge_requests/12/merge',
+      '--field',
+      'auto_merge=true',
+      '--field',
+      'merge_when_pipeline_succeeds=true'
+    ])
+    for (const args of cases.slice(0, 4)) {
+      expect(args.join(' ')).not.toContain('auto-merge')
+      expect(args.join(' ')).not.toContain('auto_merge')
+    }
+    for (const args of cases.slice(4)) expect(args).not.toContain('--auto-merge')
     expect(approveMrArgs(12)).toEqual(['mr', 'approve', '12'])
     expect(commentMrArgs(12, 'hello')).toEqual(['mr', 'note', 'create', '12', '-m', 'hello'])
     expect(cancelAutoMergeArgs(12)).toEqual([
@@ -188,6 +240,34 @@ describe('merge request commands', () => {
       'projects/:fullpath/merge_requests/12/cancel_merge_when_pipeline_succeeds',
       'projects/:fullpath/merge_requests/12/cancel_auto_merge'
     ])
+  })
+
+  it('judges the auto-merge outcome from the merge API response', async () => {
+    const gitlab = {
+      async run(_project: ProjectEntry, _repo: string | undefined, args: string[]): Promise<GlabRunResult> {
+        const path = args[3] ?? ''
+        if (path.endsWith('/merge_requests/21/merge')) return runResult(0, '{"iid":21,"state":"opened","head_pipeline":{"status":"running"}}\n')
+        if (path.endsWith('/merge_requests/22/merge')) return runResult(0, '{"iid":22,"state":"merged","head_pipeline":{"status":"running"}}\n')
+        if (path.endsWith('/merge_requests/23/merge')) return runResult(0, '{"iid":23,"state":"merged","head_pipeline":{"status":"success"}}\n')
+        if (path.endsWith('/merge_requests/24/merge')) return runResult(0, 'Auto-merge enabled\nflag-auto-merge\n')
+        return runResult(1, '', '405 Method Not Allowed')
+      },
+      async runJson<T>(_project: ProjectEntry, _repo: string | undefined, _args: string[]): Promise<GlabJsonResult<T>> {
+        throw new Error('unused')
+      }
+    }
+    const waiting = await mergeMergeRequest(gitlab, project, 'web', 21, { squash: false, removeSourceBranch: false, autoMerge: true })
+    expect(waiting).toEqual({ ok: true, error: null, stdout: 'Will auto-merge', stderr: '' })
+    const mergedNow = await mergeMergeRequest(gitlab, project, 'web', 22, { squash: false, removeSourceBranch: false, autoMerge: true })
+    expect(mergedNow.ok).toBe(false)
+    expect(mergedNow.error).toContain('merged before the pipeline succeeded')
+    expect(mergedNow.error).toContain('running')
+    const mergedOk = await mergeMergeRequest(gitlab, project, 'web', 23, { squash: false, removeSourceBranch: false, autoMerge: true })
+    expect(mergedOk).toEqual({ ok: true, error: null, stdout: 'Merged', stderr: '' })
+    const plain = await mergeMergeRequest(gitlab, project, 'web', 24, { squash: false, removeSourceBranch: false, autoMerge: true })
+    expect(plain).toEqual({ ok: true, error: null, stdout: 'Auto-merge enabled\nflag-auto-merge\n', stderr: '' })
+    const denied = await mergeMergeRequest(gitlab, project, 'web', 25, { squash: false, removeSourceBranch: false, autoMerge: true })
+    expect(denied).toEqual({ ok: false, error: '405 Method Not Allowed', stdout: '', stderr: '405 Method Not Allowed' })
   })
 
   it('views the merge request even when note list fails, and keeps merge stdout', async () => {

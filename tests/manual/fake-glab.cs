@@ -95,6 +95,18 @@ class FakeGlab {
       return 0;
     }
     if (args.Length >= 1 && args[0] == "api") {
+      var mergePath = args.Skip(1).FirstOrDefault(a => a.Contains("/merge_requests/") && a.EndsWith("/merge"));
+      if (mergePath != null) {
+        if (!args.Contains("auto_merge=true") || !args.Contains("merge_when_pipeline_succeeds=true")) {
+          Console.Error.WriteLine("merge endpoint needs auto_merge and merge_when_pipeline_succeeds");
+          return 2;
+        }
+        Console.WriteLine("Auto-merge enabled");
+        Console.WriteLine("flag-auto-merge");
+        if (args.Contains("squash=true")) Console.WriteLine("squash");
+        if (args.Contains("should_remove_source_branch=true")) Console.WriteLine("remove-source-branch");
+        return 0;
+      }
       var endpoint = args.Length > 1 ? args[1] : "";
       if (endpoint.Contains("/trace")) {
         Console.WriteLine("\u001b[31mred\u001b[0m smoke-log-line");

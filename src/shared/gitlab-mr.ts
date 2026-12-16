@@ -105,11 +105,26 @@ export interface GitLabMrDiffResult {
   error: string | null
 }
 
+/** GitLab < 17.11 ignores `auto_merge`, so `merge_when_pipeline_succeeds` must be sent too. */
 export function mergeMrArgs(iid: number, options: GitLabMrMergeOptions): string[] {
+  if (options.autoMerge) {
+    const args = [
+      'api',
+      '--method',
+      'PUT',
+      `projects/:fullpath/merge_requests/${iid}/merge`,
+      '--field',
+      'auto_merge=true',
+      '--field',
+      'merge_when_pipeline_succeeds=true'
+    ]
+    if (options.squash) args.push('--field', 'squash=true')
+    if (options.removeSourceBranch) args.push('--field', 'should_remove_source_branch=true')
+    return args
+  }
   const args = ['mr', 'merge', String(iid), '--yes']
   if (options.squash) args.push('--squash')
   if (options.removeSourceBranch) args.push('--remove-source-branch')
-  if (options.autoMerge) args.push('--auto-merge')
   return args
 }
 
@@ -288,6 +303,19 @@ export function parseMergeRequestDetail(data: unknown): GitLabMrDetail | null {
     pipelineRef: pipeline.ref,
     mergeWhenPipelineSucceeds: row['merge_when_pipeline_succeeds'] === true
   }
+}
+
+export interface GitLabMrMergeOutcome {
+  merged: boolean
+  pipelineStatus: string | null
+}
+
+export function parseMergeOutcome(data: unknown): GitLabMrMergeOutcome | null {
+  const row = record(data)
+  if (row === null || positiveInt(row['iid']) === null) return null
+  const head = pipelineOf(row['head_pipeline'])
+  const pipeline = head.status !== null || head.id !== null ? head : pipelineOf(row['pipeline'])
+  return { merged: row['state'] === 'merged', pipelineStatus: pipeline.status }
 }
 
 function noteLine(position: Record<string, unknown> | null): number | null {
