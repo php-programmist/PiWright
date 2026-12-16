@@ -7,3 +7,13 @@ export function canConfirmPush(
   if (preview.commits.length > 0 || preview.upstream === null) return true
   return pushTags && (preview.tags?.length ?? 0) > 0
 }
+
+export function showDialogForcePush(
+  forceWithLease: boolean,
+  branch: string | null,
+  preview: { ok: boolean; upstream: string | null } | null
+): boolean {
+  if (forceWithLease || branch === null) return false
+  if (preview === null) return true
+  return preview.ok && preview.upstream !== null
+}

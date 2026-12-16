@@ -6,7 +6,7 @@ import { useCenterProject } from '../stores/tabs'
 import { projectKey } from '../stores/sessions'
 import { useT } from '../lib/i18n'
 import type { GitPushPreviewResult, ProjectEntry } from '../../../shared/ipc-contracts'
-import { canConfirmPush } from './push-confirm'
+import { canConfirmPush, showDialogForcePush } from './push-confirm'
 
 type PushDialogValue = {
   project: ProjectEntry
@@ -98,6 +98,8 @@ function PushDialogBox({ dialog }: { dialog: PushDialogValue }): React.JSX.Eleme
   const tags = preview?.ok ? preview.tags : []
   const tagsOnly = preview?.ok === true && preview.commits.length === 0 && preview.upstream !== null
   const canPush = canConfirmPush(preview, busy, pushTags)
+  const showForce = showDialogForcePush(dialog.forceWithLease, dialog.branch, preview)
+  const canForce = showForce && canPush && !tagsOnly && preview?.upstream !== null
 
   return (
     <div
@@ -166,6 +168,22 @@ function PushDialogBox({ dialog }: { dialog: PushDialogValue }): React.JSX.Eleme
           <button disabled={busy} onClick={close}>
             {t('Cancel')}
           </button>
+          {showForce && (
+            <button
+              className="danger"
+              disabled={!canForce}
+              title={t('Force push with lease may overwrite commits on the remote.')}
+              onClick={() =>
+                void useGitStore.getState().confirmPush(
+                  pushTags ? tags.map((tag) => tag.name) : [],
+                  tagsOnly && pushTags,
+                  true
+                )
+              }
+            >
+              {t('Force push')}
+            </button>
+          )}
           <button
             ref={pushButtonRef}
             className="primary"

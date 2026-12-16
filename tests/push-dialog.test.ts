@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canConfirmPush } from '../src/renderer/src/components/push-confirm'
+import { canConfirmPush, showDialogForcePush } from '../src/renderer/src/components/push-confirm'
 
 describe('canConfirmPush', () => {
   const empty = { ok: true, upstream: null as string | null, commits: [] as unknown[] }
@@ -20,6 +20,16 @@ describe('canConfirmPush', () => {
     expect(canConfirmPush(empty, true)).toBe(false)
     expect(canConfirmPush(null, false)).toBe(false)
     expect(canConfirmPush({ ...empty, ok: false }, false)).toBe(false)
+  })
+
+  it('shows an extra force button only for a normal push that has an upstream', () => {
+    const upstream = { ok: true, upstream: 'origin/main' }
+    expect(showDialogForcePush(false, 'main', null)).toBe(true)
+    expect(showDialogForcePush(false, 'main', upstream)).toBe(true)
+    expect(showDialogForcePush(true, 'main', upstream)).toBe(false)
+    expect(showDialogForcePush(false, null, upstream)).toBe(false)
+    expect(showDialogForcePush(false, 'main', { ok: true, upstream: null })).toBe(false)
+    expect(showDialogForcePush(false, 'main', { ok: false, upstream: 'origin/main' })).toBe(false)
   })
 
   it('enables a tags-only push only when the user opts in and a tag is listed', () => {
