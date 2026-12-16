@@ -80,11 +80,22 @@ function LaneGraph({ row, maxLanes }: { row: LaneRow; maxLanes: number }): React
   )
 }
 
-function RefChip({ label }: { label: string }): React.JSX.Element {
+function RefChip({ label, onTagMenu }: { label: string; onTagMenu?: (name: string, x: number, y: number) => void }): React.JSX.Element {
   const name = label.startsWith('HEAD -> ') ? label.slice('HEAD -> '.length) : label
   const tag = label.startsWith('tag: ')
   return (
-    <span className={`gitlog-ref${label.startsWith('HEAD -> ') ? ' current' : ''}${tag ? ' tag' : ''}`}>
+    <span
+      className={`gitlog-ref${label.startsWith('HEAD -> ') ? ' current' : ''}${tag ? ' tag' : ''}`}
+      onContextMenu={
+        onTagMenu !== undefined && tag
+          ? (e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              onTagMenu(label.slice('tag: '.length), e.clientX, e.clientY)
+            }
+          : undefined
+      }
+    >
       {tag ? name.slice('tag: '.length) : name}
     </span>
   )
@@ -96,7 +107,8 @@ function CommitRow({
   maxLanes,
   selected,
   onSelect,
-  onMenu
+  onMenu,
+  onTagMenu
 }: {
   entry: GitLogEntry
   row: LaneRow
@@ -104,6 +116,7 @@ function CommitRow({
   selected: boolean
   onSelect: (hash: string | null) => void
   onMenu: (entry: GitLogEntry, x: number, y: number) => void
+  onTagMenu: (name: string, x: number, y: number) => void
 }): React.JSX.Element {
   const lang = useLang()
   const rowRef = useRef<HTMLDivElement | null>(null)
@@ -128,7 +141,7 @@ function CommitRow({
       <span className="gitlog-subject">{entry.subject}</span>
       <span className="gitlog-refs">
         {entry.refs.map((r) => (
-          <RefChip key={r} label={r} />
+          <RefChip key={r} label={r} onTagMenu={onTagMenu} />
         ))}
       </span>
     </div>
@@ -195,6 +208,8 @@ export function GitLogPanel(): React.JSX.Element {
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [fileMenu, setFileMenu] = useState<FileMenuState | null>(null)
   const [resetHash, setResetHash] = useState<string | null>(null)
+  const [tagMenu, setTagMenu] = useState<{ x: number; y: number; name: string } | null>(null)
+  const [tagSubmenu, setTagSubmenu] = useState<string | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -225,12 +240,14 @@ export function GitLogPanel(): React.JSX.Element {
 
   // Закрытие контекстного меню: клик мимо или Escape.
   useEffect(() => {
-    if (menu === null && fileMenu === null) return
+    if (menu === null && fileMenu === null && tagMenu === null) return
     const onDown = (e: MouseEvent): void => {
       if (menuRef.current !== null && !menuRef.current.contains(e.target as Node)) {
         setMenu(null)
         setResetHash(null)
         setFileMenu(null)
+        setTagMenu(null)
+        setTagSubmenu(null)
       }
     }
     const onKey = (e: KeyboardEvent): void => {
@@ -238,6 +255,8 @@ export function GitLogPanel(): React.JSX.Element {
         setMenu(null)
         setResetHash(null)
         setFileMenu(null)
+        setTagMenu(null)
+        setTagSubmenu(null)
       }
     }
     window.addEventListener('mousedown', onDown)
@@ -246,7 +265,7 @@ export function GitLogPanel(): React.JSX.Element {
       window.removeEventListener('mousedown', onDown)
       window.removeEventListener('keydown', onKey)
     }
-  }, [menu, fileMenu])
+  }, [menu, fileMenu, tagMenu])
 
   const startResize = (down: React.MouseEvent): void => {
     down.preventDefault()
@@ -309,6 +328,7 @@ export function GitLogPanel(): React.JSX.Element {
   const remoteRefs = branchRefs.filter((r) => !branchList.includes(r))
   const menuChild =
     menuEntry !== null ? (entries.find((e) => e.parents.includes(menuEntry.hash)) ?? null) : null
+  const menuTags = menuEntry?.refs.filter((r) => r.startsWith('tag: ')).map((r) => r.slice('tag: '.length)) ?? []
   const menuParent =
     menuEntry !== null && menuEntry.parents.length > 0
       ? (entries.find((e) => e.hash === menuEntry.parents[0]) ?? null)
@@ -319,6 +339,8 @@ export function GitLogPanel(): React.JSX.Element {
     if (project === null) return
     setMenu(null)
     setResetHash(null)
+    setTagMenu(null)
+    setTagSubmenu(null)
     const result = await op()
     const gl = useGitLogStore.getState()
     if (!result.ok) gl.setError(result.error)
@@ -338,7 +360,17 @@ export function GitLogPanel(): React.JSX.Element {
 
   const openMenu = (entry: GitLogEntry, x: number, y: number): void => {
     setResetHash(null)
+    setTagMenu(null)
+    setTagSubmenu(null)
     setMenu({ x, y, hash: entry.hash })
+  }
+
+  const openTagMenu = (name: string, x: number, y: number): void => {
+    setMenu(null)
+    setResetHash(null)
+    setFileMenu(null)
+    setTagSubmenu(null)
+    setTagMenu({ x, y, name })
   }
 
   const editMessage = async (): Promise<void> => {
@@ -386,7 +418,35 @@ export function GitLogPanel(): React.JSX.Element {
     if (project === null || menuEntry === null) return
     const name = await renameDialog({ title: t('New tag'), initial: '', confirmLabel: t('Create') })
     if (name === null) return
-    void runOp(() => window.piwright.gitTagCreate(project, name, menuEntry.hash))
+    void runOp(() => window.piwright.gitTagCreate(project, name, menuEntry.hash, repo.length > 0 ? repo : undefined))
+  }
+
+  const closeTagMenus = (): void => {
+    setMenu(null)
+    setResetHash(null)
+    setFileMenu(null)
+    setTagMenu(null)
+    setTagSubmenu(null)
+  }
+
+  const renameTag = async (name: string): Promise<void> => {
+    if (project === null) return
+    closeTagMenus()
+    const next = await renameDialog({ title: t('Rename tag'), initial: name, confirmLabel: t('Rename') })
+    if (next === null || next.trim() === name) return
+    void runOp(() => window.piwright.gitTagRename(project, name, next, repo.length > 0 ? repo : undefined))
+  }
+
+  const deleteTag = async (name: string): Promise<void> => {
+    if (project === null) return
+    closeTagMenus()
+    const ok = await confirmDialog({
+      message: t("Delete tag '{name}'?", { name }),
+      confirmLabel: t('Delete'),
+      danger: true
+    })
+    if (!ok) return
+    void runOp(() => window.piwright.gitTagDelete(project, name, repo.length > 0 ? repo : undefined))
   }
 
   const interactiveRebase = async (): Promise<void> => {
@@ -511,6 +571,7 @@ export function GitLogPanel(): React.JSX.Element {
               selected={entries[i]!.hash === selectedHash}
               onSelect={select}
               onMenu={openMenu}
+              onTagMenu={openTagMenu}
             />
           ))}
           {loadingMore && <div className="panel-hint gitlog-more">{t('loading…')}</div>}
@@ -531,7 +592,7 @@ export function GitLogPanel(): React.JSX.Element {
                   {selected.refs.length > 0 && (
                     <div className="gitlog-commit-refs">
                       {selected.refs.map((r) => (
-                        <RefChip key={r} label={r} />
+                        <RefChip key={r} label={r} onTagMenu={openTagMenu} />
                       ))}
                     </div>
                   )}
@@ -586,7 +647,7 @@ export function GitLogPanel(): React.JSX.Element {
             >
               {t('Checkout Revision')}
             </button>
-            <button className="project-menu-item" onClick={() => setResetHash(menuEntry.hash)}>
+            <button className="project-menu-item" onClick={() => { setResetHash(menuEntry.hash); setTagSubmenu(null) }}>
               {t('Reset Current Branch to Here...')}
             </button>
             <button
@@ -634,6 +695,18 @@ export function GitLogPanel(): React.JSX.Element {
             <button className="project-menu-item" onClick={() => void newTag()}>
               {t('New Tag...')}
             </button>
+            {menuTags.map((tag) => (
+              <button
+                key={tag}
+                className="project-menu-item"
+                onClick={() => {
+                  setTagSubmenu(tag)
+                  setResetHash(null)
+                }}
+              >
+                {t("Tag '{name}'", { name: tag })}
+              </button>
+            ))}
             <div className="project-menu-sep" />
             <button
               className="project-menu-item"
@@ -692,6 +765,22 @@ export function GitLogPanel(): React.JSX.Element {
               </button>
             </div>
           )}
+          {tagSubmenu !== null && (
+            <div
+              className="files-menu gitlog-menu"
+              style={{
+                left: Math.max(4, Math.min(menu.x + 230, window.innerWidth - 240)),
+                top: Math.max(4, Math.min(menu.y, window.innerHeight - 120))
+              }}
+            >
+              <button className="project-menu-item" onClick={() => void renameTag(tagSubmenu)}>
+                {t('Rename...')}
+              </button>
+              <button className="project-menu-item danger" onClick={() => void deleteTag(tagSubmenu)}>
+                {t('Delete')}
+              </button>
+            </div>
+          )}
         </div>
       )}
       {fileMenu !== null && (
@@ -720,6 +809,24 @@ export function GitLogPanel(): React.JSX.Element {
               }}
             >
               {t('Show changes')}
+            </button>
+          </div>
+        </div>
+      )}
+      {tagMenu !== null && (
+        <div ref={menuRef}>
+          <div
+            className="files-menu gitlog-menu"
+            style={{
+              left: Math.max(4, Math.min(tagMenu.x, window.innerWidth - 240)),
+              top: Math.max(4, Math.min(tagMenu.y, window.innerHeight - 80))
+            }}
+          >
+            <button className="project-menu-item" onClick={() => void renameTag(tagMenu.name)}>
+              {t('Rename...')}
+            </button>
+            <button className="project-menu-item danger" onClick={() => void deleteTag(tagMenu.name)}>
+              {t('Delete')}
             </button>
           </div>
         </div>

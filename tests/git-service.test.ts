@@ -787,6 +787,63 @@ describe('GitService log filters and commit actions', () => {
     expect((await git.tagCreate(project, '-dash', head)).ok).toBe(false)
   })
 
+  it('tagRename renames a lightweight tag to the same commit', async () => {
+    const head = revParse()
+    expect((await git.tagCreate(project, 'v-light', head)).ok).toBe(true)
+    expect((await git.tagRename(project, 'v-light', 'v-light-new')).ok).toBe(true)
+    const tags = execSync('git tag --list', { cwd: dir, encoding: 'utf8' }).trim().split('\n')
+    expect(tags).toContain('v-light-new')
+    expect(tags).not.toContain('v-light')
+    expect(revParse('v-light-new')).toBe(revParse(head))
+  })
+
+  it('tagRename keeps annotated tag object and message', async () => {
+    run('git tag -a -m keep-me v-ann')
+    expect((await git.tagRename(project, 'v-ann', 'v-ann-new')).ok).toBe(true)
+    expect(execSync('git cat-file -t v-ann-new', { cwd: dir, encoding: 'utf8' }).trim()).toBe('tag')
+    expect(execSync('git cat-file -p v-ann-new', { cwd: dir, encoding: 'utf8' })).toContain('keep-me')
+    const tags = execSync('git tag --list', { cwd: dir, encoding: 'utf8' }).trim().split('\n')
+    expect(tags).toContain('v-ann-new')
+    expect(tags).not.toContain('v-ann')
+  })
+
+  it('tagDelete removes the tag', async () => {
+    const head = revParse()
+    expect((await git.tagCreate(project, 'v-del', head)).ok).toBe(true)
+    expect((await git.tagDelete(project, 'v-del')).ok).toBe(true)
+    expect(execSync('git tag --list', { cwd: dir, encoding: 'utf8' }).trim().split('\n')).not.toContain('v-del')
+  })
+
+  it('tagRename and tagDelete reject bad names', async () => {
+    const head = revParse()
+    expect((await git.tagCreate(project, 'v-ok-a', head)).ok).toBe(true)
+    expect((await git.tagCreate(project, 'v-ok-b', head)).ok).toBe(true)
+    for (const bad of ['bad name', '-dash', '']) {
+      expect((await git.tagRename(project, 'v-ok-a', bad)).ok).toBe(false)
+      expect((await git.tagDelete(project, bad)).ok).toBe(false)
+    }
+    const tags = execSync('git tag --list', { cwd: dir, encoding: 'utf8' }).trim().split('\n')
+    expect(tags).toContain('v-ok-a')
+    expect(tags).toContain('v-ok-b')
+  })
+
+  it('tagRename onto an existing tag fails without touching either tag', async () => {
+    const head = revParse()
+    expect((await git.tagCreate(project, 'v-a', head)).ok).toBe(true)
+    expect((await git.tagCreate(project, 'v-b', head)).ok).toBe(true)
+    expect((await git.tagRename(project, 'v-a', 'v-b')).ok).toBe(false)
+    const tags = execSync('git tag --list', { cwd: dir, encoding: 'utf8' }).trim().split('\n')
+    expect(tags).toContain('v-a')
+    expect(tags).toContain('v-b')
+  })
+
+  it('tagRename to the same name succeeds without git calls', async () => {
+    const head = revParse()
+    expect((await git.tagCreate(project, 'v-same', head)).ok).toBe(true)
+    expect((await git.tagRename(project, 'v-same', 'v-same')).ok).toBe(true)
+    expect(execSync('git tag --list', { cwd: dir, encoding: 'utf8' }).trim().split('\n')).toContain('v-same')
+  })
+
   it('dropCommit removes a middle commit from the branch', async () => {
     commitFile('d1.txt', '1', 'drop-a')
     commitFile('d2.txt', '2', 'drop-b')

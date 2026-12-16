@@ -1836,6 +1836,10 @@ export interface PiWrightApi {
   gitReset(project: ProjectEntry, hash: string, mode: 'soft' | 'mixed' | 'hard', repo?: string): Promise<GitOpResult>
   /** `git tag <name> <hash>`; repo — вложенный репозиторий. */
   gitTagCreate(project: ProjectEntry, name: string, hash: string, repo?: string): Promise<GitOpResult>
+  /** Локально переименовать тег (update-ref + `git tag -d`, объект тега сохраняется); repo — вложенный репозиторий. */
+  gitTagRename(project: ProjectEntry, oldName: string, newName: string, repo?: string): Promise<GitOpResult>
+  /** `git tag -d <name>` — удалить локальный тег; repo — вложенный репозиторий. */
+  gitTagDelete(project: ProjectEntry, name: string, repo?: string): Promise<GitOpResult>
   /** Выкинуть коммит из истории: `git rebase --autostash --onto <hash>^ <hash>`; repo — вложенный репозиторий. */
   gitDropCommit(project: ProjectEntry, hash: string, repo?: string): Promise<GitOpResult>
   /** Новое сообщение коммита: HEAD — `commit --amend --only`, глубже — rebase -i reword; repo — вложенный репозиторий. */
@@ -2137,6 +2141,8 @@ export const GIT_CHERRY_PICK_CHANNEL = 'git:cherry-pick'
 export const GIT_REVERT_CHANNEL = 'git:revert'
 export const GIT_RESET_CHANNEL = 'git:reset'
 export const GIT_TAG_CREATE_CHANNEL = 'git:tag-create'
+export const GIT_TAG_RENAME_CHANNEL = 'git:tag-rename'
+export const GIT_TAG_DELETE_CHANNEL = 'git:tag-delete'
 export const GIT_DROP_COMMIT_CHANNEL = 'git:drop-commit'
 export const GIT_EDIT_MESSAGE_CHANNEL = 'git:edit-message'
 export const GIT_SQUASH_INTO_CHANNEL = 'git:squash-into'

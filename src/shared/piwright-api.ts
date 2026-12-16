@@ -70,6 +70,8 @@ import {
   GIT_STAGE_CHANNEL,
   GIT_STATUS_CHANNEL,
   GIT_TAG_CREATE_CHANNEL,
+  GIT_TAG_DELETE_CHANNEL,
+  GIT_TAG_RENAME_CHANNEL,
   GIT_UNSTAGE_CHANNEL,
   GITLAB_CI_ARTIFACTS_CHANNEL,
   GITLAB_CI_CANCEL_JOB_CHANNEL,
@@ -451,6 +453,8 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     gitRevert: (project, hash, repo) => invoke(GIT_REVERT_CHANNEL, project, hash, repo ?? null),
     gitReset: (project, hash, mode, repo) => invoke(GIT_RESET_CHANNEL, project, hash, mode, repo ?? null),
     gitTagCreate: (project, name, hash, repo) => invoke(GIT_TAG_CREATE_CHANNEL, project, name, hash, repo ?? null),
+    gitTagRename: (project, oldName, newName, repo) => invoke(GIT_TAG_RENAME_CHANNEL, project, oldName, newName, repo ?? null),
+    gitTagDelete: (project, name, repo) => invoke(GIT_TAG_DELETE_CHANNEL, project, name, repo ?? null),
     gitDropCommit: (project, hash, repo) => invoke(GIT_DROP_COMMIT_CHANNEL, project, hash, repo ?? null),
     gitEditCommitMessage: (project, hash, message, repo) =>
       invoke(GIT_EDIT_MESSAGE_CHANNEL, project, hash, message, repo ?? null),

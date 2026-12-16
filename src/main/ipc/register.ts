@@ -44,6 +44,8 @@ import {
   GIT_REVERT_CHANNEL,
   GIT_RESET_CHANNEL,
   GIT_TAG_CREATE_CHANNEL,
+  GIT_TAG_DELETE_CHANNEL,
+  GIT_TAG_RENAME_CHANNEL,
   GIT_DROP_COMMIT_CHANNEL,
   GIT_EDIT_MESSAGE_CHANNEL,
   GIT_SQUASH_INTO_CHANNEL,
@@ -1697,6 +1699,18 @@ export function registerIpc(
       return { ok: false, error: 'Invalid request' }
     }
     return git.tagCreate(project, name, hash, parseRepo(repo))
+  })
+
+  router.handle(GIT_TAG_RENAME_CHANNEL, async (project: unknown, oldName: unknown, newName: unknown, repo: unknown) => {
+    if (!isProjectEntry(project) || typeof oldName !== 'string' || typeof newName !== 'string') {
+      return { ok: false, error: 'Invalid request' }
+    }
+    return git.tagRename(project, oldName, newName, parseRepo(repo))
+  })
+
+  router.handle(GIT_TAG_DELETE_CHANNEL, async (project: unknown, name: unknown, repo: unknown) => {
+    if (!isProjectEntry(project) || typeof name !== 'string') return { ok: false, error: 'Invalid request' }
+    return git.tagDelete(project, name, parseRepo(repo))
   })
 
   router.handle(GIT_DROP_COMMIT_CHANNEL, async (project: unknown, hash: unknown, repo: unknown) => {

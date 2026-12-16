@@ -1084,6 +1084,47 @@ export class GitService {
     return result.code === 0 ? OK : { ok: false, error: errorOf(result, args) }
   }
 
+  async tagRename(project: ProjectEntry, oldName: string, newName: string, repo?: string): Promise<GitOpResult> {
+    const from = oldName.trim()
+    const to = newName.trim()
+    if (
+      from.length === 0 ||
+      to.length === 0 ||
+      /\s/.test(from) ||
+      /\s/.test(to) ||
+      from.startsWith('-') ||
+      to.startsWith('-')
+    ) {
+      return { ok: false, error: 'Invalid tag name' }
+    }
+    if (from === to) return OK
+    const cwd = this.repoCwd(project, repo)
+    const format = await this.run(project, ['check-ref-format', `refs/tags/${to}`], GIT_TIMEOUT_MS, cwd)
+    if (format.code !== 0) return { ok: false, error: 'Invalid tag name' }
+    const created = await this.run(
+      project,
+      ['update-ref', `refs/tags/${to}`, `refs/tags/${from}`, '0'.repeat(40)],
+      GIT_TIMEOUT_MS,
+      cwd
+    )
+    if (created.code !== 0) return { ok: false, error: errorOf(created, ['update-ref']) }
+    const removed = await this.run(project, ['tag', '-d', from], GIT_TIMEOUT_MS, cwd)
+    if (removed.code !== 0) {
+      await this.run(project, ['update-ref', '-d', `refs/tags/${to}`], GIT_TIMEOUT_MS, cwd)
+      return { ok: false, error: errorOf(removed, ['tag']) }
+    }
+    return OK
+  }
+
+  async tagDelete(project: ProjectEntry, name: string, repo?: string): Promise<GitOpResult> {
+    const trimmed = name.trim()
+    if (trimmed.length === 0 || /\s/.test(trimmed) || trimmed.startsWith('-')) {
+      return { ok: false, error: 'Invalid tag name' }
+    }
+    const result = await this.run(project, ['tag', '-d', trimmed], GIT_TIMEOUT_MS, this.repoCwd(project, repo))
+    return result.code === 0 ? OK : { ok: false, error: errorOf(result, ['tag']) }
+  }
+
   /** Выкинуть коммит из истории текущей ветки: rebase --onto <hash>^ <hash> (без редактора).
    *  Конфликты не разрешаем автоматически — ошибка git уходит в UI, пользователь разбирается сам. */
   async dropCommit(project: ProjectEntry, hash: string, repo?: string): Promise<GitOpResult> {
