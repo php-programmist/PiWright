@@ -6,6 +6,8 @@ import {
   commentMrArgs,
   createMrArgs,
   diffMrArgs,
+  cancelAutoMergeArgs,
+  cancelAutoMergeLegacyArgs,
   mergeMrArgs,
   noteListArgs,
   parseCreateMrOptions,
@@ -25,6 +27,7 @@ import {
   createMergeRequest,
   defaultBranchOf,
   diffMergeRequest,
+  cancelAutoMerge,
   mergeMergeRequest,
   viewMergeRequest
 } from '../src/main/gitlab/gitlab-mr'
@@ -69,8 +72,10 @@ describe('parseMergeRequestDetail', () => {
       webUrl: 'https://gitlab.example/mr/12',
       pipelineStatus: 'running',
       pipelineId: 90,
-      pipelineRef: 'feat'
+      pipelineRef: 'feat',
+      mergeWhenPipelineSucceeds: false
     })
+    expect(parseMergeRequestDetail({ ...detailJson, merge_when_pipeline_succeeds: true })?.mergeWhenPipelineSucceeds).toBe(true)
   })
 
   it('falls back to pipeline and rejects a list payload', () => {
@@ -130,6 +135,18 @@ describe('merge request commands', () => {
     for (const args of cases.slice(0, 4)) expect(args.join(' ')).not.toContain('auto-merge')
     expect(approveMrArgs(12)).toEqual(['mr', 'approve', '12'])
     expect(commentMrArgs(12, 'hello')).toEqual(['mr', 'note', 'create', '12', '-m', 'hello'])
+    expect(cancelAutoMergeArgs(12)).toEqual([
+      'api',
+      '--method',
+      'POST',
+      'projects/:fullpath/merge_requests/12/cancel_auto_merge'
+    ])
+    expect(cancelAutoMergeLegacyArgs(12)).toEqual([
+      'api',
+      '--method',
+      'POST',
+      'projects/:fullpath/merge_requests/12/cancel_merge_when_pipeline_succeeds'
+    ])
     expect(viewMrArgs(12)).toEqual(['mr', 'view', '12'])
     expect(noteListArgs(12)).toEqual(['mr', 'note', 'list', '12'])
   })
@@ -141,6 +158,36 @@ describe('merge request commands', () => {
     for (const status of [null, 'success', 'failed', 'canceled', 'cancelled', 'skipped', '']) {
       expect(pipelineAwaitsChecks(status)).toBe(false)
     }
+  })
+
+  it('cancels auto-merge, retries the old route only on 404, and rejects a legacy status error', async () => {
+    const calls: string[][] = []
+    const gitlab = {
+      async run(_project: ProjectEntry, _repo: string | undefined, args: string[]): Promise<GlabRunResult> {
+        calls.push(args)
+        const path = args[3] ?? ''
+        if (path.endsWith('/cancel_auto_merge') && calls.length === 1) return runResult(1, '', '404 Not Found')
+        if (path.endsWith('/cancel_merge_when_pipeline_succeeds') && calls.length === 2) {
+          return runResult(0, '{"message":"Can\'t cancel the automatic merge","status":"error"}\n')
+        }
+        if (path.endsWith('/cancel_auto_merge')) return runResult(1, '', '409 Conflict')
+        return runResult(0, '{"id":12}\n')
+      },
+      async runJson(): Promise<GlabJsonResult<unknown>> {
+        throw new Error('unused')
+      }
+    }
+    const legacy = await cancelAutoMerge(gitlab, project, 'web', 12)
+    expect(legacy.ok).toBe(false)
+    expect(legacy.error).toBe("Can't cancel the automatic merge")
+    const denied = await cancelAutoMerge(gitlab, project, 'web', 12)
+    expect(denied.ok).toBe(false)
+    expect(denied.error).toContain('409')
+    expect(calls.map((args) => args[3])).toEqual([
+      'projects/:fullpath/merge_requests/12/cancel_auto_merge',
+      'projects/:fullpath/merge_requests/12/cancel_merge_when_pipeline_succeeds',
+      'projects/:fullpath/merge_requests/12/cancel_auto_merge'
+    ])
   })
 
   it('views the merge request even when note list fails, and keeps merge stdout', async () => {

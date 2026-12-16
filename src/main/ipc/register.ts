@@ -11,7 +11,7 @@ import { GLAB_BAD_PROJECT, glabErrorResult } from '../../shared/glab-probe'
 import { GitLabService } from '../gitlab/gitlab-service'
 import { listMergeRequests, listPipelines } from '../gitlab/gitlab-lists'
 import { parseCreateMrOptions } from '../../shared/gitlab-mr'
-import { approveMergeRequest, checkoutMergeRequest, commentMergeRequest, createMergeRequest, defaultBranchOf, diffMergeRequest, mergeMergeRequest, viewMergeRequest } from '../gitlab/gitlab-mr'
+import { approveMergeRequest, cancelAutoMerge, checkoutMergeRequest, commentMergeRequest, createMergeRequest, defaultBranchOf, diffMergeRequest, mergeMergeRequest, viewMergeRequest } from '../gitlab/gitlab-mr'
 import { cancelJob, cancelPipeline, downloadJobArtifacts, retryJob, traceJob, triggerJob, viewPipeline } from '../gitlab/gitlab-ci'
 import { probeGlab } from '../gitlab/probe-glab'
 import { TERMINAL_PROFILE_IDS } from '../../shared/ipc-contracts'
@@ -88,6 +88,7 @@ import {
   GITLAB_MR_DIFF_CHANNEL,
   GITLAB_MR_LIST_CHANNEL,
   GITLAB_MR_MERGE_CHANNEL,
+  GITLAB_MR_CANCEL_AUTO_MERGE_CHANNEL,
   GITLAB_MR_NOTE_CHANNEL,
   GITLAB_MR_VIEW_CHANNEL,
   GITLAB_PROBE_CHANNEL,
@@ -2275,6 +2276,15 @@ export function registerIpc(
       removeSourceBranch: flags['removeSourceBranch'],
       autoMerge: flags['autoMerge']
     })
+  })
+
+  router.handle(GITLAB_MR_CANCEL_AUTO_MERGE_CHANNEL, async (project: unknown, iid: unknown, repo: unknown) => {
+    if (!isProjectEntry(project)) return emptyAction(GLAB_BAD_PROJECT)
+    const parsed = gitlabRepo(repo)
+    const id = gitlabIid(iid)
+    if (!parsed.ok) return emptyAction('Invalid repository.')
+    if (id === null) return emptyAction('Invalid request.')
+    return cancelAutoMerge(gitlab, project, parsed.repo, id)
   })
 
   router.handle(GITLAB_MR_APPROVE_CHANNEL, async (project: unknown, iid: unknown, repo: unknown) => {

@@ -225,6 +225,21 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
     await reload()
   }
 
+  const runCancelAutoMerge = async (): Promise<void> => {
+    if (!actionable || iid === undefined || busy) return
+    setBusy(true)
+    setError(null)
+    const result = await window.piwright.gitlabMrCancelAutoMerge(tab.project, iid, tab.repo)
+    if (!alive.current) return
+    setBusy(false)
+    if (!result.ok) {
+      setError(result.error ?? result.stderr)
+      return
+    }
+    setNotice(null)
+    await reload()
+  }
+
   const syncGitBranch = async (): Promise<void> => {
     const repo = tab.repo ?? ''
     const git = useGitStore.getState()
@@ -364,7 +379,18 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
         )}
         <div className="gitlab-mr-actions">
           <div className="gitlab-mr-actions-main">
-            {actionable && (
+            {actionable && shownDetail?.mergeWhenPipelineSucceeds === true && (
+              <button
+                type="button"
+                className="primary"
+                data-testid="gitlab-mr-cancel-auto-merge"
+                disabled={busy || iid === undefined}
+                onClick={() => void runCancelAutoMerge()}
+              >
+                {t('Cancel auto-merge')}
+              </button>
+            )}
+            {actionable && shownDetail?.mergeWhenPipelineSucceeds !== true && (
               <button type="button" className="primary" data-testid="gitlab-mr-merge" disabled={busy || iid === undefined} onClick={openMerge}>
                 {autoMergePending ? t('Set to auto-merge') : t('Merge')}
               </button>

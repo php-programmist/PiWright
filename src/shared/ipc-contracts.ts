@@ -1763,6 +1763,8 @@ export interface PiWrightApi {
   gitlabMrView(project: ProjectEntry, iid: number, repo?: string): Promise<GitLabMrViewResult>
   /** `glab mr merge <iid> --yes`. Squash and delete-source only when the flags are set. */
   gitlabMrMerge(project: ProjectEntry, iid: number, options: GitLabMrMergeOptions, repo?: string): Promise<GitLabMrActionResult>
+  /** Cancel auto-merge. `cancel_auto_merge`, or the pre-19.5 route when that path is missing. */
+  gitlabMrCancelAutoMerge(project: ProjectEntry, iid: number, repo?: string): Promise<GitLabMrActionResult>
   /** `glab mr approve <iid>`. */
   gitlabMrApprove(project: ProjectEntry, iid: number, repo?: string): Promise<GitLabMrActionResult>
   /** `glab mr checkout <iid>` in the repo cwd. No worktree, no clean, no stash. */
@@ -2227,6 +2229,7 @@ export const GITLAB_MR_LIST_CHANNEL = 'gitlab:mr-list'
 export const GITLAB_CI_LIST_CHANNEL = 'gitlab:ci-list'
 export const GITLAB_MR_VIEW_CHANNEL = 'gitlab:mr-view'
 export const GITLAB_MR_MERGE_CHANNEL = 'gitlab:mr-merge'
+export const GITLAB_MR_CANCEL_AUTO_MERGE_CHANNEL = 'gitlab:mr-cancel-auto-merge'
 export const GITLAB_MR_APPROVE_CHANNEL = 'gitlab:mr-approve'
 export const GITLAB_MR_CHECKOUT_CHANNEL = 'gitlab:mr-checkout'
 export const GITLAB_MR_DIFF_CHANNEL = 'gitlab:mr-diff'

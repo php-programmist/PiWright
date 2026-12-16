@@ -13,6 +13,7 @@ export interface GitLabMrDetail {
   pipelineStatus: string | null
   pipelineId: number | null
   pipelineRef: string | null
+  mergeWhenPipelineSucceeds: boolean
 }
 
 export interface GitLabMrComment {
@@ -110,6 +111,16 @@ export function mergeMrArgs(iid: number, options: GitLabMrMergeOptions): string[
   if (options.removeSourceBranch) args.push('--remove-source-branch')
   if (options.autoMerge) args.push('--auto-merge')
   return args
+}
+
+/** `glab api` POST. `:fullpath` comes from the repo remote. */
+export function cancelAutoMergeArgs(iid: number): string[] {
+  return ['api', '--method', 'POST', `projects/:fullpath/merge_requests/${iid}/cancel_auto_merge`]
+}
+
+/** Same call for GitLab before 19.5, which has no `cancel_auto_merge`. */
+export function cancelAutoMergeLegacyArgs(iid: number): string[] {
+  return ['api', '--method', 'POST', `projects/:fullpath/merge_requests/${iid}/cancel_merge_when_pipeline_succeeds`]
 }
 
 export function pipelineAwaitsChecks(status: string | null): boolean {
@@ -274,7 +285,8 @@ export function parseMergeRequestDetail(data: unknown): GitLabMrDetail | null {
     webUrl: text(row['web_url']),
     pipelineStatus: pipeline.status,
     pipelineId: pipeline.id,
-    pipelineRef: pipeline.ref
+    pipelineRef: pipeline.ref,
+    mergeWhenPipelineSucceeds: row['merge_when_pipeline_succeeds'] === true
   }
 }
 

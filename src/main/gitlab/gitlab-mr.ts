@@ -2,6 +2,8 @@ import type { ProjectEntry } from '../../shared/ipc-contracts'
 import { GLAB_UNEXPECTED_JSON } from '../../shared/gitlab-lists'
 import {
   approveMrArgs,
+  cancelAutoMergeArgs,
+  cancelAutoMergeLegacyArgs,
   checkoutMrArgs,
   commentMrArgs,
   createMrArgs,
@@ -71,6 +73,42 @@ export async function viewMergeRequest(
     return { ok: true, detail, comments: [], error: null, commentsError: GLAB_UNEXPECTED_JSON }
   }
   return { ok: true, detail, comments, error: null, commentsError: null }
+}
+
+function glabNotFound(result: GlabRunResult): boolean {
+  return result.code !== 0 && /\b404\b/.test(`${result.stdout}\n${result.stderr}`)
+}
+
+/** Pre-19.5 cancel answers HTTP 201 even when `status` is `error`. */
+function legacyCancelError(stdout: string): string | null {
+  const trimmed = stdout.trim()
+  if (!trimmed.startsWith('{')) return null
+  try {
+    const row = JSON.parse(trimmed) as unknown
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) return null
+    const record = row as Record<string, unknown>
+    if (record['status'] !== 'error') return null
+    return typeof record['message'] === 'string' && record['message'].length > 0
+      ? record['message']
+      : "Can't cancel the automatic merge"
+  } catch {
+    return null
+  }
+}
+
+/** POST `cancel_auto_merge`. A 404 retries the pre-19.5 route. */
+export async function cancelAutoMerge(
+  gitlab: Runner,
+  project: ProjectEntry,
+  repo: string | undefined,
+  iid: number
+): Promise<GitLabMrActionResult> {
+  const current = await gitlab.run(project, repo, cancelAutoMergeArgs(iid))
+  const result = glabNotFound(current) ? await gitlab.run(project, repo, cancelAutoMergeLegacyArgs(iid)) : current
+  if (result.code !== 0) return actionResult(result)
+  const legacyError = legacyCancelError(result.stdout)
+  if (legacyError !== null) return { ok: false, error: legacyError, stdout: result.stdout, stderr: result.stderr }
+  return { ok: true, error: null, stdout: result.stdout, stderr: result.stderr }
 }
 
 /** `glab mr merge <iid> --yes` plus squash / remove-source-branch only when set. Stdout is kept. */

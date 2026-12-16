@@ -6762,9 +6762,19 @@ tr.md-flash > th {
 
 .gitlab-mr-body,
 .gitlab-mr-comment-body,
-.gitlab-mr-output,
 .gitlab-mr-error {
   margin: 0;
+  white-space: pre-wrap;
+  font: inherit;
+  font-size: 13px;
+}
+
+.gitlab-mr-output {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--panel-bg);
   white-space: pre-wrap;
   font: inherit;
   font-size: 13px;

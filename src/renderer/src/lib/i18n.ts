@@ -88,6 +88,7 @@ const RU: Record<string, string> = {
   'Pick a session to see GitLab': 'Выберите сессию, чтобы увидеть GitLab',
   'Merge': 'Слияние',
   'Set to auto-merge': 'Установить авто-слияние',
+  'Cancel auto-merge': 'Отменить авто-слияние',
   'Merge when all merge checks pass': 'Слияние, когда все проверки пройдут',
   'Approve': 'Одобрить',
   'Squash commits': 'Склеить коммиты',
