@@ -332,10 +332,10 @@ describe('merge request checkout and diff', () => {
       ['pic.bin', 'pic.bin', true],
       ['my file.ts', 'my file.ts', false]
     ])
-    expect(files[0]).toMatchObject({ original: 'same\nold\n', modified: 'same\nnew\n' })
-    expect(files[1]).toMatchObject({ original: 'a', modified: 'b\n' })
-    expect(files[2]).toMatchObject({ original: '', modified: '' })
-    expect(files[3]).toMatchObject({ original: '', modified: 'hi\n' })
+    expect(files[0]).toMatchObject({ original: 'same\nold\n', modified: 'same\nnew\n', additions: 1, deletions: 1 })
+    expect(files[1]).toMatchObject({ original: 'a', modified: 'b\n', additions: 1, deletions: 1 })
+    expect(files[2]).toMatchObject({ original: '', modified: '', additions: 0, deletions: 0 })
+    expect(files[3]).toMatchObject({ original: '', modified: 'hi\n', additions: 1, deletions: 0 })
   })
 
   it('splits a glab patch without `diff --git` headers into the same files', () => {
@@ -346,10 +346,10 @@ describe('merge request checkout and diff', () => {
       ['pic.bin', 'pic.bin', false],
       ['my file.ts', 'my file.ts', false]
     ])
-    expect(files[0]).toMatchObject({ original: 'same\nold\n', modified: 'same\nnew\n' })
-    expect(files[1]).toMatchObject({ original: 'a', modified: 'b\n' })
-    expect(files[2]).toMatchObject({ original: '', modified: '' })
-    expect(files[3]).toMatchObject({ original: '', modified: 'hi\n' })
+    expect(files[0]).toMatchObject({ original: 'same\nold\n', modified: 'same\nnew\n', additions: 1, deletions: 1 })
+    expect(files[1]).toMatchObject({ original: 'a', modified: 'b\n', additions: 1, deletions: 1 })
+    expect(files[2]).toMatchObject({ original: '', modified: '', additions: 0, deletions: 0 })
+    expect(files[3]).toMatchObject({ original: '', modified: 'hi\n', additions: 1, deletions: 0 })
   })
 
   it('keeps a hunk that looks like a glab header inside one file', () => {
@@ -368,7 +368,9 @@ describe('merge request checkout and diff', () => {
     expect(files[0]).toMatchObject({
       path: 'src/a.ts',
       original: 'keep\n-- not-a-path\nstay\n',
-      modified: 'keep\n++ also-not\nstay\n'
+      modified: 'keep\n++ also-not\nstay\n',
+      additions: 1,
+      deletions: 1
     })
   })
 

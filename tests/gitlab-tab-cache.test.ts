@@ -1,13 +1,15 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { GitLabCiPipeline } from '../src/shared/gitlab-ci'
-import type { GitLabMrDetail } from '../src/shared/gitlab-mr'
+import type { GitLabMrDetail, GitLabMrDiffFile } from '../src/shared/gitlab-mr'
 import {
   GITLAB_TAB_FRESH_MS,
   clearGitLabTabCaches,
   readMr,
+  readMrDiff,
   readPipeline,
   refreshPlan,
   writeMr,
+  writeMrDiff,
   writePipeline
 } from '../src/renderer/src/views/gitlab/gitlab-tab-cache'
 
@@ -72,8 +74,21 @@ describe('gitlab tab cache', () => {
   it('clearGitLabTabCaches empties both caches', () => {
     writeMr('scope-a', mrValue, 10_000)
     writePipeline('scope-b', { pipeline: null, error: null }, 10_000)
+    writeMrDiff('scope-a', [])
     clearGitLabTabCaches()
     expect(readMr('scope-a', 10_000)).toBeNull()
     expect(readPipeline('scope-b', 10_000)).toBeNull()
+    expect(readMrDiff('scope-a')).toBeNull()
+  })
+
+  it('keeps the mr diff list after the detail TTL', () => {
+    const files: GitLabMrDiffFile[] = [
+      { path: 'a.ts', oldPath: 'a.ts', binary: false, original: '', modified: 'x\n', additions: 1, deletions: 0 }
+    ]
+    writeMr('scope-a', mrValue, 10_000)
+    writeMrDiff('scope-a', files)
+    expect(readMr('scope-a', 80_000)).toBeNull()
+    expect(readMrDiff('scope-a')).toEqual(files)
+    expect(readMrDiff('scope-b')).toBeNull()
   })
 })

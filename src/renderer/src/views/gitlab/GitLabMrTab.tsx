@@ -8,7 +8,7 @@ import { useGitLabTabLoadStore } from '../../stores/gitlab-tab-load'
 import { openMrFileDiff } from '../../stores/mr-diff'
 import { projectKey, useSessionsStore } from '../../stores/sessions'
 import { tabId, useTabsStore, type ProjectTab } from '../../stores/tabs'
-import { GITLAB_TAB_FRESH_MS, readMr, refreshPlan, writeMr } from './gitlab-tab-cache'
+import { GITLAB_TAB_FRESH_MS, readMr, readMrDiff, refreshPlan, writeMr, writeMrDiff } from './gitlab-tab-cache'
 
 const PIPELINE_STATUSES = new Set([
   'success',
@@ -78,7 +78,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const [notice, setNotice] = useState<{ scope: string; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [draft, setDraft] = useState('')
-  const [diffFiles, setDiffFiles] = useState<GitLabMrDiffFile[] | null>(null)
+  const [diffFiles, setDiffFiles] = useState<GitLabMrDiffFile[] | null>(() => readMrDiff(scope))
   const [mergeScope, setMergeScope] = useState<string | null>(null)
   const localMr = useSessionsStore((s) => {
     const settings = s.settings
@@ -264,6 +264,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
       return
     }
     setDiffFiles(result.files)
+    writeMrDiff(scope, result.files)
   }
 
   const openPatch = (file: GitLabMrDiffFile): void => {
@@ -417,7 +418,15 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
           {diffFiles.map((file) => (
             <li key={`${file.oldPath}\0${file.path}`}>
               <button type="button" data-testid="gitlab-mr-diff-file" onClick={() => openPatch(file)}>
-                {file.oldPath !== file.path ? `${file.oldPath} → ${file.path}` : file.path}
+                <span className="gitlab-mr-file-path">
+                  {file.oldPath !== file.path ? `${file.oldPath} → ${file.path}` : file.path}
+                </span>
+                {!file.binary && (
+                  <span className="gitlab-mr-file-stat">
+                    <span className="gitlab-mr-file-add">+{file.additions}</span>
+                    <span className="gitlab-mr-file-del">−{file.deletions}</span>
+                  </span>
+                )}
               </button>
             </li>
           ))}

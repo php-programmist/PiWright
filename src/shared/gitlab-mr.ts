@@ -94,6 +94,8 @@ export interface GitLabMrDiffFile {
   binary: boolean
   original: string
   modified: string
+  additions: number
+  deletions: number
 }
 
 export interface GitLabMrDiffResult {
@@ -391,6 +393,8 @@ function parseDiffFile(lines: string[]): GitLabMrDiffFile | null {
   const modified: string[] = []
   let originalNl = true
   let modifiedNl = true
+  let additions = 0
+  let deletions = 0
   let last: 'old' | 'new' | 'both' | null = null
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i] ?? ''
@@ -411,11 +415,13 @@ function parseDiffFile(lines: string[]): GitLabMrDiffFile | null {
     }
     if (line.startsWith('+')) {
       modified.push(line.slice(1))
+      additions += 1
       last = 'new'
       continue
     }
     if (line.startsWith('-')) {
       original.push(line.slice(1))
+      deletions += 1
       last = 'old'
       continue
     }
@@ -434,7 +440,9 @@ function parseDiffFile(lines: string[]): GitLabMrDiffFile | null {
     oldPath: from,
     binary,
     original: binary ? '' : joinSide(original, originalNl),
-    modified: binary ? '' : joinSide(modified, modifiedNl)
+    modified: binary ? '' : joinSide(modified, modifiedNl),
+    additions,
+    deletions
   }
 }
 

@@ -1,5 +1,5 @@
 import type { GitLabCiPipeline } from '../../../../shared/gitlab-ci'
-import type { GitLabMrComment, GitLabMrDetail } from '../../../../shared/gitlab-mr'
+import type { GitLabMrComment, GitLabMrDetail, GitLabMrDiffFile } from '../../../../shared/gitlab-mr'
 
 export const GITLAB_TAB_FRESH_MS = 60_000
 
@@ -27,6 +27,7 @@ export function refreshPlan(fetchedAt: number | null, now: number, freshMs = GIT
 
 const mrCache = new Map<string, Stamped<MrCacheValue>>()
 const pipelineCache = new Map<string, Stamped<PipelineCacheValue>>()
+const mrDiffCache = new Map<string, GitLabMrDiffFile[]>()
 
 function fresh<T>(entry: Stamped<T> | undefined, now: number): Stamped<T> | null {
   if (entry === undefined || now - entry.at >= GITLAB_TAB_FRESH_MS) return null
@@ -51,7 +52,16 @@ export function writePipeline(scope: string, value: PipelineCacheValue, now: num
   pipelineCache.set(scope, { at: now, value })
 }
 
+export function readMrDiff(scope: string): GitLabMrDiffFile[] | null {
+  return mrDiffCache.get(scope) ?? null
+}
+
+export function writeMrDiff(scope: string, files: GitLabMrDiffFile[]): void {
+  mrDiffCache.set(scope, files)
+}
+
 export function clearGitLabTabCaches(): void {
   mrCache.clear()
   pipelineCache.clear()
+  mrDiffCache.clear()
 }

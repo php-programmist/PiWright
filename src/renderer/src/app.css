@@ -6706,25 +6706,58 @@ tr.md-flash > th {
 .gitlab-mr-files {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 4px;
   display: flex;
   flex-direction: column;
   gap: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--panel-bg);
+  max-height: min(360px, 40vh);
+  overflow-y: auto;
 }
 
 .gitlab-mr-files button {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
   background: transparent;
   border: none;
+  border-radius: 3px;
   color: var(--text);
   font: inherit;
   font-size: 13px;
   text-align: left;
   cursor: pointer;
-  padding: 2px 0;
+  padding: 4px 6px;
 }
 
 .gitlab-mr-files button:hover {
   color: var(--accent);
+  background: var(--hover);
+}
+
+.gitlab-mr-file-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.gitlab-mr-file-stat {
+  flex: none;
+  display: inline-flex;
+  gap: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.gitlab-mr-file-add {
+  color: var(--green);
+}
+
+.gitlab-mr-file-del {
+  color: var(--red);
 }
 
 .gitlab-mr-body,
