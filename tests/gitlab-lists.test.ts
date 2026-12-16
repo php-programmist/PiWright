@@ -206,7 +206,7 @@ describe('gitlab list commands', () => {
 
   it('keeps the list ok with null statuses when graphql fails', async () => {
     const gitlab = {
-      async runJson<T>(_project: ProjectEntry, _repo: string | undefined, _args: string[]): Promise<GlabJsonResult<T>> {
+      async runJson<T>(): Promise<GlabJsonResult<T>> {
         return json<T>([{ iid: 1, title: 'T', source_branch: 'a', target_branch: 'b', references: { full: 'g/p!1' } }])
       },
       async run(): Promise<GlabRunResult> {
@@ -223,7 +223,7 @@ describe('gitlab list commands', () => {
 
   it('skips enrichment when the list already carries head_pipeline', async () => {
     const gitlab = {
-      async runJson<T>(_project: ProjectEntry, _repo: string | undefined, _args: string[]): Promise<GlabJsonResult<T>> {
+      async runJson<T>(): Promise<GlabJsonResult<T>> {
         return json<T>([{ iid: 1, title: 'T', source_branch: 'a', target_branch: 'b', head_pipeline: { id: 4, status: 'success' }, references: { full: 'g/p!1' } }])
       },
       async run(): Promise<GlabRunResult> {
@@ -237,7 +237,7 @@ describe('gitlab list commands', () => {
 
   it('skips enrichment for an empty list', async () => {
     const gitlab = {
-      async runJson<T>(_project: ProjectEntry, _repo: string | undefined, _args: string[]): Promise<GlabJsonResult<T>> {
+      async runJson<T>(): Promise<GlabJsonResult<T>> {
         return json<T>([])
       },
       async run(): Promise<GlabRunResult> {

@@ -252,7 +252,7 @@ describe('merge request commands', () => {
         if (path.endsWith('/merge_requests/24/merge')) return runResult(0, 'Auto-merge enabled\nflag-auto-merge\n')
         return runResult(1, '', '405 Method Not Allowed')
       },
-      async runJson<T>(_project: ProjectEntry, _repo: string | undefined, _args: string[]): Promise<GlabJsonResult<T>> {
+      async runJson<T>(): Promise<GlabJsonResult<T>> {
         throw new Error('unused')
       }
     }
