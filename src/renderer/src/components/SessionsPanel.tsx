@@ -245,8 +245,6 @@ function ProjectRow({
   const backgroundSessions = useSessionsStore((s) => s.settings !== null && advancedFlag(s.settings, row.project, 'backgroundSessions'))
   const t = useT()
   const [menuOpen, setMenuOpen] = useState(false)
-  const [projRenaming, setProjRenaming] = useState(false)
-  const [projRenameText, setProjRenameText] = useState('')
   const menuRef = useRef<HTMLSpanElement | null>(null)
   const [subOpen, setSubOpen] = useState<Record<string, boolean>>({})
   const [wtCreating, setWtCreating] = useState(false)
@@ -338,14 +336,10 @@ function ProjectRow({
 
   const projectName = row.project.name ?? dirName(row.project.dir)
 
-  const startProjRename = (): void => {
-    setProjRenameText(projectName)
-    setProjRenaming(true)
-  }
-
-  const submitProjRename = async (): Promise<void> => {
-    setProjRenaming(false)
-    await renameProject(row.project, projRenameText)
+  const startProjRename = async (): Promise<void> => {
+    const name = await renameDialog({ title: t('Rename'), initial: projectName })
+    if (name === null || name === projectName) return
+    await renameProject(row.project, name)
   }
 
   const removeProjectWithConfirm = async (): Promise<void> => {
@@ -383,26 +377,12 @@ function ProjectRow({
     <div className={`project${isActiveProject ? ' active' : ''}${dragging ? ' dragging' : ''}`} data-project-index={index}>
       <div
         className="project-row"
-        draggable={canDrag && !projRenaming}
+        draggable={canDrag}
         onDragStart={onDragStart}
         onDragEnd={onDragEnd}
       >
         <button className="expand" onClick={() => toggleExpanded(key)}>{expanded ? '▾' : '▸'}</button>
-        {projRenaming ? (
-          <input
-            className="project-rename"
-            autoFocus
-            value={projRenameText}
-            onChange={(e) => setProjRenameText(e.target.value)}
-            onBlur={() => void submitProjRename()}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') void submitProjRename()
-              if (e.key === 'Escape') setProjRenaming(false)
-            }}
-          />
-        ) : (
-          <span className="project-name" title={row.project.dir} onClick={() => useTabsStore.getState().setActiveProject(key)}>{projectName}</span>
-        )}
+        <span className="project-name" title={row.project.dir} onClick={() => useTabsStore.getState().setActiveProject(key)}>{projectName}</span>
         <span className="kind-badge">{kindLabel(row.project.kind)}</span>
         <span className="spacer" />
         <button className="icon" title={t('New worktree')} onClick={() => setWtCreating(true)}>{WORKTREE_ICON}</button>
@@ -432,7 +412,7 @@ function ProjectRow({
                 className="project-menu-item"
                 onClick={() => {
                   setMenuOpen(false)
-                  startProjRename()
+                  void startProjRename()
                 }}
               >
                 <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">

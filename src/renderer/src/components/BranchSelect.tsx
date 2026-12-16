@@ -5,6 +5,7 @@
 import { useMemo, useState } from 'react'
 import { useGitStore } from '../stores/git'
 import { useT } from '../lib/i18n'
+import { renameDialog } from './RenameDialog'
 import { togglePinnedBranch } from '../lib/pinned-branches'
 import { sortBranches } from '../../../shared/pinned-branches'
 import { projectKey, useSessionsStore } from '../stores/sessions'
@@ -28,7 +29,7 @@ export function BranchSelect({ project, branch, detached }: { project: ProjectEn
   const sorted = useMemo(() => sortBranches(branches, pinned, branch), [branches, pinned, branch])
   const syncByName = useMemo(() => new Map(branchSync.map((b) => [b.name, b])), [branchSync])
   const [open, setOpen] = useState(false)
-  const [mode, setMode] = useState<'list' | 'submenu' | 'new' | 'rename'>('list')
+  const [mode, setMode] = useState<'list' | 'submenu' | 'new'>('list')
   const [target, setTarget] = useState<string | null>(null)
   const [startFrom, setStartFrom] = useState<string | null>(null)
   const [filter, setFilter] = useState('')
@@ -84,7 +85,7 @@ export function BranchSelect({ project, branch, detached }: { project: ProjectEn
         <span className="branch-chevron">▾</span>
       </button>
       {open && <div className="popup-overlay" onClick={close} />}
-      {open && mode !== 'rename' && (
+      {open && (
         <div className="branch-popup">
           {(mode === 'list' || mode === 'submenu') && (
             <>
@@ -301,8 +302,13 @@ export function BranchSelect({ project, branch, detached }: { project: ProjectEn
           <button
             className="branch-item"
             onClick={() => {
-              setName(target)
-              setMode('rename')
+              const from = target
+              close()
+              void (async () => {
+                const to = await renameDialog({ title: t('Rename {name}', { name: from }), initial: from })
+                if (to === null || to === from) return
+                void renameBranch(project, from, to)
+              })()
             }}
           >
             <span className="branch-glyph" />
@@ -320,25 +326,6 @@ export function BranchSelect({ project, branch, detached }: { project: ProjectEn
               <span>{t('Delete')}</span>
             </button>
           )}
-        </div>
-      )}
-      {open && mode === 'rename' && target !== null && (
-        <div className="branch-sub">
-          <div className="branch-rename-head">{t('Rename {name}', { name: target })}</div>
-          <input
-            className="branch-search"
-            autoFocus
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                const to = name.trim()
-                if (to.length > 0 && to !== target) void renameBranch(project, target, to)
-                close()
-              }
-              if (e.key === 'Escape') setMode('submenu')
-            }}
-          />
         </div>
       )}
     </div>
