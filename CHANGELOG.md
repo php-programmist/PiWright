@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.12.0 (2026-12-16)
+
+### Added
+- GitLab (Settings → Advanced, off until enabled; needs `glab` on the project backend, already logged in — PiWright stores no token or host). A tanuki icon on the right rail, just after Git, opens a panel of open merge requests and pipelines for the selected repo. An MR opens in a center tab: title, description, author, source → target, state, comments, Approve, and Merge (squash and delete source branch; both hidden once the MR is merged or closed). Checkout and diff are a second toggle, off by default (`glab mr checkout` in this repo, no worktree and no clean or stash; the changes list shows +/- counts, survives tab switches, and opens each file in the diff view, including older glab output that has no `diff --git` header). Create MR is a modal; the title is filled once with the oldest commit subject on source and not on target. A pipeline opens in a center tab with jobs, a log snapshot (ANSI stripped, last 200 KB), retry, cancel, trigger, and artifact download as a zip. The MR list shows head-pipeline status. While the pipeline is still running the button is Set to auto-merge (both `auto_merge` and `merge_when_pipeline_succeeds`, so GitLab before 17.11 does not merge immediately); glab stdout is framed, and Cancel auto-merge stays while GitLab holds the flag. Open MR and pipeline tabs refresh every 60s and show a spinner until the first response. Settings → Notifications can play a sound when a watched pipeline flips to success or failed (1485ade, caa5705, 638b1ad, 7bef661, d0462e6, 147864d, 127425a, d000d77, 9953259, 4357318, b2708f6, 3b12c2e, dba7c8e, 21a1f64)
+- GitLab agent tools on new sessions while GitLab is enabled: list and view MRs, diff, checkout, approve, comment, create, and CI list, pipeline, log, retry, cancel, trigger, and artifacts. The merge tool is registered only when "Let the agent merge merge requests" is also on (`PIWRIGHT_GITLAB_AGENT_MERGE=1`); the Merge button does not depend on it. A session already running does not gain the tools until it restarts (1e04b8a)
+- Git push dialog: when the branch has no new commits, the dialog lists local tags that are not on the remote and can push only those, without moving the branch. A Force push button (`--force-with-lease` only) sits next to Push when the branch has an upstream and the dialog was not already opened as force; it does not wait for the ahead/behind sync (86ebee4, eff250f)
+- Git log: the pushed part of a feature branch and the unpushed tail use their own colors (base commits stay on the lane color; base is `origin/HEAD`, else `origin/main`, `origin/master`, `main`, or `master`). Right-click a tag to rename or delete it locally; annotated tags keep their message; remotes are not touched (1217c0d, 9e21f43)
+- Project and branch rename open a centered dialog, same as renaming a file. An empty name cancels and no longer resets the project display name to the folder name (56377ba)
+- Kanban: drag a column by its header to reorder it. Picking a task names the session after the card title and writes one session-link comment; the agent no longer has to call `rename_session` and a separate link comment after pick (1e52e9e, 07dc416)
+
+### Changed
+- Windows and Linux hide the menu bar. Accelerators stay (Ctrl+C/V, Ctrl+,, Ctrl+Shift+S, browser zoom and DevTools). A single Alt does not bring the bar back. macOS is unchanged (5a4affd)
+
+### BC
+- GitLab, checkout/diff, and agent merge are Settings → Advanced toggles and stay off until enabled. The panel and the agent tools appear only after GitLab is on; a session already running does not gain the tools until it restarts (1485ade, 1e04b8a)
+- The Windows and Linux menu bar is hidden. Hotkeys still work; Alt does not show the bar (5a4affd)
+
+### Fix
+- File tabs keep their scroll position (and Monaco view state) when switching tabs or between Source and preview. The HTTP Run action waits until the file model exists (59f78d0, 24dd9b9)
+- An expanded tool block keeps the header truncated, including on the phone remote UI; the full command stays in the body (3eabf73, 4f5fd8f)
+
 ## v0.11.0 (2026-12-08)
 
 ### Added
