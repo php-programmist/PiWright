@@ -38,7 +38,7 @@
 - Idle pi process: after a turn ends, the pi process stops once the session has been idle for N minutes (Settings → Advanced, default 10; 0 stops immediately). The tab and transcript stay; the next prompt starts pi again. A running background subagent keeps the process alive
 - Session history with subagent sessions nested under their parent, unread dots and busy badges per project; rename sessions via dialog, search across history. Automatic titles from the first prompt are off until Settings → Advanced (Automatic session titles); manual rename and `rename_session` still work
 - Live tok/s during streaming, turn timer, per-bucket context token breakdown popover
-- Copy button on code blocks, view-diff button for write tool blocks, full command shown when a tool block is expanded
+- Copy button on code blocks, view-diff button for write tool blocks; an expanded tool block keeps the header truncated and shows the full command in the body (including the phone remote UI)
 - Copy from agent replies: copy button under the reply, right-click "Copy" menu on selected text, optional auto-copy-on-selection setting
 
 ![Chat with todo widget and tool calls](docs/screenshots/chat.png)
@@ -53,9 +53,9 @@
 
 ### Kanban
 
-- Kanban boards in a right-rail panel as a task tree: board → columns → tasks with theme accents, counters and collapsible columns; card modal with properties rail and activity feed
+- Kanban boards in a right-rail panel as a task tree: board → columns → tasks with theme accents, counters and collapsible columns; drag a column by its header to reorder it; card modal with properties rail and activity feed
 - Session status dots on cards (busy, waiting for answer, unread turn) survive session close until the card is opened; live board updates without manual refresh
-- Card comments with images and clickable session/commit chips, agent comments show a role badge; agent tools for cards, columns and workflow — the agent picks tasks, moves them and reports via comments. Every kanban tool accepts an optional project folder so the agent can target another project's board; if that project has no boards, only creating a card makes a Default board
+- Card comments with images and clickable session/commit chips, agent comments show a role badge; agent tools for cards, columns and workflow — the agent picks tasks, moves them and reports via comments. Picking a task names the session after the card title and writes one session-link comment. Every kanban tool accepts an optional project folder so the agent can target another project's board; if that project has no boards, only creating a card makes a Default board
 - Acceptance checklist on cards: the agent proposes 3–7 verifiable criteria, both agent and user can add and edit items, only the user marks them done
 - ask_question answers are recorded automatically into linked cards as a Q&A section in the card body
 - Multiple workflows, one per column; new workflows are added from the board gear menu
@@ -67,7 +67,7 @@
 ### Projects and backends
 
 - Multiple projects in a sidebar, each with its own sessions, git repo and settings; drag to reorder projects
-- Project and branch in the app header (IDE style): project switcher, branch popup, ahead/behind arrows with automatic fetch
+- Project and branch in the app header (IDE style): project switcher, branch popup, ahead/behind arrows with automatic fetch. Rename project or branch in a centered dialog; an empty name cancels and does not reset the project display name to the folder name
 - Pi backends: native (Windows or Linux), WSL and SSH (per-project choice, auto-detection)
 - Per-project settings in `<project>/.piwright/settings.json`
 - **Per-project advanced feature overrides** (native and WSL projects): the project `⋯` menu → Settings → Advanced features turns each feature on or off for that project without changing the global defaults. Overrides are a sparse `advanced` object in `.piwright/settings.json`: a missing key follows the global value, a value equal to it drops the key, and "Sync with global" clears the set; SSH projects keep the global flags. A disabled feature hides its UI in that project and is not loaded for its sessions. Automatic session titles and session handoff are new toggles, off by default
@@ -77,18 +77,26 @@
 ### Git panel
 
 - Status with color-coded files (modified / staged / untracked / deleted) grouped into a folder tree
-- **Git Log dock**: PHPStorm-style branch graph with side branches shown by default, converging lanes, search by message or hash, branch filter
-- Commit context menu: cherry-pick, checkout revision, reset soft/mixed/hard, revert, edit commit message, squash, drop commit, interactive rebase from here, new branch/tag
+- **Git Log dock**: PHPStorm-style branch graph with side branches shown by default, converging lanes, search by message or hash, branch filter. Base commits keep the lane color; the pushed part of a feature branch and the unpushed tail each get their own color (base is `origin/HEAD`, else `origin/main`, `origin/master`, `main`, or `master`)
+- Commit context menu: cherry-pick, checkout revision, reset soft/mixed/hard, revert, edit commit message, squash, drop commit, interactive rebase from here, new branch/tag. Right-click a tag to rename or delete it locally; annotated tags keep their message; remotes are not touched
 - Stage / unstage / commit, unified and split diffs; arrow keys step through the files of a commit diff
 - Checkboxes for mass actions: stage, unstage, rollback or delete several files at once
 - Branch popup in IDE style: search, create, checkout, rename, delete, pin branches to the top; push/force-push and pull (rebase / merge / fast-forward) per branch with ahead/behind arrows
 - **Resolve Conflicts dialog** after a failed pull/rebase/merge: Yours/Theirs per file, resolve with AI, Continue/Abort; rebase items in the branch submenu
 - Repository selector for projects with nested or child-only repos — in the Git panel and the app header, persisted per project
-- Push and force-push open a dialog listing the commits and the tags on those commits; tags are sent only when the checkbox is on (Ctrl+Shift+K opens the dialog for the current branch). With no upstream the list is only commits not already on origin, and an empty list still allows Push
+- Push and force-push open a dialog listing the commits and the tags on those commits; tags are sent only when the checkbox is on (Ctrl+Shift+K opens the dialog for the current branch). With no upstream the list is only commits not already on origin, and an empty list still allows Push. When the branch has no new commits, the dialog lists local tags missing on the remote and can push only those. A Force push button (`--force-with-lease` only) sits next to Push when the branch has an upstream and the dialog was not already opened as force
 - Amend mode for commits; Checkout Problem dialog when a checkout is blocked by local changes
 - Open a file from a diff: F4, header button or Git Log file context menu
 
 ![Git Log dock with branch graph](docs/screenshots/git-log-dock.png)
+
+### GitLab
+
+- GitLab panel on the right rail, just after Git (tanuki icon). Off until Settings → Advanced → Enable GitLab; needs `glab` on the project backend, already logged in. PiWright stores no token or host — `glab` takes the host from the git remote. A native or WSL project can override the flag
+- Lists open merge requests and pipelines for the selected repo. An MR opens in a center tab (title, description, author, branches, state, comments, Approve, Merge with squash and delete-source). Checkout and diff are a separate toggle, off by default: checkout stays in this repo (no worktree, no clean or stash) and each file opens in the diff view. Create MR is a modal; the title is filled once from the oldest commit on the source branch
+- A pipeline opens in a center tab with jobs, a log snapshot, retry, cancel, trigger, and artifact download. The MR list shows pipeline status. While a pipeline is still running, Merge becomes Set to auto-merge (it waits for the pipeline, including on GitLab before 17.11) with framed command output and a one-click cancel. Open MR and pipeline tabs refresh about once a minute
+- Agent tools on new sessions while GitLab is on: list and view MRs, diff, checkout, approve, comment, create, and CI list, log, retry, cancel, trigger, and artifacts. Letting the agent merge is a third toggle, off by default; the Merge button does not depend on it. A session already running picks up the tools only after a restart
+- Settings → Notifications: optional sounds when a watched pipeline finishes with success or failure
 
 ### Files and editor
 
@@ -96,7 +104,8 @@
 - "Show in folder" context menu item opens the file or folder in the system file manager
 - Markdown files: Obsidian-style live preview — click a block to edit the source, everything else renders; Source toggle switches to plain text
 - Drag a file or folder row into the prompt to insert its @path; drag&drop move of files and folders in the tree
-- HTTP client for `.http` files (JetBrains format) with env files resolved relative to the .http file
+- HTTP client for `.http` files (JetBrains format) with env files resolved relative to the .http file; Run waits until the file model exists
+- File tabs keep scroll position (and the editor view) when switching tabs or between Source and preview
 - Find in project files (Ctrl+Shift+F) in a bottom dock: case, whole word, regex and a file mask. A hit opens the file on that line and flashes it for 2 seconds (in markdown live preview, the table row or list item, not the heading). A magnifier on the lower right rail reopens the same results; opening search closes the other bottom docks, and the other way around
 
 ![Markdown live preview in the file tab](docs/screenshots/files-markdown.png)
@@ -146,7 +155,7 @@
 
 ### Notifications and remote access
 
-- Sound notifications for completed turns, questions and errors (system sounds or custom wav), with a play button to preview the selected sound
+- Sound notifications for completed turns, questions and errors (system sounds or custom wav), with a play button to preview the selected sound. When GitLab is enabled, the same settings can play a sound when a pipeline succeeds or fails
 - Telegram bot notifications with per-event checkboxes and per-session toggle
 - Remote control from a phone: built-in WebSocket bridge with PIN auth (static PIN option) serves the web UI — session list, chat with images, abort, dialog answers, session creation; kanban boards with card editing, comments and column loops on the phone; web UI follows the app language, failed server start retries with backoff
 
@@ -162,7 +171,7 @@
 - Resizable/collapsible projects sidebar, new-session and new-worktree buttons in the tab bar, close buttons in panel headers
 - Left rail with Projects and Sessions-by-status panels: sessions grouped by status, collapsed groups keep their title with a colored count badge; settings button in the rail
 - Dark and light themes, adjustable chat font size
-- Settings in the application File menu (Ctrl+,)
+- Settings via Ctrl+, (File menu). On Windows and Linux the menu bar is hidden; accelerators stay and Alt does not bring the bar back. macOS keeps the menu bar
 - English and Russian UI
 - Configurable send key (Enter / Ctrl+Enter), Enter by default; model/thinking selector placement
 
