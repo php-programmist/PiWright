@@ -5,9 +5,7 @@ import { projectKey, useSessionsStore } from '../stores/sessions'
 import { advancedFlag } from '../../../shared/advanced'
 import { parentTabKey, useTabsStore } from '../stores/tabs'
 import { useLang, useT } from '../lib/i18n'
-
-/** Токен-ссылка в тексте: kanban:task:c-xxxxxxxx или session:<sessionId>. */
-export const LINK_TOKEN_RE = /kanban:task:([A-Za-z0-9-]+)|session:([A-Za-z0-9-]+)/g
+import { LINK_TOKEN_RE } from './token-layout'
 
 export type LinkSegment =
   | { kind: 'text'; text: string }
@@ -299,7 +297,7 @@ export function SessionChip({ project, session, at }: { project: ProjectEntry; s
       title={missing ? t('Session not found') : `${resolvedTitle}${when}`}
       onClick={open}
     >
-      {resolvedTitle}
+      {truncateTitle(resolvedTitle)}
     </span>
   )
 }

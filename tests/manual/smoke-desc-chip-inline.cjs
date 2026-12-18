@@ -60,10 +60,11 @@ const MARK = `smoke-desc-${Date.now()}`
     const project = s.projects[0]
     const boards = await window.piwright.kanbanBoards(project)
     const board = boards.boards[0]
-    const ref = await window.piwright.kanbanCardCreate(project, board.id, { title: `${mark} REF` })
+    const before = await window.piwright.kanbanBoardGet(project, board.id)
+    const beforeIds = new Set((before.board?.cards ?? []).map((c) => c.id))
+    const ref = await window.piwright.kanbanCardCreate(project, board.id, { title: 'OV-1059' })
     if (!ref.ok) return { ok: false, error: ref.error ?? 'ref create failed' }
-    const full = await window.piwright.kanbanBoardGet(project, board.id)
-    const refCard = (full.board?.cards ?? []).find((c) => c.title === `${mark} REF`)
+    const refCard = (ref.board?.cards ?? []).find((c) => c.title === 'OV-1059' && !beforeIds.has(c.id))
     if (refCard === undefined) return { ok: false, error: 'ref card not found' }
     const description = `Ссылка на задачу (kanban:task:${refCard.id}) внутри скобок — длинный текст перед ссылкой, чтобы строка была занята и перенос бейджа был заметен.`
     const target = await window.piwright.kanbanCardCreate(project, board.id, { title: `${mark} TARGET`, description })
@@ -81,8 +82,7 @@ const MARK = `smoke-desc-${Date.now()}`
   await p.setViewportSize({ width: 1600, height: 1000 })
   await p.waitForTimeout(400)
 
-  const refTitle = `${MARK} REF`
-  const expectedTitle = refTitle.length > 20 ? `${refTitle.slice(0, 20)}…` : refTitle
+  const expectedTitle = 'OV-1059'
   const check = await p.evaluate(() => {
     const ta = document.querySelector('.board-card-modal .board-modal-description')
     if (ta === null) return { found: false }
@@ -91,6 +91,16 @@ const MARK = `smoke-desc-${Date.now()}`
     const badge = backdrop !== null && backdrop !== undefined ? backdrop.querySelector('.token-badge') : null
     const taRect = ta.getBoundingClientRect()
     const badgeRect = badge !== null && badge !== undefined ? badge.getBoundingClientRect() : null
+    const token = (field?.dataset.real ?? '').match(/kanban:task:[A-Za-z0-9-]+/)?.[0] ?? ''
+    const probe = document.createElement('span')
+    probe.style.font = getComputedStyle(ta).font
+    probe.style.position = 'absolute'
+    probe.style.visibility = 'hidden'
+    probe.style.whiteSpace = 'pre'
+    probe.textContent = token
+    document.body.appendChild(probe)
+    const tokenWidth = probe.offsetWidth
+    probe.remove()
     return {
       found: true,
       fieldPresent: field !== null && field !== undefined,
@@ -100,6 +110,9 @@ const MARK = `smoke-desc-${Date.now()}`
       badgeOpaque: badge !== null && getComputedStyle(badge).backgroundColor !== 'rgba(0, 0, 0, 0)',
       badgeInsideField: badgeRect !== null && badgeRect.top >= taRect.top && badgeRect.top < taRect.bottom,
       badgeOnFirstLine: badgeRect !== null && Math.abs(badgeRect.top - taRect.top) < 30,
+      badgeWidth: badgeRect?.width ?? 0,
+      tokenWidth,
+      badgeHugsLabel: badgeRect !== null && tokenWidth > 0 && badgeRect.width < tokenWidth - 12,
     }
   })
   console.log('check:', JSON.stringify(check, null, 1))
@@ -108,29 +121,31 @@ const MARK = `smoke-desc-${Date.now()}`
   if (check.badgeText !== expectedTitle) throw new Error(`badge text mismatch: ${check.badgeText} expected ${expectedTitle}`)
   if (!check.badgeOpaque) throw new Error('badge background is not opaque — raw token would show through')
   if (!check.badgeInsideField || !check.badgeOnFirstLine) throw new Error('badge misaligned: ' + JSON.stringify(check))
+  if (!check.badgeHugsLabel) throw new Error('badge still as wide as the raw token: ' + JSON.stringify(check))
 
   await p.screenshot({ path: process.env.TEMP + '\\desc-chip-inline.png' })
 
-  // Backspace при каретке внутри бейджа удаляет токен целиком, каретка остаётся на месте токена.
+  // Backspace при каретке внутри чипа удаляет токен целиком (data-real без токена, бейджей нет).
   await p.evaluate(() => {
     const ta = document.querySelector('.board-card-modal .board-modal-description')
-    const tokStart = ta.value.indexOf('kanban:task:')
+    const slot = ta.closest('.token-field').querySelector('.token-slot')
     ta.focus()
-    ta.setSelectionRange(tokStart + 5, tokStart + 5)
+    ta.setSelectionRange(Number(slot.dataset.displayStart) + 1, Number(slot.dataset.displayStart) + 1)
   })
   await p.keyboard.press('Backspace')
   await p.waitForTimeout(300)
   const afterBackspace = await p.evaluate(() => {
     const ta = document.querySelector('.board-card-modal .board-modal-description')
+    const field = ta.closest('.token-field')
     return {
-      value: ta.value,
+      real: field.dataset.real,
       caret: ta.selectionStart,
       badges: document.querySelectorAll('.board-card-modal .token-badge').length,
     }
   })
   console.log('afterBackspace:', JSON.stringify(afterBackspace))
-  if (afterBackspace.value.includes('kanban:task:') || afterBackspace.value.includes(':task:')) throw new Error('Backspace did not remove the whole token: ' + afterBackspace.value)
-  if (afterBackspace.caret !== afterBackspace.value.indexOf('(') + 1) throw new Error('caret is not at the removed token start')
+  if (afterBackspace.real.includes('kanban:task:') || afterBackspace.real.includes(':task:')) throw new Error('Backspace did not remove the whole token: ' + afterBackspace.real)
+  if (afterBackspace.caret !== afterBackspace.real.indexOf('(') + 1) throw new Error('caret is not at the removed token start')
   if (afterBackspace.badges !== 0) throw new Error('badge still rendered after token removal')
 
   // Cleanup.

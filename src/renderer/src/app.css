@@ -8267,8 +8267,7 @@ tr.md-flash > th {
   position: relative;
 }
 
-/* Бейдж закрывает сырой токен в textarea целиком: ширина = ширине токена (left/right: 0),
-   фон непрозрачный в цвет поля. */
+/* Слот — строка nbsp шириной с чип; бейдж закрывает её (left/right: 0), фон в цвет поля. */
 .token-badge {
   position: absolute;
   left: 0;
@@ -8276,6 +8275,16 @@ tr.md-flash > th {
   top: 50%;
   transform: translateY(-50%);
   background: var(--token-badge-bg);
+}
+
+.token-badge-measure {
+  position: absolute;
+  visibility: hidden;
+  width: max-content;
+  max-width: none;
+  overflow: visible;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
 .board-chip.commit {
