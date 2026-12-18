@@ -78,7 +78,7 @@ function itemIcon(kind: ResultItem['kind']): React.JSX.Element {
 
 function openSession(p: ProjectEntry, summary: SessionSummary): void {
   void (async () => {
-    const result = await window.piwright.openSession(p, summary.path)
+    const result = await window.piwright.openSession(p, summary.path, summary.title)
     if (!result.ok) {
       if (result.error !== null) window.alert(result.error)
       return

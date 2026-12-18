@@ -1187,7 +1187,7 @@ export function registerIpc(
     return { ok: true, error: null }
   })
 
-  router.handle(SESSIONS_OPEN_CHANNEL, async (project: unknown, sessionFile: unknown) => {
+  router.handle(SESSIONS_OPEN_CHANNEL, async (project: unknown, sessionFile: unknown, title: unknown) => {
     if (!isProjectEntry(project) || typeof sessionFile !== 'string' || sessionFile.length === 0) {
       return { ok: false, error: 'Invalid session request', hostId: null }
     }
@@ -1208,7 +1208,7 @@ export function registerIpc(
       if (!wt.ok || wt.dir === null) return { ok: false, error: wt.error, hostId: null }
       hostProject = { kind: project.kind, dir: wt.dir }
     }
-    const created = piHost.create(hostProject, backendPath)
+    const created = piHost.create(hostProject, backendPath, { seedTitle: typeof title === 'string' ? title : null })
     void created.ensureStarted().catch(() => {})
     return { ok: true, error: null, hostId: created.id }
   })

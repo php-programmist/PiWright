@@ -19,7 +19,7 @@ export function TranscriptView({ project, summary }: { project: ProjectEntry; su
     useTabsStore.getState().closeTab(project, tabId({ kind: 'transcript', path: summary.path }))
   }
   const openChat = async (): Promise<void> => {
-    const result = await window.piwright.openSession(project, summary.path)
+    const result = await window.piwright.openSession(project, summary.path, summary.title)
     if (!result.ok) {
       if (result.error !== null) window.alert(result.error)
       return

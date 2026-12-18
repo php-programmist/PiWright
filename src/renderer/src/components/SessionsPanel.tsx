@@ -92,7 +92,7 @@ function HistoryItem({
   const t = useT()
   const lang = useLang()
   const openSession = async (): Promise<void> => {
-    const result = await window.piwright.openSession(project, summary.path)
+    const result = await window.piwright.openSession(project, summary.path, summary.title)
     if (!result.ok) {
       if (result.error !== null) window.alert(result.error)
       return
@@ -144,7 +144,7 @@ function TranscriptItem({ project, summary, onOpen }: { project: ProjectEntry; s
   const lang = useLang()
   const t = useT()
   const openChat = async (): Promise<void> => {
-    const result = await window.piwright.openSession(project, summary.path)
+    const result = await window.piwright.openSession(project, summary.path, summary.title)
     if (!result.ok) {
       if (result.error !== null) window.alert(result.error)
       return
@@ -713,7 +713,7 @@ export function SessionsPanel(): React.JSX.Element {
     }
     if (s.sessionFile === null) return
     const project: ProjectEntry = { kind: s.mode, dir: s.projectDir }
-    const result = await window.piwright.openSession(project, s.sessionFile)
+    const result = await window.piwright.openSession(project, s.sessionFile, s.title)
     if (!result.ok) {
       if (result.error !== null) window.alert(result.error)
       return

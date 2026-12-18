@@ -169,6 +169,8 @@ export function mergeOpenSessionTabs(value: unknown): SavedSessionTab[] {
     const sessionFile = raw['sessionFile']
     if (typeof sessionFile !== 'string' || sessionFile.length === 0 || sessionFile.length > 2000) continue
     const entry: SavedSessionTab = { project: { kind: kind as ProjectEntry['kind'], dir }, sessionFile }
+    const title = typeof raw['title'] === 'string' ? raw['title'].trim() : ''
+    if (title.length >= 1 && title.length <= 300 && title !== 'New Chat') entry.title = title
     if (typeof p['name'] === 'string' && p['name'].length > 0) entry.project = { ...entry.project, name: p['name'] }
     if (kind === 'ssh' && typeof p['serverId'] === 'string' && p['serverId'].length > 0) {
       entry.project = { ...entry.project, serverId: p['serverId'] }

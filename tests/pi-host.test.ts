@@ -43,7 +43,8 @@ function scriptedChild(sessionFile: string): ScriptedChild {
 
 function makePiHost(
   children: ScriptedChild[],
-  persistThinkingLevels?: (byModel: Record<string, string>) => void
+  persistThinkingLevels?: (byModel: Record<string, string>) => void,
+  persistOpenTabs?: (tabs: SavedSessionTab[]) => void
 ): {
   piHost: PiHost
   events: PiEventMessage[]
@@ -70,7 +71,7 @@ function makePiHost(
     async () => created,
     async () => [],
     undefined,
-    undefined,
+    persistOpenTabs,
     undefined,
     undefined,
     persistThinkingLevels
@@ -198,6 +199,39 @@ describe('PiHost', () => {
     const last = statuses[statuses.length - 1]
     expect(last.dot).toBe('confirm')
     expect(last.title).toBe('earlier')
+    host.dispose()
+  })
+
+  it('seedTitle persists on the saved tab, real titles refresh it, placeholders do not', async () => {
+    const persisted: SavedSessionTab[][] = []
+    const child = new ScriptedChild((type) => {
+      if (type === 'get_state') {
+        return {
+          sessionId: 's-1',
+          sessionFile: 'C:\\proj\\a.jsonl',
+          sessionName: 'File name',
+          model: { provider: 'p', id: 'm', name: 'm', contextWindow: 1000, reasoning: true, input: ['text'] },
+          thinkingLevel: 'off',
+          autoCompactionEnabled: false
+        }
+      }
+      if (type === 'get_available_models') return { models: [] }
+      if (type === 'get_commands') return { commands: [] }
+      if (type === 'get_available_thinking_levels') return { levels: ['off'] }
+      return null
+    })
+    currentChild = child
+    const { piHost } = makePiHost([child], undefined, (tabs) => persisted.push(tabs))
+    const host = piHost.create(PROJECT, 'C:\\proj\\a.jsonl', { seedTitle: 'Cached name' })
+    expect(persisted[persisted.length - 1]).toEqual([{ project: PROJECT, sessionFile: 'C:\\proj\\a.jsonl', title: 'Cached name' }])
+    await host.ensureStarted()
+    expect(persisted[persisted.length - 1]).toEqual([{ project: PROJECT, sessionFile: 'C:\\proj\\a.jsonl', title: 'File name' }])
+    const plain = piHost.create(PROJECT, 'C:\\proj\\b.jsonl')
+    expect(persisted[persisted.length - 1]).toEqual([
+      { project: PROJECT, sessionFile: 'C:\\proj\\a.jsonl', title: 'File name' },
+      { project: PROJECT, sessionFile: 'C:\\proj\\b.jsonl' }
+    ])
+    plain.dispose()
     host.dispose()
   })
 

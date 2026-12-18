@@ -419,7 +419,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
   }
   for (const tab of settings.get().openSessionTabs) {
     if (initialProjectKey !== null && tabProjectKey(tab.project) !== initialProjectKey) piHost.deferTab(tab)
-    else piHost.create(tab.project, tab.sessionFile)
+    else piHost.create(tab.project, tab.sessionFile, { seedTitle: tab.title ?? null })
   }
   // Прерванные убийством демона ходы (записи пишет демон на agent_start): хосты возобновления
   // создаются вместе с вкладками, промпт «Continue» уйдёт после первого sessions:list.
@@ -429,7 +429,7 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
       const project = settings.get().projects.find((p) => p.dir === entry.projectDir)
       if (project === undefined || !advancedFlag(settings.get(), project, 'backgroundSessions')) continue
       const existing = piHost.bySessionFile(entry.sessionFile)
-      piHost.queueContinue((existing ?? piHost.create(project, entry.sessionFile)).id)
+      piHost.queueContinue((existing ?? piHost.create(project, entry.sessionFile, { seedTitle: entry.title })).id)
     }
     saveResumeEntries(host.userDataPath, [])
   }

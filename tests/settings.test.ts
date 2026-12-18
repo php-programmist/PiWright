@@ -152,6 +152,24 @@ describe('SettingsService (projects + РјРёРіСЂР°С†РёСЏ)', () =>
     expect(mergeOpenSessionTabs('x')).toEqual([])
   })
 
+  it('mergeOpenSessionTabs keeps real titles and drops placeholders', () => {
+    const base = { project: { kind: 'native', dir: 'C:\\x' } }
+    const merged = mergeOpenSessionTabs([
+      { ...base, sessionFile: 'a.jsonl', title: 'Real name' },
+      { ...base, sessionFile: 'b.jsonl', title: '' },
+      { ...base, sessionFile: 'c.jsonl', title: 42 },
+      { ...base, sessionFile: 'd.jsonl', title: 'New Chat' },
+      { ...base, sessionFile: 'e.jsonl', title: 'x'.repeat(301) }
+    ])
+    expect(merged).toEqual([
+      { ...base, sessionFile: 'a.jsonl', title: 'Real name' },
+      { ...base, sessionFile: 'b.jsonl' },
+      { ...base, sessionFile: 'c.jsonl' },
+      { ...base, sessionFile: 'd.jsonl' },
+      { ...base, sessionFile: 'e.jsonl' }
+    ])
+  })
+
   it('loops are kept from file and sanitized by mergeLoops', async () => {
     const good = {
       sessionFile: 'C:\\x\\.pi\\a.jsonl',

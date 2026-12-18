@@ -268,7 +268,7 @@ export function SessionChip({ project, session, at }: { project: ProjectEntry; s
       return
     }
     const resume = async (found: SessionSummary): Promise<void> => {
-      const result = await window.piwright.openSession(project, found.path)
+      const result = await window.piwright.openSession(project, found.path, found.title)
       if (!result.ok) {
         if (result.error !== null) window.alert(result.error)
         return

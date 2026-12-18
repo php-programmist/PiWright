@@ -520,6 +520,37 @@ it('resume from history keeps the persisted session name, not the first prompt',
     host.dispose()
   })
 
+  it('seedTitle shows as the first status title without starting pi', () => {
+    const child = scriptedChild('C:\\proj\\.pi\\sessions\\a.jsonl')
+    currentChild = child
+    const { host, statuses } = makeHost([child], SETTINGS, { seedTitle: 'Cached name' })
+    expect(statuses[0].title).toBe('Cached name')
+    expect(host.lastStatus()?.title).toBe('Cached name')
+    host.dispose()
+  })
+
+  it('seedTitle is display-only: no set_session_name, file sessionName wins after handshake', async () => {
+    const child = new ScriptedChild((type) => {
+      if (type === 'get_state') {
+        return { ...handshakeData('C:\\proj\\.pi\\sessions\\a.jsonl'), sessionName: 'File name' }
+      }
+      if (type === 'get_available_models') return { models: [] }
+      if (type === 'get_commands') return { commands: [] }
+      if (type === 'get_available_thinking_levels') return { levels: ['off'] }
+      return null
+    })
+    currentChild = child
+    const { host } = makeHost([child], SETTINGS, {
+      sessionFile: 'C:\\proj\\.pi\\sessions\\parent.jsonl',
+      seedTitle: 'Cached name'
+    })
+    expect(host.lastStatus()?.title).toBe('Cached name')
+    await host.ensureStarted()
+    expect(child.sent.some((c) => c['type'] === 'set_session_name')).toBe(false)
+    expect(host.displayTitle).toBe('File name')
+    host.dispose()
+  })
+
   it('telegram notify callback error becomes the tool value without a dialog', async () => {
     const title = 'piwright:telegram:' + Buffer.from(JSON.stringify({ text: 'done' }), 'utf8').toString('base64')
     const child = new ScriptedChild((type) => {

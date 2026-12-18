@@ -351,10 +351,12 @@ export type PanelName = 'git' | 'files' | 'terminal' | 'gitlog' | 'transferlog' 
 export type BrowserZoomAction = 'in' | 'out' | 'reset'
 
 /** Сохранённая вкладка сессии для восстановления после рестарта (эффект Herdr): при старте
- *  хост пересоздаётся; живой ребёнок демона аттачится, мёртвый — обычный респавн с --session. */
+ *  хост пересоздаётся; живой ребёнок демона аттачится, мёртвый — обычный респавн с --session;
+ *  title — кэш заголовка для первого статуса, в pi не отправляется. */
 export interface SavedSessionTab {
   project: ProjectEntry
   sessionFile: string
+  title?: string
 }
 
 /** Активная петля для восстановления после детач-аттача сессии и рестарта приложения
@@ -1637,7 +1639,7 @@ export interface PiWrightApi {
   /** Транскрипт сессии без запуска pi: UiEvent-ы из JSONL (для просмотра сессии субагента). */
   sessionTranscript(project: ProjectEntry, sessionPath: string): Promise<SessionTranscriptResult>
   newSession(project: ProjectEntry): Promise<HostRef>
-  openSession(project: ProjectEntry, sessionFile: string): Promise<SessionOpenResult>
+  openSession(project: ProjectEntry, sessionFile: string, title?: string | null): Promise<SessionOpenResult>
   /** keepAlive=true (крестик вкладки) — отключиться от сессии, ребёнок демона живёт;
    *  false/undefined — остановить процесс («Остановить сессию», worktree-пути). */
   closeSession(hostId: string, keepAlive?: boolean): Promise<PromptResult>

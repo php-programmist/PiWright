@@ -60,7 +60,7 @@ export class PiHost {
   create(
     project: ProjectEntry,
     sessionFile?: string | null,
-    overrides?: { model?: string | null; thinkingLevel?: string | null; parentSessionFile?: string | null }
+    overrides?: { model?: string | null; thinkingLevel?: string | null; parentSessionFile?: string | null; seedTitle?: string | null }
   ): SessionHost {
     const seed = this.catalogs.get(project.kind)
     const settings = this.getSettings()
@@ -68,6 +68,7 @@ export class PiHost {
       onStatus: (status) => {
         if (status.models.length > 0) this.catalogs.set(project.kind, { models: status.models, thinkingLevels: status.thinkingLevels })
         this.sink.onStatus(status)
+        this.refreshTabTitle(status.hostId, project, status)
       },
       onEvent: (event) => this.sink.onEvent({ hostId: host.id, event }),
       onHandoffRequest: (signal) => this.sink.onHandoffRequest(host.id, project, signal),
@@ -81,6 +82,7 @@ export class PiHost {
       seedModels: seed?.models,
       seedThinkingLevels: seed?.thinkingLevels,
       parentSessionFile: overrides?.parentSessionFile,
+      seedTitle: overrides?.seedTitle,
       // Возобновлённая сессия несёт свою модель/уровень в файле сессии — последний выбор только для новых.
       initialModel: sessionFile == null ? overrides?.model ?? settings.lastModel : null,
       // Уровень — из явного override, затем из запомненного за этой моделью, затем глобальный последний.
@@ -105,17 +107,29 @@ export class PiHost {
     })
     this.hosts.set(host.id, host)
     if (sessionFile != null) {
-      this.trackOpenTab(host.id, project, sessionFile)
+      this.trackOpenTab(host.id, project, sessionFile, overrides?.seedTitle ?? null)
       this.restoreToggles?.(host, sessionFile)
     }
     return host
   }
 
+  private refreshTabTitle(hostId: string, project: ProjectEntry, status: PiStatus): void {
+    if (status.sessionFile === null) return
+    const tab = this.openTabs.get(hostId)
+    if (tab === undefined || tab.sessionFile !== status.sessionFile || tab.title === status.title) return
+    this.trackOpenTab(hostId, project, status.sessionFile, status.title)
+  }
+
   /** Вкладка восстановления: новая/переименованная (fork меняет файл) — с записью в настройки. */
-  private trackOpenTab(hostId: string, project: ProjectEntry, sessionFile: string): void {
+  private trackOpenTab(hostId: string, project: ProjectEntry, sessionFile: string, title?: string | null): void {
+    const trimmed = typeof title === 'string' ? title.trim() : ''
+    const realTitle = trimmed.length >= 1 && trimmed.length <= 300 && trimmed !== 'New Chat' ? trimmed : null
     const existing = this.openTabs.get(hostId)
     if (existing === undefined || existing.sessionFile !== sessionFile) {
-      this.openTabs.set(hostId, { project, sessionFile })
+      this.openTabs.set(hostId, realTitle === null ? { project, sessionFile } : { project, sessionFile, title: realTitle })
+      this.persistTabs()
+    } else if (realTitle !== null && existing.title !== realTitle) {
+      this.openTabs.set(hostId, { ...existing, title: realTitle })
       this.persistTabs()
     }
     const host = this.hosts.get(hostId)
@@ -144,6 +158,7 @@ export class PiHost {
       onStatus: (status) => {
         if (status.models.length > 0) this.catalogs.set(parent.project.kind, { models: status.models, thinkingLevels: status.thinkingLevels })
         this.sink.onStatus(status)
+        this.refreshTabTitle(status.hostId, parent.project, status)
       },
       onEvent: (event) => this.sink.onEvent({ hostId: host.id, event }),
       onHandoffRequest: (signal) => this.sink.onHandoffRequest(host.id, parent.project, signal),
@@ -312,7 +327,7 @@ export class PiHost {
       this.deferredTabs.delete(sessionFile)
       // Хост мог уже появиться вне этого пути (возобновление прерванного хода из демона).
       if (this.bySessionFile(sessionFile) !== null) continue
-      const host = this.create(tab.project, sessionFile)
+      const host = this.create(tab.project, sessionFile, { seedTitle: tab.title ?? null })
       void host.ensureStarted().catch(() => {})
     }
   }

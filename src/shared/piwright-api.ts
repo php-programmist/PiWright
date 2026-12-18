@@ -322,7 +322,8 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     sessionTranscript: (project: ProjectEntry, sessionPath: string) =>
       invoke(SESSIONS_TRANSCRIPT_CHANNEL, project, sessionPath),
     newSession: (project: ProjectEntry) => invoke(SESSIONS_NEW_CHANNEL, project),
-    openSession: (project: ProjectEntry, sessionFile: string) => invoke(SESSIONS_OPEN_CHANNEL, project, sessionFile),
+    openSession: (project: ProjectEntry, sessionFile: string, title?: string | null) =>
+      invoke(SESSIONS_OPEN_CHANNEL, project, sessionFile, title ?? null),
     closeSession: (hostId: string, keepAlive?: boolean) => invoke(SESSIONS_CLOSE_CHANNEL, hostId, keepAlive ?? null),
     backgroundSession: (hostId: string) => invoke(SESSIONS_BACKGROUND_CHANNEL, hostId),
     renameSession: (hostId: string, name: string) => invoke(SESSIONS_RENAME_CHANNEL, hostId, name),

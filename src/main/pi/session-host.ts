@@ -143,6 +143,8 @@ export interface SessionHostOptions {
   initialThinkingLevel?: string | null
   /** Имя сессии до подъёма процесса — уйдет в хендшейке (fork: «(fork) <родитель>»). */
   initialSessionName?: string | null
+  /** Cached display title for the first status (restore/history) — never sent to pi. */
+  seedTitle?: string | null
   /** Форк при старте на файле родительской сессии: userText=null → clone всей сессии,
    *  иначе fork на user-промпт (точка после ответа агента) до хендшейка — порт handshake-fork из jb-pi. */
   forkSpec?: { userText: string | null; occurrence: number }
@@ -186,6 +188,7 @@ export class SessionHost {
   private lastStatusData: PiStatus | null = null
   private sessionName: string | null = null
   private firstUserText: string | null = null
+  private seedTitle: string | null = null
   /** Уровень thinking/имя сессии/модель, выбранные до подъёма процесса, — уйдут в хендшейке и сразу после него. */
   private desiredThinkingLevel: string | null = null
   private desiredSessionName: string | null = null
@@ -277,12 +280,14 @@ export class SessionHost {
     this.recordQa = opts.recordQa ?? null
     this.browserTools = opts.browserTools ?? null
     this.queueAgentTelegram = opts.queueAgentTelegram ?? null
+    const seed = opts.seedTitle?.trim()
+    this.seedTitle = seed === undefined || seed.length === 0 || seed === 'New Chat' ? null : seed.slice(0, 300)
     this.status('idle')
   }
 
-  /** Заголовок: имя сессии → первый текст пользователя → «New Chat». */
+  /** Заголовок: имя сессии → первый текст пользователя → кэш → «New Chat». */
   private get title(): string {
-    return this.sessionName ?? this.firstUserText ?? 'New Chat'
+    return this.sessionName ?? this.firstUserText ?? this.seedTitle ?? 'New Chat'
   }
 
   private status(state: PiStatus['state'], error: string | null = null): void {
