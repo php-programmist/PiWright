@@ -74,7 +74,7 @@ describe('sessions store refreshHistory', () => {
 describe('sessions store lazy history', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
-    useSessionsStore.setState({ projects: [], active: [], expanded: {}, activeHostId: null })
+    useSessionsStore.setState({ projects: [], active: [], expanded: {}, activeHostId: null, settings: null })
   })
 
   const pa: ProjectEntry = { kind: 'native', dir: 'D:\\tmp\\a' }
@@ -93,21 +93,25 @@ describe('sessions store lazy history', () => {
     vi.stubGlobal('window', { piwright: api })
   }
 
-  it('load(): история грузится только для последнего активного проекта и раскрытых', async () => {
+  it('load(): на старте раскрыт только последний проект, его история грузится', async () => {
     const fetched: string[] = []
     const sessionHistory = vi.fn().mockImplementation((p: ProjectEntry) => {
       fetched.push(projectKey(p))
       return Promise.resolve([])
     })
+    const setSettings = vi.fn().mockResolvedValue(undefined)
     stubApi({
       listSessions: vi.fn().mockResolvedValue({ active: [] }),
       getSettings: vi.fn().mockResolvedValue(
         settingsStub({ lastProjectKey: projectKey(pb), expandedProjects: { [projectKey(pa)]: true } })
       ),
-      sessionHistory
+      sessionHistory,
+      setSettings
     })
     await useSessionsStore.getState().load()
-    expect([...fetched].sort()).toEqual([projectKey(pa), projectKey(pb)].sort())
+    expect(fetched).toEqual([projectKey(pb)])
+    expect(useSessionsStore.getState().expanded).toEqual({ [projectKey(pb)]: true })
+    expect(setSettings).toHaveBeenCalledWith({ expandedProjects: { [projectKey(pb)]: true } })
     vi.unstubAllGlobals()
   })
 
@@ -117,13 +121,54 @@ describe('sessions store lazy history', () => {
       fetched.push(projectKey(p))
       return Promise.resolve([])
     })
+    const setSettings = vi.fn().mockResolvedValue(undefined)
     stubApi({
       listSessions: vi.fn().mockResolvedValue({ active: [] }),
       getSettings: vi.fn().mockResolvedValue(settingsStub({})),
-      sessionHistory
+      sessionHistory,
+      setSettings
     })
     await useSessionsStore.getState().load()
     expect(fetched).toEqual([projectKey(pa)])
+    expect(useSessionsStore.getState().expanded).toEqual({ [projectKey(pa)]: true })
+    expect(setSettings).toHaveBeenCalledWith({ expandedProjects: { [projectKey(pa)]: true } })
+    vi.unstubAllGlobals()
+  })
+
+  it('load(): сохранённая карта уже только последний проект — setSettings не зовётся', async () => {
+    const setSettings = vi.fn().mockResolvedValue(undefined)
+    stubApi({
+      listSessions: vi.fn().mockResolvedValue({ active: [] }),
+      getSettings: vi.fn().mockResolvedValue(
+        settingsStub({ lastProjectKey: projectKey(pb), expandedProjects: { [projectKey(pb)]: true } })
+      ),
+      sessionHistory: vi.fn().mockResolvedValue([]),
+      setSettings
+    })
+    await useSessionsStore.getState().load()
+    expect(useSessionsStore.getState().expanded).toEqual({ [projectKey(pb)]: true })
+    expect(setSettings).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('повторный load() не схлопывает проекты, раскрытые после старта', async () => {
+    const setSettings = vi.fn().mockResolvedValue(undefined)
+    const both = { [projectKey(pa)]: true, [projectKey(pb)]: true }
+    stubApi({
+      listSessions: vi.fn().mockResolvedValue({ active: [] }),
+      getSettings: vi.fn().mockResolvedValue(settingsStub({ lastProjectKey: projectKey(pb), expandedProjects: both })),
+      sessionHistory: vi.fn().mockResolvedValue([]),
+      setSettings
+    })
+    useSessionsStore.setState({
+      settings: settingsStub({}),
+      expanded: both,
+      projects: [pa, pb].map((p) => ({ project: p, history: [], historyLoading: false, historyLoaded: false, showAllHistory: false }))
+    })
+    await useSessionsStore.getState().load()
+    expect(useSessionsStore.getState().expanded[projectKey(pa)]).toBe(true)
+    expect(useSessionsStore.getState().expanded[projectKey(pb)]).toBe(true)
+    expect(setSettings).not.toHaveBeenCalled()
     vi.unstubAllGlobals()
   })
 

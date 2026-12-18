@@ -85,6 +85,21 @@ export function projectKey(project: ProjectEntry): string {
   return `${project.kind}\u0000${normalizeDir(project.dir)}`
 }
 
+/** Cold start: only the project open at last quit stays expanded. */
+function startupExpandedProjects(projects: ProjectEntry[], initialKey: string | null): Record<string, boolean> {
+  if (initialKey === null) return {}
+  const row = projects.find((p) => projectKey(p) === initialKey) ?? projects.find((p) => parentTabKey(p) === initialKey)
+  return row !== undefined ? { [projectKey(row)]: true } : {}
+}
+
+function expandedTrueKeysDiffer(prev: Record<string, boolean>, next: Record<string, boolean>): boolean {
+  const keys = new Set([...Object.keys(prev), ...Object.keys(next)])
+  for (const key of keys) {
+    if ((prev[key] === true) !== (next[key] === true)) return true
+  }
+  return false
+}
+
 /** Полный ProjectEntry по ключу набора вкладок: из списка проектов или активных сессий
  *  (с serverId и исходным dir); реконструкция {kind, dir} по ключу — только если проект
  *  нигде не найден (ключ не кодирует serverId, для ssh-проектов реконструкция невалидна). */
@@ -139,6 +154,19 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
   closeSettings: () => set({ settingsOpen: false, settingsProject: null }),
   load: async () => {
     const [snapshot, settings] = await Promise.all([window.piwright.listSessions(), window.piwright.getSettings()])
+    const coldStart = get().settings === null
+    const saved = settings.lastProjectKey ?? null
+    const known =
+      saved !== null &&
+      (settings.projects.some((p) => projectKey(p) === saved) || snapshot.active.some((r) => parentTabKey(r.project) === saved))
+    const initialKey = known
+      ? saved
+      : snapshot.active[0] !== undefined
+        ? parentTabKey(snapshot.active[0].project)
+        : settings.projects[0] !== undefined
+          ? projectKey(settings.projects[0])
+          : null
+    const startupExpanded = coldStart ? startupExpandedProjects(settings.projects, initialKey) : null
     set((state) => ({
       active: snapshot.active.map((s) => ({
         hostId: s.hostId,
@@ -153,25 +181,18 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
         background: false
       })),
       activeHostId: state.activeHostId ?? snapshot.active[0]?.hostId ?? null,
-      settings,
-      expanded: { ...state.expanded, ...settings.expandedProjects },
+      settings: startupExpanded !== null ? { ...settings, expandedProjects: startupExpanded } : settings,
+      expanded: startupExpanded ?? { ...state.expanded, ...settings.expandedProjects },
       projects: settings.projects.map((project) => {
         const existing = state.projects.find((p) => projectKey(p.project) === projectKey(project))
         return existing ?? { project, history: [], historyLoading: false, historyLoaded: false, showAllHistory: false }
       })
     }))
+    if (startupExpanded !== null && expandedTrueKeysDiffer(settings.expandedProjects, startupExpanded)) {
+      void window.piwright.setSettings({ expandedProjects: startupExpanded })
+    }
     // Ленивая подгрузка: при старте — история последнего активного проекта и раскрытых проектов,
     // остальные — при первом переключении/раскрытии (ensureHistory из setActiveProject/toggleExpanded).
-    const state = get()
-    const saved = settings.lastProjectKey ?? null
-    const known = saved !== null && (state.projects.some((p) => projectKey(p.project) === saved) || state.active.some((r) => parentTabKey(r.project) === saved))
-    const initialKey = known
-      ? saved
-      : snapshot.active[0] !== undefined
-        ? parentTabKey(snapshot.active[0].project)
-        : state.projects[0] !== undefined
-          ? projectKey(state.projects[0].project)
-          : null
     if (initialKey !== null) get().ensureHistory(initialKey)
     for (const row of get().projects) {
       const key = projectKey(row.project)
