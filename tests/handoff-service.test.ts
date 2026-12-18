@@ -16,6 +16,11 @@ describe('resolveHandoffProject', () => {
     expect(resolveHandoffProject([PARENT, CORE], 'missing')).toBeNull()
     expect(resolveHandoffProject([PARENT, CORE], '  ')).toBeNull()
   })
+
+  it('matches a wsl project by its guest POSIX path', () => {
+    expect(resolveHandoffProject([PARENT, CORE], '/home/u/core')).toEqual(CORE)
+    expect(resolveHandoffProject([PARENT, CORE], '/home/u/core/')).toEqual(CORE)
+  })
 })
 
 interface CreatedCall {
@@ -87,6 +92,13 @@ describe('HandoffService', () => {
     expect(events).toEqual([
       { hostId: 'parent', event: { type: 'notify', message: 'handoff failed: project not found: missing', isError: true } }
     ])
+  })
+
+  it('resolves a wsl guest POSIX path project request', async () => {
+    const { service, created, events } = makeService()
+    await service.handle('parent', PARENT, { ...SIGNAL, project: '/home/u/core' })
+    expect(created[0]?.project).toEqual(CORE)
+    expect(events.some((e) => e.event.type === 'notify' && e.event.message.includes('project not found'))).toBe(false)
   })
 
   it('notifies when the prompt fails to start', async () => {

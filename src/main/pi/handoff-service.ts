@@ -12,7 +12,22 @@ export function resolveHandoffProject(projects: ProjectEntry[], name: string): P
   const byName = projects.find((p) => (p.name ?? '').toLowerCase() === query)
   if (byName !== undefined) return byName
   const dir = (p: ProjectEntry): string => p.dir.toLowerCase().replace(/[\\/]+/g, '/').replace(/\/$/, '')
-  return projects.find((p) => dir(p) === query) ?? projects.find((p) => dir(p).endsWith(`/${query}`)) ?? null
+  const byDir = projects.find((p) => dir(p) === query)
+  if (byDir !== undefined) return byDir
+  const bySuffix = projects.find((p) => dir(p).endsWith(`/${query}`))
+  if (bySuffix !== undefined) return bySuffix
+  if (query.startsWith('/')) {
+    const guest = query.replace(/\/$/, '')
+    const byGuest = projects.find((p) => wslGuestPath(dir(p)) === guest)
+    if (byGuest !== undefined) return byGuest
+  }
+  return null
+}
+
+// strips the `<distro>`-rooted WSL UNC prefix to the guest POSIX path; leading slashes collapsed to one
+function wslGuestPath(normalizedDir: string): string | null {
+  const m = /^\/{1,2}(?:wsl\.localhost|wsl\$)\/([^/]+)\/(.+)$/.exec(normalizedDir)
+  return m === null ? null : `/${m[2]}`
 }
 
 export interface HandoffToggleCopy {
