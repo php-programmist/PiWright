@@ -22,7 +22,6 @@ const RU: Record<string, string> = {
   'no sessions': 'нет сессий',
   'Add project': 'Добавить проект',
   'Collapse panel': 'Свернуть панель',
-  'Expand panel': 'Развернуть панель',
   'Add a project to start': 'Добавьте проект, чтобы начать',
   'Settings': 'Настройки',
   'Version': 'Версия',

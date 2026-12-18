@@ -4,6 +4,7 @@ import { useSessionsStore, type SessionRow } from '../stores/sessions'
 import { parentTabKey, useTabsStore } from '../stores/tabs'
 import { useT } from '../lib/i18n'
 import { persistPanel } from '../stores/panels-prefs'
+import { useLeftRailStore } from '../stores/left-rail'
 import { SessionDot } from './SessionsPanel'
 import { STATUS_GROUP_BADGE, STATUS_GROUP_IDS, orderedStatusGroups, statusGroupOf, type StatusGroupId } from '../lib/status-groups'
 import type { ProjectEntry } from '../../../shared/ipc-contracts'
@@ -139,6 +140,17 @@ export function StatusSessionsPanel(): React.JSX.Element {
       <div className="sessions-resizer" onMouseDown={startResize} />
       <div className="panel-head">
         <span>{t('Sessions by status')}</span>
+        <span className="spacer" />
+        <button
+          className="icon"
+          title={t('Collapse panel')}
+          onClick={() => {
+            useLeftRailStore.getState().setActive(null)
+            saveSettings({ leftRailPanel: null })
+          }}
+        >
+          −
+        </button>
       </div>
       <div className="panel-body" ref={bodyRef} onDragOver={bodyDragOver} onDragLeave={bodyDragLeave} onDrop={bodyDrop}>
         {order.map((id, i) => {

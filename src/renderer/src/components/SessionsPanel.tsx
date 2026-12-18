@@ -589,15 +589,9 @@ function ProjectRow({
 export function SessionsPanel(): React.JSX.Element {
   const projects = useSessionsStore((s) => s.projects)
   const width = useSessionsStore((s) => s.sidebarWidth)
-  const collapsed = useSessionsStore((s) => s.sidebarCollapsed)
   const setSidebarWidth = useSessionsStore((s) => s.setSidebarWidth)
   const setSidebarCollapsed = useSessionsStore((s) => s.setSidebarCollapsed)
   const activeAll = useSessionsStore((s) => s.active)
-  const unreadCount = useChatStore((s) =>
-    activeAll.reduce((n, r) => (r.dot === 'idle' && (s.hosts[r.hostId]?.unread ?? false) ? n + 1 : n), 0)
-  )
-  const busyCount = useMemo(() => activeAll.filter((r) => r.dot === 'busy').length, [activeAll])
-  const attentionCount = useMemo(() => activeAll.filter((r) => r.dot === 'confirm' || r.dot === 'question').length, [activeAll])
   const t = useT()
   const [adding, setAdding] = useState(false)
   const [daemon, setDaemon] = useState<DaemonStatus>({ alive: false, background: 0, skew: null, sessions: [] })
@@ -736,11 +730,6 @@ export function SessionsPanel(): React.JSX.Element {
     persistPanel('sessions', { open: false })
   }
 
-  const expand = (): void => {
-    setSidebarCollapsed(false)
-    persistPanel('sessions', { open: true })
-  }
-
   const startResize = (down: React.MouseEvent): void => {
     down.preventDefault()
     const move = (e: MouseEvent): void => setSidebarWidth(e.clientX)
@@ -755,30 +744,6 @@ export function SessionsPanel(): React.JSX.Element {
     document.body.style.cursor = 'col-resize'
     window.addEventListener('mousemove', move)
     window.addEventListener('mouseup', up)
-  }
-
-  if (collapsed) {
-    return (
-      <aside className="sessions-panel collapsed">
-        <button className="icon expand-sidebar" title={t('Expand panel')} onClick={expand}>
-          <svg width="25" height="25" viewBox="0 0 24 24" aria-hidden="true">
-            <path
-              d="M6 5l7 7-7 7M13 5l7 7-7 7"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </button>
-        <div className="sidebar-badges" onClick={expand}>
-          {unreadCount > 0 && <span className="proj-badge green" title={t('Unread turns')}>{unreadCount}</span>}
-          {busyCount > 0 && <span className="proj-badge busy" title={t('Working')}>{busyCount}</span>}
-          {attentionCount > 0 && <span className="proj-badge attention" title={t('Need your answer')}>{attentionCount}</span>}
-        </div>
-      </aside>
-    )
   }
 
   return (

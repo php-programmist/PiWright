@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { SessionsPanel } from './components/SessionsPanel'
 import { StatusSessionsPanel } from './components/StatusSessionsPanel'
 import { TabBar } from './components/TabBar'
@@ -61,6 +61,7 @@ import { useBrowserStore } from './stores/browser'
 import { useScheduledStore } from './stores/scheduled'
 import { useStatsStore } from './stores/stats'
 import { hydratePanels, persistPanel } from './stores/panels-prefs'
+import { mergePanelPrefs } from '../../shared/panel-prefs'
 import { useLeftRailStore } from './stores/left-rail'
 import { closeSessionAndSweepWorktree } from './lib/worktree-cleanup'
 import { rearmBackgroundWatchdogs } from './lib/background-watchdog'
@@ -97,6 +98,12 @@ export function App(): React.JSX.Element {
   const tabEntry = useTabsStore((s) => (s.activeProjectKey !== null ? s.byProject[s.activeProjectKey] : undefined))
   const activeAll = useSessionsStore((s) => s.active)
   const projects = useSessionsStore((s) => s.projects)
+  const sidebarCollapsed = useSessionsStore((s) => s.sidebarCollapsed)
+  const unreadCount = useChatStore((s) =>
+    activeAll.reduce((n, r) => (r.dot === 'idle' && (s.hosts[r.hostId]?.unread ?? false) ? n + 1 : n), 0)
+  )
+  const busyCount = useMemo(() => activeAll.filter((r) => r.dot === 'busy').length, [activeAll])
+  const attentionCount = useMemo(() => activeAll.filter((r) => r.dot === 'confirm' || r.dot === 'question').length, [activeAll])
   const hydratedRef = useRef(false)
   const theme = settings?.theme ?? 'dark'
   const chatFontSize = settings?.chatFontSize ?? 14
@@ -183,6 +190,27 @@ export function App(): React.JSX.Element {
     const next = useLeftRailStore.getState().active === panel ? null : panel
     useLeftRailStore.getState().setActive(next)
     void window.piwright.setSettings({ leftRailPanel: next }).then((saved) => useSessionsStore.getState().setSettings(saved))
+  }
+
+  const openProjectsPanel = (): void => {
+    const collapsed = useSessionsStore.getState().sidebarCollapsed
+    const rail = useLeftRailStore.getState().active
+    if (!collapsed && rail === 'projects') {
+      toggleLeftRail('projects')
+      return
+    }
+    if (collapsed) useSessionsStore.getState().setSidebarCollapsed(false)
+    if (rail !== 'projects') useLeftRailStore.getState().setActive('projects')
+    const current = useSessionsStore.getState().settings
+    if (current === null) return
+    if (collapsed && rail !== 'projects') {
+      void window.piwright
+        .setSettings({ ...mergePanelPrefs(current, 'sessions', { open: true }), leftRailPanel: 'projects' })
+        .then((saved) => useSessionsStore.getState().setSettings(saved))
+      return
+    }
+    if (collapsed) persistPanel('sessions', { open: true })
+    else void window.piwright.setSettings({ leftRailPanel: 'projects' }).then((saved) => useSessionsStore.getState().setSettings(saved))
   }
 
   // Git и Files делят одно пространство: открытие одного закрывает другое (фича 24).
@@ -561,7 +589,11 @@ export function App(): React.JSX.Element {
       {(
         <div className="layout">
           <div className="left-bar">
-            <button className={leftRail === 'projects' ? 'active' : ''} title={t('Projects')} onClick={() => toggleLeftRail('projects')}>
+            <button
+              className={leftRail === 'projects' && !sidebarCollapsed ? 'active' : ''}
+              title={t('Projects')}
+              onClick={openProjectsPanel}
+            >
               <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
                 <path
                   d="M1.5 4c0-.6.4-1 1-1h3.2l1.5 1.6h6.3c.6 0 1 .4 1 1v6.9c0 .6-.4 1-1 1h-11c-.6 0-1-.4-1-1z"
@@ -572,6 +604,13 @@ export function App(): React.JSX.Element {
                 />
               </svg>
             </button>
+            {unreadCount + busyCount + attentionCount > 0 && (
+              <div className="sidebar-badges">
+                {unreadCount > 0 && <span className="proj-badge green" title={t('Unread turns')}>{unreadCount}</span>}
+                {busyCount > 0 && <span className="proj-badge busy" title={t('Working')}>{busyCount}</span>}
+                {attentionCount > 0 && <span className="proj-badge attention" title={t('Need your answer')}>{attentionCount}</span>}
+              </div>
+            )}
             <button className={leftRail === 'status' ? 'active' : ''} title={t('Sessions by status')} onClick={() => toggleLeftRail('status')}>
               <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
                 <circle cx="3" cy="3.5" r="1.3" fill="currentColor" />
@@ -591,7 +630,7 @@ export function App(): React.JSX.Element {
               </svg>
             </button>
           </div>
-          {leftRail === 'projects' && <SessionsPanel />}
+          {leftRail === 'projects' && !sidebarCollapsed && <SessionsPanel />}
           {leftRail === 'status' && <StatusSessionsPanel />}
           <div className="workspace">
             <div className="content-row">

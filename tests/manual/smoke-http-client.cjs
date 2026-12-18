@@ -104,9 +104,8 @@ async function main() {
   await page.waitForTimeout(800)
 
   // Развернуть панель сессий, если свёрнута
-  const expand = page.locator('button[title="Развернуть панель"], button[title="Expand panel"]')
-  if ((await expand.count()) > 0) {
-    await expand.click()
+  if ((await page.locator('aside.sessions-panel').count()) === 0) {
+    await page.locator('.left-bar button[title="Projects"], .left-bar button[title="Проекты"]').click()
     await page.waitForTimeout(800)
   }
 

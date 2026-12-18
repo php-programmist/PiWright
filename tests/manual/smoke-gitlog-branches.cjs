@@ -56,8 +56,10 @@ async function main() {
     await page.waitForSelector('.right-bar', { timeout: 30000 })
     await page.waitForTimeout(1000)
 
-    const expand = page.locator('button[title="Развернуть панель"], button[title="Expand panel"]')
-    if ((await expand.count()) > 0) { await expand.click(); await page.waitForTimeout(800) }
+    if ((await page.locator('aside.sessions-panel').count()) === 0) {
+      await page.locator('.left-bar button[title="Projects"], .left-bar button[title="Проекты"]').click()
+      await page.waitForTimeout(800)
+    }
 
     // Выбрать проект с боковыми ветками: клик по имени проекта (title = полный путь)
     const projectName = page.locator(`.project-name[title="${winDir}"]`).first()

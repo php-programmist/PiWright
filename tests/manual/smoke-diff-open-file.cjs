@@ -22,8 +22,10 @@ async function main() {
   await page.waitForTimeout(1000)
 
   // Панель сессий может быть свёрнута — развернуть
-  const expand = page.locator('button[title="Развернуть панель"], button[title="Expand panel"]')
-  if ((await expand.count()) > 0) { await expand.click(); await page.waitForTimeout(800) }
+  if ((await page.locator('aside.sessions-panel').count()) === 0) {
+    await page.locator('.left-bar button[title="Projects"], .left-bar button[title="Проекты"]').click()
+    await page.waitForTimeout(800)
+  }
 
   const current = await page.locator('.session-row.current').count()
   log('current session rows:', current)

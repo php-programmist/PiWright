@@ -16,7 +16,7 @@ async function main() {
     process.exit(1)
   }
   await collapseBtn.click()
-  await page.waitForSelector('.sessions-panel.collapsed', { timeout: 5000 })
+  await page.waitForFunction(() => document.querySelector('aside.sessions-panel') === null, { timeout: 5000 })
   console.log('panel collapsed')
 
   await page.click('.ctx-usage')

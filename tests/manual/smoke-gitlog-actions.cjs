@@ -21,8 +21,10 @@ async function main() {
   await page.waitForSelector('.right-bar', { timeout: 30000 })
   await page.waitForTimeout(1000)
 
-  const expand = page.locator('button[title="Развернуть панель"], button[title="Expand panel"]')
-  if ((await expand.count()) > 0) { await expand.click(); await page.waitForTimeout(800) }
+  if ((await page.locator('aside.sessions-panel').count()) === 0) {
+    await page.locator('.left-bar button[title="Projects"], .left-bar button[title="Проекты"]').click()
+    await page.waitForTimeout(800)
+  }
 
   const current = await page.locator('.session-row.current').count()
   if (current === 0) {

@@ -137,37 +137,17 @@ body {
   opacity: 0.4;
 }
 
-.sessions-panel.collapsed {
-  width: 44px;
-  min-width: 44px;
-  align-items: center;
-  padding-top: 6px;
-  gap: 8px;
-}
-
-.expand-sidebar {
-  flex: none;
-}
-
-.sessions-panel.collapsed .icon {
-  font-size: 25px;
-  line-height: 1;
-}
-
 .left-bar .settings-btn {
   margin-top: auto;
-}
-
-.expand-sidebar svg {
-  display: block;
 }
 
 .sidebar-badges {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  cursor: pointer;
+  gap: 4px;
+  cursor: default;
+  flex: none;
 }
 
 .panel-head {

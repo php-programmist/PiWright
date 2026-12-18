@@ -19,9 +19,8 @@ async function main() {
   log('wt session created:', boot.hostId)
 
   for (let i = 0; i < 5; i++) {
-    const expand = page.locator('button[title="Развернуть панель"], button[title="Expand panel"]')
-    if ((await expand.count()) > 0) {
-      await expand.click()
+    if ((await page.locator('aside.sessions-panel').count()) === 0) {
+      await page.locator('.left-bar button[title="Projects"], .left-bar button[title="Проекты"]').click()
       await page.waitForTimeout(500)
     }
     const groups = await page.evaluate(() => [...document.querySelectorAll('.project')].map((g) => g.querySelector('.project-name')?.textContent ?? ''))
