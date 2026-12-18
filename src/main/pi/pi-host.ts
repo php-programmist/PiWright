@@ -52,7 +52,7 @@ export class PiHost {
     private readonly recordQa?: (project: ProjectEntry, sessionId: string, qa: { question: string; answer: string }[]) => void,
     /** Env встроенного браузера (CDP) для спавна сессий + managed MCP-запись; null — выключено. */
     private readonly browserTools?: (project: ProjectEntry) => Promise<Record<string, string> | null>,
-    /** Queue a telegram agent message (notify_telegram tool); null = sent, string = error. */
+    /** notify_telegram: null = queued (Telegram HTTP not awaited), string = error, nothing sent. */
     private readonly queueAgentTelegram?: (projectLabel: string, title: string, text: string) => string | null
   ) {}
 

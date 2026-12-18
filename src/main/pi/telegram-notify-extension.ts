@@ -3,7 +3,7 @@ import { installBundledExtension, piwrightExtensionTarget, type ExtensionTarget 
 import telegramNotifyIndexTs from '../../../resources/telegram-notify/index.ts?raw'
 import telegramNotifyCatalogTs from '../../../resources/telegram-notify/catalog.ts?raw'
 
-export const TELEGRAM_NOTIFY_EXTENSION_VERSION = 'telegram-notify-1'
+export const TELEGRAM_NOTIFY_EXTENSION_VERSION = 'telegram-notify-2'
 
 const TELEGRAM_NOTIFY_EXTENSION_FILES: Record<string, string> = {
   'index.ts': telegramNotifyIndexTs,

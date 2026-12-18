@@ -2,12 +2,6 @@ import { Type } from 'typebox'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { encodeTelegramAgentTitle } from './catalog.ts'
 
-type ToolCtx = {
-  ui: {
-    input(title: string, placeholder?: string, opts?: { signal?: AbortSignal }): Promise<string | undefined>
-  }
-}
-
 function result(text: string, status: 'queued' | 'error'): { content: { type: 'text'; text: string }[]; details: { status: string } } {
   return { content: [{ type: 'text', text }], details: { status } }
 }
