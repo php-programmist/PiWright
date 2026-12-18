@@ -7,6 +7,7 @@ import { persistPanel } from '../stores/panels-prefs'
 import { useLeftRailStore } from '../stores/left-rail'
 import { SessionDot } from './SessionsPanel'
 import { STATUS_GROUP_BADGE, STATUS_GROUP_IDS, orderedStatusGroups, statusGroupOf, type StatusGroupId } from '../lib/status-groups'
+import { closeSessionAndSweepWorktree } from '../lib/worktree-cleanup'
 import type { ProjectEntry } from '../../../shared/ipc-contracts'
 
 const GROUP_LABEL: Record<StatusGroupId, string> = {
@@ -187,6 +188,21 @@ export function StatusSessionsPanel(): React.JSX.Element {
                         <SessionDot hostId={s.hostId} dot={s.dot} />
                         <span className="session-title" title={s.title}>{s.title}</span>
                         <span className="kind-badge" title={s.project.dir}>{projectNameOf(s.project)}</span>
+                        {id === 'read' && (
+                          <>
+                            <span className="spacer" />
+                            <button
+                              className="icon remove"
+                              title={t('Close session')}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void closeSessionAndSweepWorktree(s.hostId)
+                              }}
+                            >
+                              ×
+                            </button>
+                          </>
+                        )}
                       </div>
                     ))}
                     {rows.length === 0 && <div className="panel-hint">{t('no sessions')}</div>}
