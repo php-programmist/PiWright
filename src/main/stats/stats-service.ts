@@ -227,6 +227,25 @@ function createEmptyStore(): StatsStoreFile {
   return { version: 1, files: {} }
 }
 
+export async function listSessionJsonl(dirPath: string): Promise<string[]> {
+  const out: string[] = []
+  async function walk(dir: string): Promise<void> {
+    let entries: Dirent[]
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      const path = join(dir, entry.name)
+      if (entry.isFile() && entry.name.endsWith('.jsonl')) out.push(path)
+      else if (entry.isDirectory()) await walk(path)
+    }
+  }
+  await walk(dirPath)
+  return out
+}
+
 export class TokenStatsService {
   private store: StatsStoreFile = createEmptyStore()
   private current: Promise<void> | null = null
@@ -267,15 +286,7 @@ export class TokenStatsService {
       for (const dir of dirs) {
         if (!dir.isDirectory()) continue
         const dirPath = join(root, dir.name)
-        let files: Dirent[]
-        try {
-          files = await fs.readdir(dirPath, { withFileTypes: true })
-        } catch {
-          continue
-        }
-        for (const file of files) {
-          if (!file.isFile() || !file.name.endsWith('.jsonl')) continue
-          const path = join(dirPath, file.name)
+        for (const path of await listSessionJsonl(dirPath)) {
           seen.add(path)
           let st
           try {

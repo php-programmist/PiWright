@@ -1,9 +1,13 @@
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { basename, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   aggregate,
   buildBuckets,
   hourStart,
   dayStart,
+  listSessionJsonl,
   monthStart,
   projectName,
   scanSessionLines,
@@ -64,6 +68,23 @@ describe('scanSessionLines', () => {
     const result = await scanSessionLines([HEADER, assistantMessage(), assistantMessage()])
     const key = Object.keys(result?.hourly ?? {})[0]
     expect(result?.hourly[key]).toEqual([200, 100, 400])
+  })
+})
+
+describe('listSessionJsonl', () => {
+  it('collects top-level and nested jsonl files, ignoring non-jsonl', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'piwright-stats-'))
+    try {
+      await mkdir(join(dir, 'parentId', 'childId'), { recursive: true })
+      await writeFile(join(dir, 'top.jsonl'), HEADER + '\n')
+      await writeFile(join(dir, 'parentId', 'child.jsonl'), HEADER + '\n')
+      await writeFile(join(dir, 'parentId', 'childId', 'grand.jsonl'), HEADER + '\n')
+      await writeFile(join(dir, 'parentId', 'notes.txt'), 'ignore me')
+      const result = await listSessionJsonl(dir)
+      expect(result.map((p) => basename(p)).sort()).toEqual(['child.jsonl', 'grand.jsonl', 'top.jsonl'])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 
