@@ -1157,9 +1157,9 @@ export function registerIpc(
     }
   })
 
-  router.handle(SESSIONS_HISTORY_CHANNEL, async (project: unknown) => {
+  router.handle(SESSIONS_HISTORY_CHANNEL, async (project: unknown, limit: unknown) => {
     if (!isProjectEntry(project)) return []
-    return listProjectHistory(project, settings.get())
+    return listProjectHistory(project, settings.get(), typeof limit === 'number' && Number.isInteger(limit) && limit > 0 ? limit : undefined)
   })
 
   router.handle(SESSIONS_ACTIVATE_PROJECT_CHANNEL, (key: unknown) => {

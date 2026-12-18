@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { projectKey, useSessionsStore } from '../src/renderer/src/stores/sessions'
+import { HISTORY_PREVIEW_LIMIT, projectKey, useSessionsStore } from '../src/renderer/src/stores/sessions'
 import type { ProjectEntry, SessionSummary, Settings } from '../src/shared/ipc-contracts'
 
 /** refreshHistory: первая загрузка с лоадером, повторная — тихая (список не дёргается). */
@@ -12,7 +12,7 @@ function summary(id: string, parent: string | null = null): SessionSummary {
 
 function seedProject(history: SessionSummary[]): void {
   useSessionsStore.setState({
-    projects: [{ project, history, historyLoading: false, historyLoaded: history.length > 0, showAllHistory: false }]
+    projects: [{ project, history, historyLoading: false, historyLoaded: history.length > 0, historyComplete: false, historyTruncated: false, historyFetch: null, showAllHistory: false }]
   })
 }
 
@@ -163,7 +163,7 @@ describe('sessions store lazy history', () => {
     useSessionsStore.setState({
       settings: settingsStub({}),
       expanded: both,
-      projects: [pa, pb].map((p) => ({ project: p, history: [], historyLoading: false, historyLoaded: false, showAllHistory: false }))
+      projects: [pa, pb].map((p) => ({ project: p, history: [], historyLoading: false, historyLoaded: false, historyComplete: false, historyTruncated: false, historyFetch: null, showAllHistory: false }))
     })
     await useSessionsStore.getState().load()
     expect(useSessionsStore.getState().expanded[projectKey(pa)]).toBe(true)
@@ -178,8 +178,8 @@ describe('sessions store lazy history', () => {
     useSessionsStore.setState({
       expanded: {},
       projects: [
-        { project: pa, history: [summary('a')], historyLoading: false, historyLoaded: true, showAllHistory: false },
-        { project: pb, history: [], historyLoading: false, historyLoaded: false, showAllHistory: false }
+        { project: pa, history: [summary('a')], historyLoading: false, historyLoaded: true, historyComplete: true, historyTruncated: false, historyFetch: null, showAllHistory: false },
+        { project: pb, history: [], historyLoading: false, historyLoaded: false, historyComplete: false, historyTruncated: false, historyFetch: null, showAllHistory: false }
       ]
     })
     useSessionsStore.getState().ensureHistory(projectKey(pa))
@@ -198,7 +198,7 @@ describe('sessions store lazy history', () => {
     stubApi({ sessionHistory, setSettings: vi.fn().mockResolvedValue(undefined) })
     useSessionsStore.setState({
       expanded: {},
-      projects: [{ project: pa, history: [], historyLoading: false, historyLoaded: false, showAllHistory: false }]
+      projects: [{ project: pa, history: [], historyLoading: false, historyLoaded: false, historyComplete: false, historyTruncated: false, historyFetch: null, showAllHistory: false }]
     })
     useSessionsStore.getState().toggleExpanded(projectKey(pa))
     await vi.waitFor(() => {
@@ -217,7 +217,7 @@ describe('sessions store moveProject', () => {
 
   function seed3(): void {
     useSessionsStore.setState({
-      projects: [pa, pb, pc].map((p) => ({ project: p, history: [], historyLoading: false, historyLoaded: false, showAllHistory: false }))
+      projects: [pa, pb, pc].map((p) => ({ project: p, history: [], historyLoading: false, historyLoaded: false, historyComplete: false, historyTruncated: false, historyFetch: null, showAllHistory: false }))
     })
   }
 
@@ -266,6 +266,112 @@ describe('sessions store moveProject', () => {
     useSessionsStore.getState().moveProject('native\u0000D:/tmp/none', 0)
     expect(order()).toEqual([projectKey(pa), projectKey(pb), projectKey(pc)])
     expect(setSettings).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+})
+
+describe('sessions store preview history', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    useSessionsStore.setState({ projects: [], active: [], expanded: {}, activeHostId: null, settings: null })
+  })
+
+  const pa: ProjectEntry = { kind: 'native', dir: 'D:\\tmp\\a' }
+
+  function emptyRow(): import('../src/renderer/src/stores/sessions').ProjectRow {
+    return { project: pa, history: [], historyLoading: false, historyLoaded: false, historyComplete: false, historyTruncated: false, historyFetch: null, showAllHistory: false }
+  }
+
+  function seed(rows: import('../src/renderer/src/stores/sessions').ProjectRow[]): void {
+    useSessionsStore.setState({ projects: rows })
+  }
+
+  it('первый refreshHistory запрашивает preview-хвост с +1 пробой', async () => {
+    const sessionHistory = vi.fn().mockResolvedValue([])
+    vi.stubGlobal('window', { piwright: { sessionHistory } })
+    seed([emptyRow()])
+    await useSessionsStore.getState().refreshHistory(pa)
+    expect(sessionHistory).toHaveBeenCalledWith(pa, HISTORY_PREVIEW_LIMIT + 1)
+    vi.unstubAllGlobals()
+  })
+
+  it('preview набил лимит — historyTruncated, история хранится целиком', async () => {
+    const rows = ['a', 'b', 'c', 'd', 'e'].map((id) => summary(id))
+    const sessionHistory = vi.fn().mockResolvedValue(rows)
+    vi.stubGlobal('window', { piwright: { sessionHistory } })
+    seed([emptyRow()])
+    await useSessionsStore.getState().refreshHistory(pa)
+    const row = useSessionsStore.getState().projects[0]
+    expect(row.historyTruncated).toBe(true)
+    expect(row.historyComplete).toBe(false)
+    expect(row.history).toEqual(rows)
+    vi.unstubAllGlobals()
+  })
+
+  it('preview короче лимита — история complete', async () => {
+    const rows = [summary('a'), summary('b')]
+    const sessionHistory = vi.fn().mockResolvedValue(rows)
+    vi.stubGlobal('window', { piwright: { sessionHistory } })
+    seed([emptyRow()])
+    await useSessionsStore.getState().refreshHistory(pa)
+    const row = useSessionsStore.getState().projects[0]
+    expect(row.historyComplete).toBe(true)
+    expect(row.historyTruncated).toBe(false)
+    vi.unstubAllGlobals()
+  })
+
+  it('setShowAll(true) тянет полный каталог одним аргументом, loader не гасит строки', async () => {
+    let resolveFull: (h: SessionSummary[]) => void = () => {}
+    const sessionHistory = vi.fn().mockImplementation(() => new Promise<SessionSummary[]>((resolve) => { resolveFull = resolve }))
+    vi.stubGlobal('window', { piwright: { sessionHistory } })
+    const preview = [summary('a'), summary('b'), summary('c')]
+    seed([{ ...emptyRow(), history: preview, historyLoaded: true, historyComplete: false, historyTruncated: true }])
+    useSessionsStore.getState().setShowAll(projectKey(pa), true)
+    expect(sessionHistory).toHaveBeenCalledTimes(1)
+    expect(sessionHistory.mock.calls[0]).toHaveLength(1)
+    const row = useSessionsStore.getState().projects[0]
+    expect(row.historyLoading).toBe(true)
+    expect(row.history).toEqual(preview)
+    resolveFull([...preview, summary('d')])
+    await vi.waitFor(() => {
+      expect(useSessionsStore.getState().projects[0].historyLoading).toBe(false)
+    })
+    vi.unstubAllGlobals()
+  })
+
+  it('после полного каталога свернуть-развернуть не дёргает диск', async () => {
+    const full = [summary('a'), summary('b'), summary('c'), summary('d')]
+    const sessionHistory = vi.fn().mockResolvedValue(full)
+    vi.stubGlobal('window', { piwright: { sessionHistory } })
+    const preview = [summary('a'), summary('b'), summary('c')]
+    seed([{ ...emptyRow(), history: preview, historyLoaded: true, historyComplete: false, historyTruncated: true }])
+    useSessionsStore.getState().setShowAll(projectKey(pa), true)
+    await vi.waitFor(() => {
+      expect(useSessionsStore.getState().projects[0].historyComplete).toBe(true)
+    })
+    useSessionsStore.getState().setShowAll(projectKey(pa), false)
+    useSessionsStore.getState().setShowAll(projectKey(pa), true)
+    expect(sessionHistory).toHaveBeenCalledTimes(1)
+    vi.unstubAllGlobals()
+  })
+
+  it('поздний preview не перетирает более новый полный каталог', async () => {
+    const resolvers: ((h: SessionSummary[]) => void)[] = []
+    const sessionHistory = vi.fn().mockImplementation(() => new Promise<SessionSummary[]>((resolve) => { resolvers.push(resolve) }))
+    vi.stubGlobal('window', { piwright: { sessionHistory } })
+    seed([emptyRow()])
+    const previewPromise = useSessionsStore.getState().refreshHistory(pa)
+    useSessionsStore.getState().setShowAll(projectKey(pa), true)
+    expect(sessionHistory).toHaveBeenCalledTimes(2)
+    resolvers[0]([summary('stale')])
+    resolvers[1]([summary('a'), summary('b'), summary('c'), summary('d')])
+    await previewPromise
+    await vi.waitFor(() => {
+      expect(useSessionsStore.getState().projects[0].historyComplete).toBe(true)
+    })
+    const row = useSessionsStore.getState().projects[0]
+    expect(row.history.map((h) => h.id)).toEqual(['a', 'b', 'c', 'd'])
+    expect(row.historyTruncated).toBe(false)
     vi.unstubAllGlobals()
   })
 })

@@ -169,6 +169,7 @@ const RU: Record<string, string> = {
   'No results': 'Ничего не найдено',
   '↑↓ navigate, Enter open, Esc close': '↑↓ — выбор, Enter — открыть, Esc — закрыть',
   'Show less': 'Свернуть',
+  'Show all': 'Показать все',
   'Show all ({count})': 'Показать все ({count})',
   'Delete session from disk': 'Удалить сессию с диска',
   'Delete session "{title}" from disk?\n\nIts session file will be removed permanently.':

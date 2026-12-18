@@ -99,34 +99,78 @@ export async function summarizeSessionFile(pfs: ProjectFs, filePath: string, las
   }
 }
 
-/** Сессии проекта (+ его worktrees) из корня каталога сессий, новые сверху. */
-export async function listProjectSessions(pfs: ProjectFs, sessionsRoot: string, projectCwd: string): Promise<SessionSummary[]> {
+/** Сессии проекта (+ его worktrees) из корня каталога сессий, новые сверху.
+ *  `limit` caps top-level sessions. Child transcripts of those sessions are still included. */
+export async function listProjectSessions(pfs: ProjectFs, sessionsRoot: string, projectCwd: string, limit?: number): Promise<SessionSummary[]> {
   let dirs: Awaited<ReturnType<ProjectFs['readdir']>>
   try {
     dirs = await pfs.readdir(sessionsRoot)
   } catch {
     return []
   }
-  const summaries: SessionSummary[] = []
+  const files: { path: string; mtimeMs: number }[] = []
   for (const dir of dirs) {
     if (!dir.isDir || !isProjectSessionDir(dir.name, projectCwd)) continue
     const dirPath = pfs.join(sessionsRoot, dir.name)
-    let files: Awaited<ReturnType<ProjectFs['readdir']>>
+    let dirFiles: Awaited<ReturnType<ProjectFs['readdir']>>
     try {
-      files = await pfs.readdir(dirPath)
+      dirFiles = await pfs.readdir(dirPath)
     } catch {
       continue
     }
-    for (const file of files) {
+    for (const file of dirFiles) {
       if (file.isDir || !file.name.endsWith('.jsonl')) continue
-      const filePath = pfs.join(dirPath, file.name)
+      files.push({ path: pfs.join(dirPath, file.name), mtimeMs: file.mtimeMs })
+    }
+  }
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs)
+  if (limit === undefined) {
+    const summaries: SessionSummary[] = []
+    for (const file of files) {
       try {
-        const summary = await summarizeSessionFile(pfs, filePath, file.mtimeMs)
+        const summary = await summarizeSessionFile(pfs, file.path, file.mtimeMs)
         if (summary !== null) summaries.push(summary)
       } catch {
         continue
       }
     }
+    return summaries.sort((a, b) => b.lastActivityEpochMs - a.lastActivityEpochMs)
+  }
+  const keptTopLevel = new Set<string>()
+  const summaries: SessionSummary[] = []
+  const bufferedChildren: SessionSummary[] = []
+  const unparsed: { path: string; mtimeMs: number }[] = []
+  for (const file of files) {
+    if (keptTopLevel.size >= limit) {
+      unparsed.push(file)
+      continue
+    }
+    let summary: SessionSummary | null
+    try {
+      summary = await summarizeSessionFile(pfs, file.path, file.mtimeMs)
+    } catch {
+      continue
+    }
+    if (summary === null) continue
+    if (summary.parentSession === null) {
+      keptTopLevel.add(summary.path)
+      summaries.push(summary)
+    } else {
+      bufferedChildren.push(summary)
+    }
+  }
+  for (const file of unparsed) {
+    const header = await readSessionHeader(pfs, file.path)
+    if (header === null || header.parentSession === null || !keptTopLevel.has(header.parentSession)) continue
+    try {
+      const summary = await summarizeSessionFile(pfs, file.path, file.mtimeMs)
+      if (summary !== null) summaries.push(summary)
+    } catch {
+      continue
+    }
+  }
+  for (const child of bufferedChildren) {
+    if (child.parentSession !== null && keptTopLevel.has(child.parentSession)) summaries.push(child)
   }
   return summaries.sort((a, b) => b.lastActivityEpochMs - a.lastActivityEpochMs)
 }
@@ -162,11 +206,11 @@ export async function toBackendPath(project: ProjectEntry, settings: Settings, p
 }
 
 /** История проекта: сводки файлов сессий, новые сверху. */
-export async function listProjectHistory(project: ProjectEntry, settings: Settings): Promise<SessionSummary[]> {
+export async function listProjectHistory(project: ProjectEntry, settings: Settings, limit?: number): Promise<SessionSummary[]> {
   const root = await resolveSessionsRoot(project, settings)
   if (root === null) return []
   const cwd = await projectBackendCwd(project, settings)
-  return listProjectSessions(getProjectFs(project, settings), root, cwd)
+  return listProjectSessions(getProjectFs(project, settings), root, cwd, limit)
 }
 
 /** Нормализованный путь файла сессии внутри корня и в каталогах проекта/его worktrees; иначе null. */

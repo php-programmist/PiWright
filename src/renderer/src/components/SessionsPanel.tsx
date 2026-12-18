@@ -332,7 +332,8 @@ function ProjectRow({
     }
     return map
   }, [row.history])
-  const visible = q !== '' || row.showAllHistory ? topLevel : topLevel.slice(0, HISTORY_PREVIEW_LIMIT)
+  const visible = q !== '' || (row.showAllHistory && row.historyComplete) ? topLevel : topLevel.slice(0, HISTORY_PREVIEW_LIMIT)
+  const collapseVisible = q === '' && row.showAllHistory && (row.historyTruncated || topLevel.length > HISTORY_PREVIEW_LIMIT)
 
   const projectName = row.project.name ?? dirName(row.project.dir)
 
@@ -558,8 +559,13 @@ function ProjectRow({
             )
           })}
           {q === '' && active.length === 0 && <div className="panel-hint">{t('no active sessions')}</div>}
-          <div className="history-head">{t('History')}</div>
-          {row.historyLoading && <div className="panel-hint">{t('loading…')}</div>}
+          <div className="history-head">
+            {t('History')}
+            {collapseVisible && (
+              <button className="show-all" onClick={() => setShowAll(key, false)}>{t('Show less')}</button>
+            )}
+          </div>
+          {row.historyLoading && visible.length === 0 && <div className="panel-hint">{t('loading…')}</div>}
           {!row.historyLoading && topLevel.length === 0 && <div className="panel-hint">{t('no past sessions')}</div>}
           {visible.map((h) => (
             <div key={h.path}>
@@ -575,9 +581,14 @@ function ProjectRow({
                 (childrenOf.get(h.path) ?? []).filter((c) => matches(c.title)).map((c) => <TranscriptItem key={c.path} project={row.project} summary={c} onOpen={openTranscript} />)}
             </div>
           ))}
-          {q === '' && !row.historyLoading && topLevel.length > HISTORY_PREVIEW_LIMIT && (
+          {row.historyLoading && visible.length > 0 && <div className="panel-hint">{t('loading…')}</div>}
+          {q === '' && (row.historyTruncated || topLevel.length > HISTORY_PREVIEW_LIMIT) && (
             <button className="show-all" onClick={() => setShowAll(key, !row.showAllHistory)}>
-              {row.showAllHistory ? t('Show less') : t('Show all ({count})', { count: topLevel.length })}
+              {row.showAllHistory
+                ? t('Show less')
+                : row.historyComplete
+                  ? t('Show all ({count})', { count: topLevel.length })
+                  : t('Show all')}
             </button>
           )}
         </div>
@@ -600,10 +611,10 @@ export function SessionsPanel(): React.JSX.Element {
   const bgSessions = useMemo(() => mergeBackgroundSessions(daemon, activeAll), [daemon, activeAll])
   const daemonBgRef = useRef<HTMLSpanElement>(null)
   const [query, setQuery] = useState('')
-  // Поиск по панели ищет и по истории свернутых проектов — подтягиваем историю всех проектов.
+  // Panel search must see history of collapsed projects, so load every full catalog.
   useEffect(() => {
     if (query.trim() === '') return
-    for (const row of projects) useSessionsStore.getState().ensureHistory(projectKey(row.project))
+    for (const row of projects) useSessionsStore.getState().ensureFullHistory(projectKey(row.project))
   }, [query, projects])
   const bodyRef = useRef<HTMLDivElement | null>(null)
   const [dragKey, setDragKey] = useState<string | null>(null)

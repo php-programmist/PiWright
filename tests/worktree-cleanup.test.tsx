@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { closeSessionAndSweepWorktree, stopSession } from '../src/renderer/src/lib/worktree-cleanup'
-import { useSessionsStore } from '../src/renderer/src/stores/sessions'
+import { HISTORY_PREVIEW_LIMIT, useSessionsStore } from '../src/renderer/src/stores/sessions'
 import type { ProjectEntry, Settings } from '../src/shared/ipc-contracts'
 
 /** Ручное закрытие сессии должно обновлять историю проекта (иначе закрытая сессия не появляется в истории). */
@@ -22,7 +22,7 @@ function seedStore(active: ProjectEntry[], dot: 'idle' | 'busy' = 'idle', backgr
       shared: false,
       background: false
     })),
-    projects: [{ project, history: [], historyLoading: false, historyLoaded: false, showAllHistory: false }],
+    projects: [{ project, history: [], historyLoading: false, historyLoaded: false, historyComplete: false, historyTruncated: false, historyFetch: null, showAllHistory: false }],
     settings: backgroundSessions === undefined ? null : ({ backgroundSessions, projectAdvanced: {} } as Settings)
   })
 }
@@ -36,7 +36,7 @@ describe('closeSessionAndSweepWorktree', () => {
     seedStore([project])
     await closeSessionAndSweepWorktree('h1')
     expect(closeSession).toHaveBeenCalledWith('h1', true)
-    expect(sessionHistory).toHaveBeenCalledWith(project)
+    expect(sessionHistory).toHaveBeenCalledWith(project, HISTORY_PREVIEW_LIMIT + 1)
     expect(useSessionsStore.getState().active).toHaveLength(0)
 
     seedStore([wtProject])
@@ -53,7 +53,7 @@ describe('closeSessionAndSweepWorktree', () => {
     seedStore([project])
     await stopSession('h1')
     expect(closeSession).toHaveBeenCalledWith('h1', false)
-    expect(sessionHistory).toHaveBeenCalledWith(project)
+    expect(sessionHistory).toHaveBeenCalledWith(project, HISTORY_PREVIEW_LIMIT + 1)
     expect(useSessionsStore.getState().active).toHaveLength(0)
     vi.unstubAllGlobals()
   })

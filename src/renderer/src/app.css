@@ -1774,6 +1774,16 @@ body {
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.history-head .show-all {
+  margin-left: auto;
+  text-transform: none;
+  letter-spacing: normal;
+  padding: 0;
 }
 
 .history-item {

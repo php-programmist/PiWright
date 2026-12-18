@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { clearBackgroundWatchdogs, rearmBackgroundWatchdogs } from '../src/renderer/src/lib/background-watchdog'
-import { useSessionsStore, type SessionRow } from '../src/renderer/src/stores/sessions'
+import { HISTORY_PREVIEW_LIMIT, useSessionsStore, type SessionRow } from '../src/renderer/src/stores/sessions'
 import type { PiStatus, ProjectEntry, Settings } from '../src/shared/ipc-contracts'
 
 /** Вотчдог завершённых фоновых сессий: строка уходит в историю после грейса простоя. */
@@ -77,7 +77,7 @@ describe('background watchdog', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(closeSession).toHaveBeenCalledWith('h1', true)
     expect(useSessionsStore.getState().active).toHaveLength(0)
-    expect(sessionHistory).toHaveBeenCalledWith(project)
+    expect(sessionHistory).toHaveBeenCalledWith(project, HISTORY_PREVIEW_LIMIT + 1)
   })
 
   it('attach (снятие фона) снимает таймер', async () => {

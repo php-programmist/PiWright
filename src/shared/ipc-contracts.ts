@@ -1633,7 +1633,7 @@ export interface PiWrightApi {
   /** Только dev (smoke): эмулировать найденное обновление (null — сбросить; phase — эмуляция завершённой загрузки). */
   updateDevEmit(version: string | null, phase?: 'idle' | 'downloaded'): Promise<UpdateStatus>
   listSessions(): Promise<SessionsSnapshot>
-  sessionHistory(project: ProjectEntry): Promise<SessionSummary[]>
+  sessionHistory(project: ProjectEntry, limit?: number): Promise<SessionSummary[]>
   /** Подъём восстановленных вкладок сессий проекта (ленивая загрузка при переключении). */
   activateProjectSessions(projectKey: string): Promise<void>
   /** Транскрипт сессии без запуска pi: UiEvent-ы из JSONL (для просмотра сессии субагента). */

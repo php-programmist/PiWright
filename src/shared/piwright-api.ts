@@ -317,7 +317,8 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     dismissUpdate: () => invoke(APP_UPDATE_DISMISS_CHANNEL),
     updateDevEmit: (version: string | null, phase?: 'idle' | 'downloaded') => invoke(APP_UPDATE_DEV_EMIT_CHANNEL, version, phase),
     listSessions: () => invoke(SESSIONS_LIST_CHANNEL),
-    sessionHistory: (project: ProjectEntry) => invoke(SESSIONS_HISTORY_CHANNEL, project),
+    sessionHistory: (project, limit?) =>
+      typeof limit === 'number' ? invoke(SESSIONS_HISTORY_CHANNEL, project, limit) : invoke(SESSIONS_HISTORY_CHANNEL, project),
     activateProjectSessions: (projectKey: string) => invoke(SESSIONS_ACTIVATE_PROJECT_CHANNEL, projectKey),
     sessionTranscript: (project: ProjectEntry, sessionPath: string) =>
       invoke(SESSIONS_TRANSCRIPT_CHANNEL, project, sessionPath),

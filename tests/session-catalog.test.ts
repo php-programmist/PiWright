@@ -107,5 +107,44 @@ describe('summarizeSessionFile / listProjectSessions', () => {
 
   it('missing root yields empty list', async () => {
     expect(await listProjectSessions(hostProjectFs, join(tmpdir(), 'piwright-nope-xyz'), '/tmp/p')).toEqual([])
+    expect(await listProjectSessions(hostProjectFs, join(tmpdir(), 'piwright-nope-xyz'), '/tmp/p', 3)).toEqual([])
+  })
+
+  it('limit keeps the newest top-level sessions and their children only', async () => {
+    const root = await fs.mkdtemp(join(tmpdir(), 'piwright-catalog-'))
+    try {
+      const own = join(root, '--tmp-p--')
+      await fs.mkdir(own, { recursive: true })
+      const paths = {
+        a: join(own, 'a.jsonl'),
+        b: join(own, 'b.jsonl'),
+        c: join(own, 'c.jsonl'),
+        d: join(own, 'd.jsonl'),
+        childA: join(own, 'child-a.jsonl'),
+        childD: join(own, 'child-d.jsonl')
+      }
+      const sessionFile = (id: string, parentPath: string | null): string => {
+        const header = { type: 'session', version: 3, id, timestamp: '2026-09-26T10:29:47.527Z', cwd: '/tmp/p', ...(parentPath !== null ? { parentSession: parentPath } : {}) }
+        return `${JSON.stringify(header)}\n${USER}\n`
+      }
+      await fs.writeFile(paths.a, sessionFile('sa', null), 'utf8')
+      await fs.writeFile(paths.b, sessionFile('sb', null), 'utf8')
+      await fs.writeFile(paths.c, sessionFile('sc', null), 'utf8')
+      await fs.writeFile(paths.d, sessionFile('sd', null), 'utf8')
+      await fs.writeFile(paths.childA, sessionFile('sca', paths.a), 'utf8')
+      await fs.writeFile(paths.childD, sessionFile('scd', paths.d), 'utf8')
+      const base = new Date('2026-01-01T00:00:00Z').getTime()
+      const times: Record<keyof typeof paths, number> = { a: base + 60_000, b: base + 50_000, c: base + 40_000, d: base + 10_000, childA: base + 5_000, childD: base + 30_000 }
+      for (const [name, ms] of Object.entries(times)) await fs.utimes(paths[name as keyof typeof paths], new Date(ms), new Date(ms))
+
+      const list = await listProjectSessions(hostProjectFs, root, '/tmp/p', 3)
+      const ids = list.map((s) => s.id)
+      expect(ids).toEqual(['sa', 'sb', 'sc', 'sca'])
+
+      const all = await listProjectSessions(hostProjectFs, root, '/tmp/p')
+      expect(all).toHaveLength(6)
+    } finally {
+      await fs.rm(root, { recursive: true, force: true })
+    }
   })
 })

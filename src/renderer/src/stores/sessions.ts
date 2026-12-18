@@ -31,6 +31,12 @@ export interface ProjectRow {
   historyLoading: boolean
   /** История уже загружалась (в т.ч. пустой результат) — повторный ensureHistory не дёргает диск. */
   historyLoaded: boolean
+  /** Full catalog is in history. A short preview is complete too: nothing left to fetch. */
+  historyComplete: boolean
+  /** Preview filled the requested limit, so older sessions may exist. */
+  historyTruncated: boolean
+  /** In-flight mode. A parallel refresh must not downgrade full to preview. */
+  historyFetch: 'preview' | 'full' | null
   showAllHistory: boolean
 }
 
@@ -71,15 +77,25 @@ interface SessionsState {
   moveProject: (key: string, index: number) => void
   toggleExpanded: (key: string) => void
   /** Загрузить историю проекта, если ещё не загружена (ленивая подгрузка: переключение,
-   *  раскрытие проекта, поиск по панели). */
+   *  раскрытие проекта). Поиск идёт через ensureFullHistory. */
   ensureHistory: (key: string) => void
-  refreshHistory: (project: ProjectEntry) => Promise<void>
+  /** Load the full catalog when only a preview is cached (panel search). */
+  ensureFullHistory: (key: string) => void
+  refreshHistory: (project: ProjectEntry, full?: boolean) => Promise<void>
   setShowAll: (key: string, showAll: boolean) => void
   setSettings: (settings: Settings) => void
   settings: Settings | null
 }
 
 export const HISTORY_PREVIEW_LIMIT = 3
+
+const historyEpoch = new Map<string, number>()
+
+function bumpHistoryEpoch(key: string): number {
+  const next = (historyEpoch.get(key) ?? 0) + 1
+  historyEpoch.set(key, next)
+  return next
+}
 
 export function projectKey(project: ProjectEntry): string {
   return `${project.kind}\u0000${normalizeDir(project.dir)}`
@@ -185,7 +201,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       expanded: startupExpanded ?? { ...state.expanded, ...settings.expandedProjects },
       projects: settings.projects.map((project) => {
         const existing = state.projects.find((p) => projectKey(p.project) === projectKey(project))
-        return existing ?? { project, history: [], historyLoading: false, historyLoaded: false, showAllHistory: false }
+        return existing ?? { project, history: [], historyLoading: false, historyLoaded: false, historyComplete: false, historyTruncated: false, historyFetch: null, showAllHistory: false }
       })
     }))
     if (startupExpanded !== null && expandedTrueKeysDiffer(settings.expandedProjects, startupExpanded)) {
@@ -289,7 +305,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       settings,
       projects: settings.projects.map((p) => {
         const existing = state.projects.find((x) => projectKey(x.project) === projectKey(p))
-        return existing ?? { project: p, history: [], historyLoading: false, historyLoaded: false, showAllHistory: false }
+        return existing ?? { project: p, history: [], historyLoading: false, historyLoaded: false, historyComplete: false, historyTruncated: false, historyFetch: null, showAllHistory: false }
       })
     }))
     void get().refreshHistory(project)
@@ -324,7 +340,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
     const settings = await window.piwright.setSettings({ projects: projects.map((p) => p.project) })
     set({ settings, projects: settings.projects.map((p) => {
       const existing = projects.find((x) => projectKey(x.project) === projectKey(p))
-      return existing ?? { project: p, history: [], historyLoading: false, historyLoaded: false, showAllHistory: false }
+      return existing ?? { project: p, history: [], historyLoading: false, historyLoaded: false, historyComplete: false, historyTruncated: false, historyFetch: null, showAllHistory: false }
     }) })
   },
 
@@ -354,26 +370,60 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
     void get().refreshHistory(row.project)
   },
 
-  refreshHistory: async (project) => {
+  ensureFullHistory: (key) => {
+    const row = get().projects.find((p) => projectKey(p.project) === key)
+    if (row === undefined || row.historyComplete || row.historyFetch === 'full') return
+    void get().refreshHistory(row.project, true)
+  },
+
+  refreshHistory: async (project, full) => {
     const key = projectKey(project)
     const existing = get().projects.find((p) => projectKey(p.project) === key)
-    // история уже показана — обновляем молча, чтобы список не дёргался на лоадере
-    const silent = existing !== undefined && existing.history.length > 0
-    if (!silent) {
-      set((state) => ({
-        projects: state.projects.map((p) => (projectKey(p.project) === key ? { ...p, historyLoading: true } : p))
-      }))
-    }
-    const history = await window.piwright.sessionHistory(project)
+    const wantFull = full === true || existing?.historyComplete === true || existing?.historyFetch === 'full'
+    const upgrading = wantFull && existing !== undefined && !existing.historyComplete
+    const silent = existing !== undefined && existing.history.length > 0 && !upgrading
+    const epoch = bumpHistoryEpoch(key)
     set((state) => ({
-      projects: state.projects.map((p) => (projectKey(p.project) === key ? { ...p, history, historyLoading: false, historyLoaded: true } : p))
+      projects: state.projects.map((p) =>
+        projectKey(p.project) === key
+          ? { ...p, historyLoading: silent ? p.historyLoading : true, historyFetch: wantFull ? 'full' : 'preview' }
+          : p
+      )
+    }))
+    const activeCount = get().active.filter((r) => parentTabKey(r.project) === key && r.sessionId !== null).length
+    const requestedLimit = wantFull ? undefined : HISTORY_PREVIEW_LIMIT + activeCount + 1
+    const history =
+      requestedLimit === undefined
+        ? await window.piwright.sessionHistory(project)
+        : await window.piwright.sessionHistory(project, requestedLimit)
+    if (historyEpoch.get(key) !== epoch) return
+    const historyTruncated = requestedLimit !== undefined && history.filter((h) => h.parentSession === null).length >= requestedLimit
+    set((state) => ({
+      projects: state.projects.map((p) =>
+        projectKey(p.project) === key
+          ? {
+              ...p,
+              history,
+              historyLoading: false,
+              historyLoaded: true,
+              historyComplete: wantFull || !historyTruncated,
+              historyTruncated,
+              historyFetch: null
+            }
+          : p
+      )
     }))
   },
 
-  setShowAll: (key, showAll) =>
+  setShowAll: (key, showAll) => {
     set((state) => ({
       projects: state.projects.map((p) => (projectKey(p.project) === key ? { ...p, showAllHistory: showAll } : p))
-    })),
+    }))
+    if (!showAll) return
+    const row = get().projects.find((p) => projectKey(p.project) === key)
+    if (row === undefined || row.historyComplete) return
+    void get().refreshHistory(row.project, true)
+  },
 
   setSettings: (settings) => set({ settings })
 }))
