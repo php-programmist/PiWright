@@ -746,6 +746,91 @@ export function applyWorkflowDelete(board: KanbanBoard, columnId: string): Kanba
   return { ...board, workflows: board.workflows.filter((item) => item.columnId !== columnId) }
 }
 
+export interface WorkflowImportSection {
+  name: string
+  text: string
+}
+
+const WORKFLOW_HEADING_REGEX = /^# (.+)$/
+const WORKFLOW_BODY_HEADING_LIKE_REGEX = /^(?:\\)*# /
+const WORKFLOW_BODY_ESCAPED_REGEX = /^\\+# /
+
+export function serializeWorkflowMarkdown(board: KanbanBoard): string {
+  const lines: string[] = []
+  for (const column of board.columns) {
+    if (column.name.includes('\n') || column.name.includes('\r')) throw new Error('Column name cannot contain line breaks')
+    lines.push(`# ${column.name}`)
+    const workflow = board.workflows.find((item) => item.columnId === column.id)
+    if (workflow === undefined) continue
+    for (const line of workflow.text.split('\n')) {
+      lines.push(WORKFLOW_BODY_HEADING_LIKE_REGEX.test(line) ? `\\${line}` : line)
+    }
+  }
+  return `${lines.join('\n')}\n`
+}
+
+export function parseWorkflowMarkdown(markdown: string): WorkflowImportSection[] {
+  const text = markdown.startsWith('\uFEFF') ? markdown.slice(1) : markdown
+  const sections: WorkflowImportSection[] = []
+  let name: string | null = null
+  let body: string[] = []
+  const flush = (): void => {
+    if (name !== null) sections.push({ name, text: body.join('\n').trim() })
+    body = []
+  }
+  for (const line of text.split(/\r\n|\n/)) {
+    const heading = WORKFLOW_HEADING_REGEX.exec(line)
+    if (heading !== null) {
+      flush()
+      name = sanitizeKanbanName(heading[1])
+      if (name === null) throw new Error('Invalid workflow column name')
+      if (sections.some((item) => item.name === name)) throw new Error(`Duplicate workflow column: ${name}`)
+      continue
+    }
+    if (name === null) {
+      if (line.trim().length > 0) throw new Error('Unexpected text before the first column heading')
+      continue
+    }
+    body.push(WORKFLOW_BODY_ESCAPED_REGEX.test(line) ? line.slice(1) : line)
+  }
+  flush()
+  if (sections.length === 0) throw new Error('No column headings in file')
+  for (const section of sections) {
+    if (section.text.length > KANBAN_WORKFLOW_MAX) throw new Error('Workflow text is too long')
+  }
+  return sections
+}
+
+export function applyWorkflowImport(board: KanbanBoard, sections: readonly WorkflowImportSection[]): KanbanBoard {
+  const names = new Set<string>()
+  for (const section of sections) {
+    const name = sanitizeKanbanName(section.name)
+    if (name === null) throw new Error('Invalid workflow column name')
+    if (section.text.trim().length > KANBAN_WORKFLOW_MAX) throw new Error('Workflow text is too long')
+    if (names.has(name)) throw new Error(`Duplicate workflow column: ${name}`)
+    names.add(name)
+  }
+  let next = board
+  let leftId: string | null = null
+  for (const section of sections) {
+    const name = sanitizeKanbanName(section.name)!
+    const column = next.columns.find((item) => item.name === name)
+    if (column !== undefined) {
+      leftId = column.id
+      next = section.text.trim().length === 0 ? applyWorkflowDelete(next, column.id) : applyWorkflowSet(next, column.id, section.text)
+      continue
+    }
+    const created = applyColumnCreate(next, name)
+    const newColumn = created.columns[created.columns.length - 1]
+    const columns = created.columns.slice(0, -1)
+    columns.splice(leftId === null ? 0 : columns.findIndex((item) => item.id === leftId) + 1, 0, newColumn)
+    next = { ...created, columns }
+    if (section.text.trim().length > 0) next = applyWorkflowSet(next, newColumn.id, section.text)
+    leftId = newColumn.id
+  }
+  return next
+}
+
 export function applyBoardRename(board: KanbanBoard, name: string): KanbanBoard {
   const boardName = sanitizeKanbanName(name)
   if (boardName === null) throw new Error('Invalid board name')

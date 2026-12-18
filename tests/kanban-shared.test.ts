@@ -13,6 +13,7 @@ import {
   applyColumnRename,
   applyBoardRename,
   applyWorkflowDelete,
+  applyWorkflowImport,
   applyWorkflowSet,
   attentionSessionOfCard,
   cardAttentionKey,
@@ -25,7 +26,9 @@ import {
   mergeKanbanCardAttention,
   newKanbanId,
   parseKanbanBoard,
+  parseWorkflowMarkdown,
   sanitizeKanbanName,
+  serializeWorkflowMarkdown,
   applyCardQa,
   applyChecklistAdd,
   applyChecklistRemove,
@@ -363,6 +366,123 @@ describe('чистые мутации', () => {
     const todoId = columnName(boardWithCards(), 'Todo')
     const board = applyWorkflowDelete(boardWithCards(), todoId)
     expect(board.workflows).toEqual([])
+  })
+})
+
+function threeColumnBoard(): KanbanBoard {
+  return {
+    version: 1,
+    id: 'b-11111111',
+    name: 'Test',
+    rev: 0,
+    workflows: [],
+    columns: [
+      { id: 'col-00000001', name: 'Backlog' },
+      { id: 'col-00000002', name: 'Todo' },
+      { id: 'col-00000003', name: 'QA' },
+    ],
+    cards: [],
+  }
+}
+
+describe('workflow markdown', () => {
+  it('serialize → parse round trip: пустой воркфлоу, экранирование # и ## строк', () => {
+    let board = applyWorkflowSet(boardWithCards(), columnName(boardWithCards(), 'Todo'), '# hidden\n\\# already\n## kept\n#nospace\nplain')
+    board = applyWorkflowSet(board, columnName(board, 'Review'), 'Review steps')
+    const markdown = serializeWorkflowMarkdown(board)
+    expect(markdown.split('\n')).toContain('\\# hidden')
+    expect(markdown.split('\n')).toContain('\\\\# already')
+    expect(markdown.split('\n')).toContain('## kept')
+    expect(markdown.split('\n')).toContain('#nospace')
+    expect(markdown.endsWith('\n')).toBe(true)
+    const parsed = parseWorkflowMarkdown(markdown)
+    expect(parsed.map((section) => section.name)).toEqual(['Backlog', 'Todo', 'In Progress', 'Review', 'Done'])
+    expect(parsed[0].text).toBe('')
+    expect(parsed[1].text).toBe('# hidden\n\\# already\n## kept\n#nospace\nplain')
+    expect(parsed[3].text).toBe('Review steps')
+    expect(parseWorkflowMarkdown(serializeWorkflowMarkdown(board))).toEqual(parsed)
+  })
+
+  it('CRLF парсится так же, как LF', () => {
+    const board = applyWorkflowSet(boardWithCards(), columnName(boardWithCards(), 'Todo'), 'line one\nline two')
+    const markdown = serializeWorkflowMarkdown(board)
+    const crlf = markdown.split('\n').join('\r\n')
+    expect(parseWorkflowMarkdown(crlf)).toEqual(parseWorkflowMarkdown(markdown))
+  })
+
+  it('BOM в начале отбрасывается', () => {
+    const sections = parseWorkflowMarkdown('\uFEFF# Todo\nflow')
+    expect(sections).toEqual([{ name: 'Todo', text: 'flow' }])
+  })
+
+  it('импорт заменяет существующий воркфлоу, пустое тело удаляет', () => {
+    let board = applyWorkflowSet(boardWithCards(), columnName(boardWithCards(), 'Todo'), 'Old flow')
+    board = applyWorkflowImport(board, [{ name: 'Todo', text: 'New flow' }])
+    expect(board.workflows).toEqual([{ columnId: columnName(board, 'Todo'), text: 'New flow' }])
+    const removed = applyWorkflowImport(board, [{ name: 'Todo', text: '' }])
+    expect(removed.workflows).toEqual([])
+  })
+
+  it('колонка доски, отсутствующая в файле, сохраняет workflow и индекс', () => {
+    const board = applyWorkflowSet(boardWithCards(), columnName(boardWithCards(), 'In Progress'), 'Keep me')
+    const next = applyWorkflowImport(board, [{ name: 'Todo', text: 'Fresh' }])
+    expect(next.columns.map((column) => column.name)).toEqual(['Backlog', 'Todo', 'In Progress', 'Review', 'Done'])
+    expect(next.workflows).toEqual([
+      { columnId: columnName(next, 'In Progress'), text: 'Keep me' },
+      { columnId: columnName(next, 'Todo'), text: 'Fresh' },
+    ])
+  })
+
+  it('новая колонка встаёт после левого соседа из файла', () => {
+    const next = applyWorkflowImport(threeColumnBoard(), [
+      { name: 'Backlog', text: 'b' },
+      { name: 'Review', text: 'r' },
+      { name: 'QA', text: 'q' },
+    ])
+    expect(next.columns.map((column) => column.name)).toEqual(['Backlog', 'Review', 'Todo', 'QA'])
+    expect(next.workflows.find((item) => item.columnId === columnName(next, 'Review'))?.text).toBe('r')
+    expect(next.workflows.find((item) => item.columnId === columnName(next, 'Backlog'))?.text).toBe('b')
+    expect(next.workflows.find((item) => item.columnId === columnName(next, 'QA'))?.text).toBe('q')
+    expect(next.workflows.find((item) => item.columnId === columnName(next, 'Todo'))).toBeUndefined()
+  })
+
+  it('новая первая колонка файла встаёт в индекс 0', () => {
+    const next = applyWorkflowImport(threeColumnBoard(), [
+      { name: 'Icebox', text: 'i' },
+      { name: 'Backlog', text: 'b' },
+    ])
+    expect(next.columns.map((column) => column.name)).toEqual(['Icebox', 'Backlog', 'Todo', 'QA'])
+    expect(next.workflows.find((item) => item.columnId === columnName(next, 'Icebox'))?.text).toBe('i')
+  })
+
+  it('несколько новых колонок подряд сохраняют порядок файла', () => {
+    const next = applyWorkflowImport(threeColumnBoard(), [
+      { name: 'Backlog', text: 'b' },
+      { name: 'Icebox', text: 'i' },
+      { name: 'Cold', text: 'c' },
+    ])
+    expect(next.columns.map((column) => column.name)).toEqual(['Backlog', 'Icebox', 'Cold', 'Todo', 'QA'])
+    expect(next.workflows.find((item) => item.columnId === columnName(next, 'Icebox'))?.text).toBe('i')
+    expect(next.workflows.find((item) => item.columnId === columnName(next, 'Cold'))?.text).toBe('c')
+  })
+
+  it('существующие колонки не переставляются, даже если файл перечисляет их иначе', () => {
+    const next = applyWorkflowImport(threeColumnBoard(), [
+      { name: 'QA', text: 'q' },
+      { name: 'Backlog', text: 'b' },
+      { name: 'Todo', text: 't' },
+    ])
+    expect(next.columns.map((column) => column.name)).toEqual(['Backlog', 'Todo', 'QA'])
+  })
+
+  it('parse бросает на битом файле', () => {
+    expect(() => parseWorkflowMarkdown('\n\n')).toThrow('No column headings')
+    expect(() => parseWorkflowMarkdown('# Todo\na\n# Todo\nb\n')).toThrow('Duplicate workflow column')
+    expect(() => parseWorkflowMarkdown(`# Todo
+${'x'.repeat(20001)}
+`)).toThrow('Workflow text is too long')
+    expect(() => parseWorkflowMarkdown('garbage before heading\n# Todo\nflow\n')).toThrow('Unexpected text before the first column heading')
+    expect(() => parseWorkflowMarkdown('# ' + 'x'.repeat(201) + '\n')).toThrow('Invalid workflow column name')
   })
 })
 

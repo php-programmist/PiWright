@@ -855,6 +855,7 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
           tab={tab}
           board={board}
           apply={apply}
+          onError={setError}
           editColumnId={workflowEditColumnId}
           setEditColumnId={setWorkflowEditColumnId}
           draft={workflowDraft}
@@ -911,6 +912,7 @@ function WorkflowsModal({
   tab,
   board,
   apply,
+  onError,
   editColumnId,
   setEditColumnId,
   draft,
@@ -920,6 +922,7 @@ function WorkflowsModal({
   tab: ProjectTab
   board: KanbanBoard
   apply: (result: KanbanMutationResult) => void
+  onError: (message: string) => void
   editColumnId: string | null
   setEditColumnId: (columnId: string | null) => void
   draft: string
@@ -984,6 +987,36 @@ function WorkflowsModal({
     await saveRef.current()
   }
 
+  const [fileBusy, setFileBusy] = useState(false)
+
+  const exportWorkflows = async (): Promise<void> => {
+    setFileBusy(true)
+    try {
+      await flushSave()
+      const result = await window.piwright.kanbanWorkflowExport(tab.project, board.id ?? '')
+      if (!result.ok && result.error !== null && result.error !== 'cancelled') onError(result.error)
+    } finally {
+      setFileBusy(false)
+    }
+  }
+
+  const importWorkflows = async (): Promise<void> => {
+    setFileBusy(true)
+    try {
+      await flushSave()
+      const result = await window.piwright.kanbanWorkflowImport(tab.project, board.id ?? '')
+      if (!result.ok && result.error !== null && result.error !== 'cancelled') onError(result.error)
+      else if (result.ok) {
+        cancelSave()
+        stateRef.current = { columnId: null, draft: '', saved: '' }
+        setEditColumnId(null)
+        apply(result)
+      }
+    } finally {
+      setFileBusy(false)
+    }
+  }
+
   const remove = (columnId: string): void => {
     void window.piwright.kanbanWorkflowDelete(tab.project, board.id, columnId).then((result) => {
       apply(result)
@@ -1006,6 +1039,14 @@ function WorkflowsModal({
       <div className="board-modal board-workflow-modal">
         <header className="board-modal-head">
           <span className="board-modal-heading">{t('Workflows')}</span>
+          <div className="board-modal-head-actions">
+            <button disabled={fileBusy} onClick={() => void exportWorkflows()}>
+              {t('Export workflows')}
+            </button>
+            <button disabled={fileBusy} onClick={() => void importWorkflows()}>
+              {t('Import workflows')}
+            </button>
+          </div>
           <button className="settings-close" title={t('Close')} onClick={onClose}>
             ×
           </button>

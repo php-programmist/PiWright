@@ -123,6 +123,8 @@ import {
   KANBAN_THEME_IMPORT_DATA_CHANNEL,
   KANBAN_THEME_LIST_CHANNEL,
   KANBAN_WORKFLOW_DELETE_CHANNEL,
+  KANBAN_WORKFLOW_EXPORT_CHANNEL,
+  KANBAN_WORKFLOW_IMPORT_CHANNEL,
   KANBAN_WORKFLOW_SET_CHANNEL,
   MCP_LIST_CHANNEL,
   MCP_PROBE_CHANNEL,
@@ -2071,6 +2073,16 @@ export function registerIpc(
       return { ok: false, error: 'Invalid request', board: null }
     }
     return kanban.workflowDelete(project, boardId, columnId)
+  })
+
+  router.handle(KANBAN_WORKFLOW_EXPORT_CHANNEL, async (project: unknown, boardId: unknown) => {
+    if (!isProjectEntry(project) || typeof boardId !== 'string') return { ok: false, error: 'Invalid request', path: '' }
+    return kanban.exportWorkflows(project, boardId)
+  })
+
+  router.handle(KANBAN_WORKFLOW_IMPORT_CHANNEL, async (project: unknown, boardId: unknown) => {
+    if (!isProjectEntry(project) || typeof boardId !== 'string') return { ok: false, error: 'Invalid request', board: null }
+    return kanban.importWorkflows(project, boardId)
   })
 
   router.handle(KANBAN_ATTACHMENT_PUT_CHANNEL, async (project: unknown, name: unknown, base64: unknown) => {

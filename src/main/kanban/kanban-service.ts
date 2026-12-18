@@ -4,7 +4,8 @@
 import { randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
-import { posix, win32 } from 'node:path'
+import { readFileSync, statSync, writeFileSync } from 'node:fs'
+import { extname, posix, win32 } from 'node:path'
 import type {
   GitOpResult,
   KanbanAttachmentGetResult,
@@ -15,6 +16,7 @@ import type {
   KanbanCommentInput,
   KanbanCommentUpdateInput,
   KanbanMutationResult,
+  KanbanWorkflowExportResult,
   ProjectEntry,
   Settings
 } from '../../shared/ipc-contracts'
@@ -40,6 +42,7 @@ import {
   applyColumnMove,
   applyColumnRename,
   applyWorkflowDelete,
+  applyWorkflowImport,
   applyWorkflowSet,
   casMutate,
   createDefaultBoard,
@@ -52,11 +55,14 @@ import {
   KANBAN_CHECKLIST_ITEM_MAX,
   newKanbanId,
   parseKanbanBoard,
+  parseWorkflowMarkdown,
   sanitizeKanbanName,
   sanitizeKanbanText,
-  sanitizeKanbanTitle
+  sanitizeKanbanTitle,
+  serializeWorkflowMarkdown
 } from '../../shared/kanban'
 import type { KanbanBoardStore } from '../../shared/kanban'
+import { optionalElectron } from '../electron-optional'
 import { imageMimeTypeForExtension, sanitizeAttachmentName } from '../../shared/attachments'
 import { buildBashCommand, buildWslSpawnArgs } from '../pi/backends/shell'
 import { listWslDistros, wslPathFor } from '../pi/backends/wsl'
@@ -68,6 +74,7 @@ import { errorMessage } from '../../shared/errors'
 const GITIGNORE_ENTRY = '.piwright/kanban/attachments/'
 const GIT_TIMEOUT_MS = 10_000
 const KANBAN_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024
+const MAX_WORKFLOW_FILE_BYTES = 2 * 1024 * 1024
 
 interface ExecResult {
   code: number
@@ -714,6 +721,43 @@ export class KanbanService {
   async workflowDelete(project: ProjectEntry, boardId: string, columnId: string): Promise<KanbanMutationResult> {
     if (typeof columnId !== 'string' || columnId.length === 0) return failBoard('Invalid column id')
     return this.mutate(project, boardId, (board) => applyWorkflowDelete(board, columnId))
+  }
+
+  async exportWorkflows(project: ProjectEntry, boardId: string): Promise<KanbanWorkflowExportResult> {
+    const failed: KanbanWorkflowExportResult = { ok: false, error: null, path: '' }
+    try {
+      const { store } = await this.store(project)
+      const board = await store.read(boardId)
+      if (board === null) return { ...failed, error: `Board not found: ${boardId}` }
+      const markdown = serializeWorkflowMarkdown(board)
+      const result = await optionalElectron()?.dialog.showSaveDialog({
+        defaultPath: 'workflows.md',
+        filters: [{ name: 'Markdown', extensions: ['md'] }]
+      })
+      if (result === undefined || result.canceled || result.filePath === undefined) return { ...failed, error: 'cancelled' }
+      const target = extname(result.filePath).length === 0 ? `${result.filePath}.md` : result.filePath
+      writeFileSync(target, markdown, 'utf8')
+      return { ok: true, error: null, path: target }
+    } catch (err) {
+      return { ...failed, error: errorText(err) }
+    }
+  }
+
+  async importWorkflows(project: ProjectEntry, boardId: string): Promise<KanbanMutationResult> {
+    const failed: KanbanMutationResult = { ok: false, error: null, board: null }
+    try {
+      const result = await optionalElectron()?.dialog.showOpenDialog({
+        properties: ['openFile'],
+        filters: [{ name: 'Markdown', extensions: ['md'] }]
+      })
+      if (result === undefined || result.canceled || result.filePaths.length === 0) return { ...failed, error: 'cancelled' }
+      const source = result.filePaths[0]
+      if (statSync(source).size > MAX_WORKFLOW_FILE_BYTES) return { ...failed, error: 'Workflow file is too large' }
+      const sections = parseWorkflowMarkdown(readFileSync(source, 'utf8'))
+      return this.mutate(project, boardId, (board) => applyWorkflowImport(board, sections))
+    } catch (err) {
+      return { ...failed, error: errorText(err) }
+    }
   }
 
   /** base64 → `.piwright/kanban/attachments/`; путь в карточках — `attachments/<name>`. Запись через

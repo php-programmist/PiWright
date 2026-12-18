@@ -8129,6 +8129,13 @@ tr.md-flash > th {
   padding: 4px 6px;
 }
 
+.board-modal-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
 .board-workflow-textarea {
   flex: 1;
   min-height: 200px;

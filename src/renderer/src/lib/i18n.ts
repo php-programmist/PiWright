@@ -546,6 +546,8 @@ const RU: Record<string, string> = {
   'Workflows': 'Воркфлоу',
   'Add workflow': 'Добавить workflow',
   'Delete workflow': 'Удалить workflow',
+  'Export workflows': 'Экспорт',
+  'Import workflows': 'Импорт',
   'No workflows yet.': 'Воркфлоу пока нет.',
   'Column name': 'Название колонки',
   'Rename column': 'Переименовать колонку (двойной клик)',
