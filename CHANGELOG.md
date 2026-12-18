@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.12.1 (2026-12-18)
+
+### Fix
+- Link chips in the composer, card description, and comments size to the visible name instead of the raw token. Session names truncate at 20 characters with the full name in a tooltip; Backspace still removes the whole token, and undo restores the token rather than the spacer (7c924a8)
+- Handoff accepts a WSL guest POSIX path (`/home/...`) and matches it to the registered `\\wsl.localhost\<distro>\...` project, so the child session opens in that project instead of failing with project not found (3c673d7)
+- Kanban column workflow text autosaves (2s debounce, and immediately on blur, Ctrl+Enter, Collapse, column switch, and modal close) and the editor stays open. Empty text is not sent and does not delete an existing workflow; Collapse only closes the column editor after flushing (d68ec63)
+
 ## v0.12.0 (2026-12-16)
 
 ### Added
