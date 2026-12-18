@@ -4,6 +4,7 @@
 import { Buffer } from 'node:buffer'
 import type { DialogAnswer, ExtensionDialog } from '../../shared/agent-events'
 import { ASK_PAYLOAD_PREFIX } from '../../shared/ask-questions'
+import { TELEGRAM_NOTIFY_PREFIX } from '../../../resources/telegram-notify/catalog'
 import type { AskOption, AskQuestionItem, AskQuestionRequest } from '../../shared/ask-questions'
 import type { PiJsonObject } from '../../shared/protocol-types'
 import { array, str } from './event-translator'
@@ -85,6 +86,7 @@ export function decodeExtensionDialog(method: string, payload: PiJsonObject): Ex
       return { kind: 'select', title: header, body: body.length > 0 ? body : null, options: array(payload, 'options').filter((v): v is string => typeof v === 'string'), timeoutMs }
     }
     case 'input': {
+      if (title.startsWith(TELEGRAM_NOTIFY_PREFIX)) return null
       const ask = decodeAskQuestionRequest(title)
       if (ask !== null) return { kind: 'ask', request: ask, timeoutMs }
       return { kind: 'input', title, placeholder: str(payload, 'placeholder'), timeoutMs }

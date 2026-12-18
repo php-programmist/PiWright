@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DEFAULT_SETTINGS, mergeNotifications } from '../src/main/settings/settings'
 import { NotificationHub } from '../src/main/notifications/hub'
-import { telegramMessage } from '../src/main/notifications/telegram'
+import { telegramMessage, queueAgentTelegram } from '../src/main/notifications/telegram'
 import { TelegramTokenStore } from '../src/main/notifications/token-store'
 import type { RemoteBridge } from '../src/main/remote/bridge'
 import type { PiEventMessage } from '../src/shared/ipc-contracts'
@@ -58,6 +58,51 @@ describe('telegramMessage', () => {
     expect(telegramMessage('api', 'fix auth', 'error')).toBe('api · fix auth: ошибка')
     expect(telegramMessage('api', 'fix auth', 'loopEnd')).toBe('api · fix auth: петля завершена')
     expect(telegramMessage('api', 'fix auth', 'loopEnd', 'условие выхода выполнено')).toBe('api · fix auth: петля завершена (условие выхода выполнено)')
+  })
+})
+
+describe('queueAgentTelegram', () => {
+  let fetchMock: ReturnType<typeof vi.fn>
+
+  beforeEach(() => {
+    fetchMock = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) }) as Response)
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('formats project · title: text and returns null without awaiting the send', () => {
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(() => {})))
+    expect(queueAgentTelegram('42', 'tok', 'proj', 'Title', 'hello')).toBeNull()
+  })
+
+  it('sends the formatted message once', async () => {
+    expect(queueAgentTelegram('42', 'tok', 'proj', 'Title', 'hello')).toBeNull()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const init = fetchMock.mock.calls[0]![1] as { body: string }
+    expect(JSON.parse(init.body)).toEqual({ chat_id: '42', text: 'proj · Title: hello', disable_web_page_preview: true })
+  })
+
+  it('empty chat id returns an error and does not fetch', () => {
+    expect(queueAgentTelegram('', 'tok', 'proj', 'Title', 'hello')).toBe('chat_id is empty')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('missing token returns an error and does not fetch', () => {
+    expect(queueAgentTelegram('42', null, 'proj', 'Title', 'hello')).toBe('bot token is empty')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('whitespace text returns an error and does not fetch, even with an empty chat id', () => {
+    expect(queueAgentTelegram('', 'tok', 'proj', 'Title', '   ')).toBe('text is empty')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('formatted message over 4096 returns an error and does not fetch', () => {
+    expect(queueAgentTelegram('42', 'tok', 'proj', 'Title', 'x'.repeat(4096))).toBe('message is too long')
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 })
 

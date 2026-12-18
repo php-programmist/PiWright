@@ -8,6 +8,7 @@ import {
   stripAnsi
 } from '../src/main/pi/extension-ui'
 import { ASK_PAYLOAD_PREFIX } from '../src/shared/ask-questions'
+import { encodeTelegramAgentTitle, TELEGRAM_NOTIFY_PREFIX } from '../resources/telegram-notify/catalog'
 import type { PiJsonObject } from '../src/shared/protocol-types'
 
 /** Порт ExtensionUiTest.kt (диалоговая часть) + PiSessionTest на splitDialogTitleBody + AskQuestionTest на decode. */
@@ -73,6 +74,12 @@ describe('extension-ui dialogs', () => {
     expect(decodeExtensionDialog('notify', obj('{"message":"hi"}'))).toBeNull()
     expect(decodeExtensionDialog('setStatus', obj('{"statusKey":"k"}'))).toBeNull()
     expect(decodeExtensionDialog('unknown', obj('{}'))).toBeNull()
+  })
+
+  it('input with the telegram notify prefix is not a dialog', () => {
+    const title = encodeTelegramAgentTitle({ text: 'done' })
+    expect(decodeExtensionDialog('input', obj(JSON.stringify({ title })))).toBeNull()
+    expect(TELEGRAM_NOTIFY_PREFIX).toBe('piwright:telegram:')
   })
 
   it('input with the ask payload prefix decodes into an ask dialog', () => {

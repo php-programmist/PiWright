@@ -13,8 +13,10 @@ import type { PiChildProcess, PiSpawnSpec } from '../pi/backends/types'
 import { NdjsonAccumulator } from '../pi/ndjson'
 import { decodeExtensionDialog } from '../pi/extension-ui'
 import type { ExtensionDialog } from '../../shared/agent-events'
-import { sendTelegramNotification } from '../notifications/telegram'
+import { sendTelegramNotification, queueAgentTelegram } from '../notifications/telegram'
 import type { RemoteNotifyKind } from '../notifications/telegram'
+import { encodeExtensionUiResponse } from '../pi/rpc'
+import { decodeTelegramAgentTitle, TELEGRAM_NOTIFY_PREFIX } from '../../../resources/telegram-notify/catalog'
 import {
   DAEMON_PROTO_VERSION,
   daemonChannelPath,
@@ -490,11 +492,38 @@ export class DaemonServer {
     }
     if (type === 'extension_ui_request') {
       const method = typeof frame['method'] === 'string' ? frame['method'] : ''
+      const title = typeof frame['title'] === 'string' ? frame['title'] : ''
+      if (method === 'input' && title.startsWith(TELEGRAM_NOTIFY_PREFIX)) {
+        this.handleTelegramAgent(record, frame, title)
+        return
+      }
       const dialog = decodeExtensionDialog(method, frame as never)
       if (dialog === null) return
       const id = typeof frame['id'] === 'string' ? frame['id'] : ''
       if (id.length > 0) record.pendingDialogs.set(id, frame)
       if (record.clients.size === 0 && record.sessionFile !== null) this.onBackgroundDialog(record, dialog, id)
+    }
+  }
+
+  /** notify_telegram with no client: the daemon queues the message itself and answers in the child stdin.
+   *  With a client the main host answers — staying silent here prevents a double send. */
+  private handleTelegramAgent(record: ChildRecord, frame: Record<string, unknown>, title: string): void {
+    if (record.clients.size > 0) return
+    const id = typeof frame['id'] === 'string' ? frame['id'] : ''
+    const payload = decodeTelegramAgentTitle(title)
+    let result: string | null
+    if (payload === undefined || payload === null || typeof payload.text !== 'string') {
+      result = 'invalid request'
+    } else {
+      const settings = this.options.settingsPath !== undefined ? readDaemonSettings(this.options.settingsPath) : null
+      const chatId = settings?.notifications.telegram.chatId ?? ''
+      result = queueAgentTelegram(chatId, this.telegramToken, projectLabel(record.projectDir), record.title ?? 'session', payload.text)
+    }
+    if (id.length === 0) return
+    try {
+      record.child.stdin?.write(encodeExtensionUiResponse(id, { value: result ?? 'queued' }) + '\n')
+    } catch {
+      // the process may have died between the check and the write
     }
   }
 

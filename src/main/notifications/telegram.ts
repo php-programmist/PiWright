@@ -66,6 +66,20 @@ export function sendTestTelegram(chatId: string, token: string): Promise<string 
   return send(id, key, telegramMessage('PiWright', 'settings', 'turnEnd'))
 }
 
+/** Queue an agent message: null = send started (API response not awaited), string = error, nothing sent. */
+export function queueAgentTelegram(chatId: string, token: string | null, project: string, title: string, text: string): string | null {
+  const body = text.trim()
+  if (body.length === 0) return 'text is empty'
+  const id = chatId.trim()
+  if (id.length === 0) return 'chat_id is empty'
+  const key = token === null ? '' : token.trim()
+  if (key.length === 0) return 'bot token is empty'
+  const message = `${project} · ${title}: ${body}`
+  if (message.length > 4096) return 'message is too long'
+  void send(id, key, message)
+  return null
+}
+
 /** Уведомление о событии сессии; ошибки глотаются (fire-and-forget). */
 export function sendTelegramNotification(chatId: string, token: string, project: string, title: string, kind: RemoteNotifyKind, detail?: string): void {
   if (chatId.trim().length === 0 || token.length === 0) return

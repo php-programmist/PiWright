@@ -51,7 +51,9 @@ export class PiHost {
     /** Ответ на ask-диалог — в канбан-карточки сессии (card.qa). */
     private readonly recordQa?: (project: ProjectEntry, sessionId: string, qa: { question: string; answer: string }[]) => void,
     /** Env встроенного браузера (CDP) для спавна сессий + managed MCP-запись; null — выключено. */
-    private readonly browserTools?: (project: ProjectEntry) => Promise<Record<string, string> | null>
+    private readonly browserTools?: (project: ProjectEntry) => Promise<Record<string, string> | null>,
+    /** Queue a telegram agent message (notify_telegram tool); null = sent, string = error. */
+    private readonly queueAgentTelegram?: (projectLabel: string, title: string, text: string) => string | null
   ) {}
 
   /** Переопределение последнего выбора пользователя — петля копирует модель/уровень родителя. */
@@ -95,6 +97,7 @@ export class PiHost {
       },
       recordQa: this.recordQa,
       browserTools: this.browserTools,
+      queueAgentTelegram: this.queueAgentTelegram,
       onSessionFile: (file, sessionKey) => {
         if (sessionKey !== null) this.detachedTabs.delete(sessionKey)
         this.trackOpenTab(host.id, project, file)
@@ -157,6 +160,7 @@ export class PiHost {
       initialSessionName: `(fork) ${parent.displayTitle}`,
       initialThinkingLevel: parent.lastStatus()?.thinkingLevel ?? null,
       browserTools: this.browserTools,
+      queueAgentTelegram: this.queueAgentTelegram,
       onSessionFile: (file, sessionKey) => {
         if (sessionKey !== null) this.detachedTabs.delete(sessionKey)
         this.trackOpenTab(host.id, parent.project, file)

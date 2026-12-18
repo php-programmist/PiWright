@@ -2,6 +2,7 @@
  *  abort/модель/thinking/переименование, рестарт после падения с `--session <путь>` и реплеем истории.
  *  Порт жизненного цикла `PiSession`. Реестр хостов — `PiHost`. */
 import { randomUUID } from 'node:crypto'
+import { basename } from 'node:path'
 import type { DialogAnswer, ExtensionDialog, HandoffSignal, UiEvent } from '../../shared/agent-events'
 import type { ContextBreakdownResult, DialogResult, PiStatus, PromptBehavior, PromptResult, ProjectEntry, QueueTexts, RewindResult, Settings } from '../../shared/ipc-contracts'
 import type { CodeCheckpoints } from '../git/code-checkpoints'
@@ -18,6 +19,7 @@ import { decodeExtensionDialog, decodeExtensionUi, encodeDialogAnswer } from './
 import { decodeAskQaPairs } from '../../shared/ask-questions'
 import { ensureAskExtension } from './ask-extension'
 import { ensureSessionToolsExtension } from './session-tools-extension'
+import { ensureTelegramNotifyExtension } from './telegram-notify-extension'
 import { ensureHandoffExtension } from './handoff-extension'
 import { advancedFlag } from '../../shared/advanced'
 import { ensureLoopStopExtension } from './loop-stop-extension'
@@ -25,6 +27,7 @@ import { ensureModelsRefreshExtension, MODELS_REFRESH_COMMAND } from './models-r
 import { ensureKanbanExtension } from './kanban-extension'
 import { ensureBrowserExtension } from './browser-extension'
 import { ensureGitlabExtension, gitlabMergeEnv } from './gitlab-extension'
+import { decodeTelegramAgentTitle } from '../../../resources/telegram-notify/catalog'
 import { decodeGitlabAgentTitle, gitlabAgentCall } from '../gitlab/gitlab-agent'
 import { GitLabService } from '../gitlab/gitlab-service'
 import { ensureSubagentBridgeExtension } from './subagent-bridge-extension'
@@ -112,6 +115,7 @@ function ensurePiwrightExtensions(project: ProjectEntry, settings: Settings): Pr
   const extensions = [
     ensureAskExtension(project, settings),
     ensureSessionToolsExtension(project, settings),
+    ensureTelegramNotifyExtension(project, settings),
     ensureModelsRefreshExtension(project, settings),
     ensureSubagentBridgeExtension(project, settings),
     ...(advancedFlag(settings, project, 'handoffEnabled') ? [ensureHandoffExtension(project, settings)] : []),
@@ -161,6 +165,8 @@ export interface SessionHostOptions {
   /** Инструменты встроенного браузера: env-переменные CDP (PIWRIGHT_BROWSER_CDP и др.) для спавна
    *  + синхронизация managed MCP-записи; null — браузер выключен/закрыт. */
   browserTools?: (project: ProjectEntry) => Promise<Record<string, string> | null>
+  /** Queue a telegram agent message (notify_telegram tool); null = sent, string = error. */
+  queueAgentTelegram?: (projectLabel: string, title: string, text: string) => string | null
 }
 
 export class SessionHost {
@@ -239,6 +245,8 @@ export class SessionHost {
   private readonly recordQa: ((project: ProjectEntry, sessionId: string, qa: { question: string; answer: string }[]) => void) | null
   /** Env браузера для спавна (CDP-прокси); null — выключено. */
   private readonly browserTools: ((project: ProjectEntry) => Promise<Record<string, string> | null>) | null
+  /** Queue a telegram agent message; null = disabled. */
+  private readonly queueAgentTelegram: ((projectLabel: string, title: string, text: string) => string | null) | null
   private checkpointsMap = new Map<number, { sha: string; ts: number }>()
   private checkpointsLoaded: Promise<void> | null = null
   /** Слот следующего промпта (= число user-промптов активной ветки); null — не синхронизировано. */
@@ -268,6 +276,7 @@ export class SessionHost {
     this.onThinkingLevelChosen = opts.onThinkingLevelChosen ?? null
     this.recordQa = opts.recordQa ?? null
     this.browserTools = opts.browserTools ?? null
+    this.queueAgentTelegram = opts.queueAgentTelegram ?? null
     this.status('idle')
   }
 
@@ -811,11 +820,35 @@ export class SessionHost {
     )
   }
 
+  /** Answer the notify_telegram tool without a dialog: the callback sends, API errors are swallowed. */
+  private answerTelegramAgent(id: string, title: string): void {
+    const payload = decodeTelegramAgentTitle(title)
+    if (payload === undefined || payload === null || typeof payload.text !== 'string') {
+      this.conn?.respondExtensionUi(id, { value: 'invalid request' })
+      return
+    }
+    if (payload.text.trim().length === 0) {
+      this.conn?.respondExtensionUi(id, { value: 'text is empty' })
+      return
+    }
+    const queue = this.queueAgentTelegram
+    if (queue === null) {
+      this.conn?.respondExtensionUi(id, { value: 'Telegram is not configured' })
+      return
+    }
+    const project = basename(this.project.dir) || this.project.dir
+    this.conn?.respondExtensionUi(id, { value: queue(project, this.title, payload.text) ?? 'queued' })
+  }
+
   /** Диалоги (confirm/select/input/editor) — в реестр и renderer; fire-and-forget методы — мимо.
    *  input с префиксом GitLab — не диалог: ответ пишет GitLabService. */
   private handleDialogRequest(id: string, method: string, payload: Record<string, unknown>): void {
     if (method === 'input' && typeof payload['title'] === 'string' && decodeGitlabAgentTitle(payload['title']) !== undefined) {
       this.answerGitlabAgent(id, payload['title'])
+      return
+    }
+    if (method === 'input' && typeof payload['title'] === 'string' && decodeTelegramAgentTitle(payload['title']) !== undefined) {
+      this.answerTelegramAgent(id, payload['title'])
       return
     }
     const dialog = decodeExtensionDialog(method, payload)

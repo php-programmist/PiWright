@@ -486,6 +486,68 @@ it('resume from history keeps the persisted session name, not the first prompt',
     host.dispose()
   })
 
+  it('answers a telegram notify request without opening a dialog', async () => {
+    const title = 'piwright:telegram:' + Buffer.from(JSON.stringify({ text: 'done' }), 'utf8').toString('base64')
+    const child = new ScriptedChild((type) => {
+      if (type === 'get_state') return handshakeData('C:\\proj\\.pi\\sessions\\a.jsonl')
+      if (type === 'get_available_models') return { models: [] }
+      if (type === 'get_commands') return { commands: [] }
+      if (type === 'get_available_thinking_levels') return { levels: ['off'] }
+      if (type === 'prompt') {
+        queueMicrotask(() => {
+          child?.emitData(`{"type":"extension_ui_request","id":"t1","method":"input","title":${JSON.stringify(title)}}\n`)
+        })
+        return { disposition: 'started' }
+      }
+      return null
+    })
+    currentChild = child
+    const calls: [string, string, string][] = []
+    const { host, events } = makeHost([child], SETTINGS, {
+      initialSessionName: 'Fix auth',
+      queueAgentTelegram: (project, sessionTitle, text) => {
+        calls.push([project, sessionTitle, text])
+        return null
+      }
+    })
+    await host.prompt('go')
+    await vi.waitFor(() => {
+      expect(child.sent.some((c) => c['type'] === 'extension_ui_response')).toBe(true)
+    })
+    expect(events.some((e) => e.type === 'dialog_open')).toBe(false)
+    expect(child.sent.find((c) => c['type'] === 'extension_ui_response')).toMatchObject({ id: 't1', value: 'queued' })
+    expect(calls).toEqual([['proj', 'Fix auth', 'done']])
+    host.dispose()
+  })
+
+  it('telegram notify callback error becomes the tool value without a dialog', async () => {
+    const title = 'piwright:telegram:' + Buffer.from(JSON.stringify({ text: 'done' }), 'utf8').toString('base64')
+    const child = new ScriptedChild((type) => {
+      if (type === 'get_state') return handshakeData('C:\\proj\\.pi\\sessions\\a.jsonl')
+      if (type === 'get_available_models') return { models: [] }
+      if (type === 'get_commands') return { commands: [] }
+      if (type === 'get_available_thinking_levels') return { levels: ['off'] }
+      if (type === 'prompt') {
+        queueMicrotask(() => {
+          child?.emitData(`{"type":"extension_ui_request","id":"t2","method":"input","title":${JSON.stringify(title)}}\n`)
+        })
+        return { disposition: 'started' }
+      }
+      return null
+    })
+    currentChild = child
+    const { host, events } = makeHost([child], SETTINGS, {
+      queueAgentTelegram: () => 'chat_id is empty'
+    })
+    await host.prompt('go')
+    await vi.waitFor(() => {
+      expect(child.sent.some((c) => c['type'] === 'extension_ui_response')).toBe(true)
+    })
+    expect(events.some((e) => e.type === 'dialog_open')).toBe(false)
+    expect(child.sent.find((c) => c['type'] === 'extension_ui_response')).toMatchObject({ id: 't2', value: 'chat_id is empty' })
+    host.dispose()
+  })
+
   it('passes the gitlab merge env only into a new pi process', async () => {
     const child = scriptedChild('C:\\proj\\.pi\\sessions\\a.jsonl')
     currentChild = child

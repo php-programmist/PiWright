@@ -56,6 +56,7 @@ import { SettingsService, patchSessionToggles } from './settings/settings'
 import { TelegramTokenStore } from './notifications/token-store'
 import { createSecretCodec, type SecretCodec } from './secrets/secret-codec'
 import { NotificationHub } from './notifications/hub'
+import { queueAgentTelegram } from './notifications/telegram'
 import { RemoteAuth, generatePin, isValidStaticPin } from './remote/auth'
 import { RemoteBridge } from './remote/bridge'
 import { initDaemonClient, getDaemonClient } from './daemon/client'
@@ -241,7 +242,8 @@ export async function createAppContext(host: AppHost): Promise<AppContext> {
       }
       if (advancedFlag(current, project, 'browserAgentPanel')) env['PIWRIGHT_BROWSER_PANEL'] = '1'
       return env
-    }
+    },
+    (project, title, text) => queueAgentTelegram(settings.get().notifications.telegram.chatId, tokenStore.read(), project, title, text)
   )
   loopController = new LoopController(piHost, (hostId, event) => {
     events.emit(PI_EVENT_CHANNEL, { hostId, event })
