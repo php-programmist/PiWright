@@ -938,16 +938,50 @@ function WorkflowsModal({
 
   const workflowOf = (columnId: string): KanbanWorkflow | undefined => board.workflows.find((item) => item.columnId === columnId)
 
-  const save = (): void => {
-    if (editColumnId === null) return
-    if (draft.trim() === (workflowOf(editColumnId)?.text ?? '').trim()) {
-      onClose()
-      return
+  const savedText = editColumnId === null ? '' : (workflowOf(editColumnId)?.text ?? '')
+  const stateRef = useRef({ columnId: editColumnId, draft, saved: savedText })
+  const saveTimerRef = useRef<number | null>(null)
+  const saveRef = useRef<() => Promise<void>>(async () => {})
+
+  const saveNow = async (): Promise<void> => {
+    const { columnId, draft: text, saved } = stateRef.current
+    if (columnId === null) return
+    const trimmed = text.trim()
+    if (trimmed.length === 0 || trimmed === saved) return
+    const result = await window.piwright.kanbanWorkflowSet(tab.project, board.id, columnId, trimmed)
+    apply(result)
+  }
+
+  useEffect(() => {
+    stateRef.current = { columnId: editColumnId, draft, saved: savedText }
+    saveRef.current = saveNow
+  })
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) window.clearTimeout(saveTimerRef.current)
+      void saveRef.current()
     }
-    void window.piwright.kanbanWorkflowSet(tab.project, board.id, editColumnId, draft).then((result) => {
-      apply(result)
-      if (result.ok) onClose()
-    })
+  }, [])
+
+  const cancelSave = (): void => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+  }
+
+  const scheduleSave = (): void => {
+    cancelSave()
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null
+      void saveRef.current()
+    }, 2000)
+  }
+
+  const flushSave = async (): Promise<void> => {
+    cancelSave()
+    await saveRef.current()
   }
 
   const remove = (columnId: string): void => {
@@ -992,8 +1026,10 @@ function WorkflowsModal({
                         className="board-column-btn"
                         title={t('Edit workflow')}
                         onClick={() => {
-                          setEditColumnId(column.id)
-                          setDraft(workflow?.text ?? '')
+                          void flushSave().then(() => {
+                            setEditColumnId(column.id)
+                            setDraft(workflow?.text ?? '')
+                          })
                         }}
                       >
                         ✎
@@ -1011,16 +1047,20 @@ function WorkflowsModal({
                         className="board-workflow-textarea"
                         autoFocus
                         value={draft}
-                        onChange={(e) => setDraft(e.target.value)}
+                        onChange={(e) => {
+                          setDraft(e.target.value)
+                          scheduleSave()
+                        }}
+                        onBlur={() => void flushSave()}
                         onKeyDown={(e) => {
-                          if (e.ctrlKey && e.key === 'Enter') save()
+                          if (e.ctrlKey && e.key === 'Enter') {
+                            e.preventDefault()
+                            void flushSave()
+                          }
                         }}
                       />
                       <div className="board-workflow-foot">
-                        <button className="board-primary" disabled={draft.trim().length === 0} onClick={save}>
-                          {t('Save')}
-                        </button>
-                        <button onClick={() => setEditColumnId(null)}>{t('Cancel')}</button>
+                        <button onClick={() => void flushSave().then(() => setEditColumnId(null))}>{t('Collapse')}</button>
                       </div>
                     </>
                   ) : (
@@ -1028,8 +1068,10 @@ function WorkflowsModal({
                       className="board-workflow-preview"
                       title={t('Edit workflow')}
                       onClick={() => {
-                        setEditColumnId(column.id)
-                        setDraft(workflow!.text)
+                        void flushSave().then(() => {
+                          setEditColumnId(column.id)
+                          setDraft(workflow!.text)
+                        })
                       }}
                     >
                       {workflow!.text}
@@ -1045,10 +1087,13 @@ function WorkflowsModal({
                 autoFocus
                 value=""
                 onChange={(e) => {
+                  const columnId = e.target.value
                   setAdding(false)
-                  if (e.target.value === '') return
-                  setEditColumnId(e.target.value)
-                  setDraft('')
+                  if (columnId === '') return
+                  void flushSave().then(() => {
+                    setEditColumnId(columnId)
+                    setDraft('')
+                  })
                 }}
               >
                 <option value="">{t('Column')}</option>
@@ -1065,8 +1110,10 @@ function WorkflowsModal({
               <button
                 className="board-workflow-add-btn"
                 onClick={() => {
-                  setEditColumnId(null)
-                  setAdding(true)
+                  void flushSave().then(() => {
+                    setEditColumnId(null)
+                    setAdding(true)
+                  })
                 }}
               >
                 {t('Add workflow')}
