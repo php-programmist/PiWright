@@ -1,5 +1,23 @@
 /** Rows the GitLab dock shows. glab prints GitLab REST JSON (`-F json`). */
 
+export interface GitLabCiJobBrief {
+  name: string
+  status: string
+}
+
+export interface GitLabCiStageBrief {
+  name: string
+  status: string
+  jobs: GitLabCiJobBrief[]
+}
+
+export interface GitLabMrPipeline {
+  id: number
+  status: string
+  sha: string
+  stages: GitLabCiStageBrief[]
+}
+
 export interface GitLabMergeRequestRow {
   iid: number
   title: string
@@ -8,6 +26,7 @@ export interface GitLabMergeRequestRow {
   /** `head_pipeline.status`, else the older `pipeline.status`. Null when neither object is present. */
   pipelineStatus: string | null
   pipelineId: number | null
+  stages: GitLabCiStageBrief[]
 }
 
 export interface GitLabPipelineRow {
@@ -71,7 +90,8 @@ export function parseMergeRequestList(data: unknown): GitLabMergeRequestRow[] | 
       sourceBranch: text(row['source_branch']),
       targetBranch: text(row['target_branch']),
       pipelineStatus: pipeline.status,
-      pipelineId: pipeline.id
+      pipelineId: pipeline.id,
+      stages: []
     })
   }
   return items
@@ -115,7 +135,100 @@ export function mrProjectPath(raw: unknown): string | null {
 export function mergeRequestPipelineQuery(path: string, iids: number[]): string {
   const escaped = path.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
   const list = iids.map((iid) => `"${iid}"`).join(', ')
-  return `query { project(fullPath: "${escaped}") { mergeRequests(iids: [${list}]) { nodes { iid headPipeline { id status } } } } }`
+  return `query { project(fullPath: "${escaped}") { mergeRequests(iids: [${list}]) { nodes { iid headPipeline { id status stages(first: 20) { nodes { name status jobs(first: 50) { nodes { name status } } } } } } } }`
+}
+
+export function mrPipelinesQuery(path: string, iid: number): string {
+  const escaped = path.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+  return `query { project(fullPath: "${escaped}") { mergeRequest(iid: "${iid}") { pipelines(first: 20) { nodes { id status sha stages(first: 20) { nodes { name status jobs(first: 50) { nodes { name status } } } } } } } }`
+}
+
+const STATUS_RANK: Record<string, number> = {
+  failed: 0,
+  canceling: 1,
+  canceled: 2,
+  cancelled: 2,
+  running: 3,
+  pending: 4,
+  preparing: 4,
+  created: 4,
+  waiting_for_resource: 4,
+  scheduled: 4,
+  manual: 5,
+  success: 7,
+  skipped: 8
+}
+
+function worstStatus(statuses: string[]): string {
+  let worst: string | null = null
+  let worstRank = Number.POSITIVE_INFINITY
+  for (const status of statuses) {
+    const rank = STATUS_RANK[status] ?? 6
+    if (rank < worstRank) {
+      worstRank = rank
+      worst = status
+    }
+  }
+  return worst ?? ''
+}
+
+function nodesOf(value: unknown): unknown[] | null {
+  const obj = record(value)
+  const nodes = obj === null ? null : obj['nodes']
+  return Array.isArray(nodes) ? nodes : null
+}
+
+function parseJobs(value: unknown): GitLabCiJobBrief[] {
+  const nodes = nodesOf(value)
+  if (nodes === null) return []
+  const jobs: GitLabCiJobBrief[] = []
+  for (const entry of nodes) {
+    const job = record(entry)
+    if (job === null) continue
+    const name = text(job['name'])
+    if (name.length === 0) continue
+    jobs.push({ name, status: text(job['status']).toLowerCase() })
+  }
+  return jobs
+}
+
+export function parseCiStages(value: unknown): GitLabCiStageBrief[] {
+  const nodes = nodesOf(value)
+  if (nodes === null) return []
+  const stages: GitLabCiStageBrief[] = []
+  for (const entry of nodes) {
+    const stage = record(entry)
+    if (stage === null) continue
+    const name = text(stage['name'])
+    if (name.length === 0) continue
+    const jobs = parseJobs(stage['jobs'])
+    const own = text(stage['status']).toLowerCase()
+    stages.push({ name, jobs, status: jobs.length > 0 ? worstStatus(jobs.map((job) => job.status)) : own })
+  }
+  return stages
+}
+
+export function parseMrPipelines(data: unknown): GitLabMrPipeline[] {
+  const root = record(data)
+  const envelope = root === null ? null : record(root['data'])
+  const project = envelope === null ? null : record(envelope['project'])
+  const mergeRequest = project === null ? null : record(project['mergeRequest'])
+  const nodes = mergeRequest === null ? null : nodesOf(mergeRequest['pipelines'])
+  if (nodes === null) return []
+  const pipelines: GitLabMrPipeline[] = []
+  for (const entry of nodes) {
+    const pipeline = record(entry)
+    if (pipeline === null) continue
+    const id = pipelineIdFromGid(pipeline['id'])
+    if (id === null) continue
+    pipelines.push({
+      id,
+      status: text(pipeline['status']).toLowerCase(),
+      sha: text(pipeline['sha']).slice(0, 8),
+      stages: parseCiStages(pipeline['stages'])
+    })
+  }
+  return pipelines
 }
 
 function pipelineIdFromGid(value: unknown): number | null {
@@ -126,7 +239,7 @@ function pipelineIdFromGid(value: unknown): number | null {
   return positiveInt(value)
 }
 
-/** Merge `glab api graphql` headPipeline data onto parsed rows. Unknown iids ignored; non-null status kept. */
+/** Merge `glab api graphql` headPipeline data onto parsed rows. Unknown iids ignored; non-null status and id kept. */
 export function mergePipelineNodes(data: unknown, rows: GitLabMergeRequestRow[]): void {
   const root = record(data)
   const envelope = root === null ? null : record(root['data'])
@@ -140,14 +253,17 @@ export function mergePipelineNodes(data: unknown, rows: GitLabMergeRequestRow[])
     const iid = positiveInt(node['iid'])
     if (iid === null) continue
     const row = rows.find((candidate) => candidate.iid === iid)
-    if (row === undefined || row.pipelineStatus !== null) continue
+    if (row === undefined) continue
     const pipeline = record(node['headPipeline'])
     if (pipeline === null) continue
-    const status = typeof pipeline['status'] === 'string' && pipeline['status'].length > 0
-      ? pipeline['status'].toLowerCase()
-      : null
-    row.pipelineStatus = status
-    row.pipelineId = pipelineIdFromGid(pipeline['id'])
+    if (row.pipelineStatus === null) {
+      const status = typeof pipeline['status'] === 'string' && pipeline['status'].length > 0
+        ? pipeline['status'].toLowerCase()
+        : null
+      row.pipelineStatus = status
+    }
+    if (row.pipelineId === null) row.pipelineId = pipelineIdFromGid(pipeline['id'])
+    if (nodesOf(pipeline['stages']) !== null) row.stages = parseCiStages(pipeline['stages'])
   }
 }
 

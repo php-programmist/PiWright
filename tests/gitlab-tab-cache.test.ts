@@ -17,7 +17,8 @@ const mrValue = {
   detail: { title: 't' } as GitLabMrDetail,
   comments: [],
   commentsError: null,
-  error: null
+  error: null,
+  pipelines: []
 }
 
 describe('gitlab tab cache', () => {
@@ -59,12 +60,13 @@ describe('gitlab tab cache', () => {
   })
 
   it('stores and returns error payloads while fresh', () => {
-    writeMr('scope-err', { detail: null, comments: [], commentsError: null, error: 'glab failed' }, 10_000)
+    writeMr('scope-err', { detail: null, comments: [], commentsError: null, error: 'glab failed', pipelines: [] }, 10_000)
     expect(readMr('scope-err', 20_000)).toEqual({
       detail: null,
       comments: [],
       commentsError: null,
       error: 'glab failed',
+      pipelines: [],
       at: 10_000
     })
     writePipeline('scope-err', { pipeline: null, error: 'boom' }, 10_000)

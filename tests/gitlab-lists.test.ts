@@ -4,6 +4,7 @@ import {
   mergePipelineNodes,
   mrProjectPath,
   parseMergeRequestList,
+  parseMrPipelines,
   parsePipelineList,
   projectPathFromRef,
   projectPathFromWebUrl
@@ -45,7 +46,7 @@ describe('mergePipelineNodes', () => {
       rows as NonNullable<typeof rows>
     )
     expect(rows?.[0]).toEqual({
-      iid: 425, title: 'T', sourceBranch: 'a', targetBranch: 'b', pipelineStatus: 'success', pipelineId: 99
+      iid: 425, title: 'T', sourceBranch: 'a', targetBranch: 'b', pipelineStatus: 'success', pipelineId: 99, stages: []
     })
   })
 
@@ -93,14 +94,59 @@ describe('parseMergeRequestList', () => {
       { title: 'no iid' }
     ])
     expect(rows).toEqual([
-      { iid: 12, title: 'Add feature', sourceBranch: 'feat', targetBranch: 'main', pipelineStatus: 'success', pipelineId: 90 },
-      { iid: 7, title: 'Old', sourceBranch: 'old', targetBranch: 'main', pipelineStatus: 'failed', pipelineId: 3 },
-      { iid: 8, title: 'Bare', sourceBranch: 'b', targetBranch: 'main', pipelineStatus: null, pipelineId: null }
+      { iid: 12, title: 'Add feature', sourceBranch: 'feat', targetBranch: 'main', pipelineStatus: 'success', pipelineId: 90, stages: [] },
+      { iid: 7, title: 'Old', sourceBranch: 'old', targetBranch: 'main', pipelineStatus: 'failed', pipelineId: 3, stages: [] },
+      { iid: 8, title: 'Bare', sourceBranch: 'b', targetBranch: 'main', pipelineStatus: null, pipelineId: null, stages: [] }
     ])
   })
 
   it('rejects a non-array', () => {
     expect(parseMergeRequestList({ merge_requests: [] })).toBeNull()
+  })
+})
+
+describe('parseMrPipelines', () => {
+  const payload = {
+    data: {
+      project: {
+        mergeRequest: {
+          pipelines: {
+            nodes: [
+              {
+                id: 'gid://gitlab/Ci::Pipeline/900',
+                status: 'RUNNING',
+                sha: 'a1b2c3d899',
+                stages: {
+                  nodes: [
+                    { name: 'build', status: 'SUCCESS', jobs: { nodes: [{ name: 'compile', status: 'SUCCESS' }] } },
+                    { name: 'test', status: 'SUCCESS', jobs: { nodes: [{ name: 'rspec', status: 'FAILED' }, { name: 'lint', status: 'SUCCESS' }] } }
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+
+  it('reads gid ids, 8-char shas, lowercased statuses and the worst job per stage', () => {
+    expect(parseMrPipelines(payload)).toEqual([
+      {
+        id: 900,
+        status: 'running',
+        sha: 'a1b2c3d8',
+        stages: [
+          { name: 'build', status: 'success', jobs: [{ name: 'compile', status: 'success' }] },
+          { name: 'test', status: 'failed', jobs: [{ name: 'rspec', status: 'failed' }, { name: 'lint', status: 'success' }] }
+        ]
+      }
+    ])
+  })
+
+  it('returns an empty list for a bad payload', () => {
+    expect(parseMrPipelines(null)).toEqual([])
+    expect(parseMrPipelines({ data: {} })).toEqual([])
   })
 })
 
@@ -216,23 +262,49 @@ describe('gitlab list commands', () => {
     const result = await listMergeRequests(gitlab, project, undefined)
     expect(result).toEqual({
       ok: true,
-      items: [{ iid: 1, title: 'T', sourceBranch: 'a', targetBranch: 'b', pipelineStatus: null, pipelineId: null }],
+      items: [{ iid: 1, title: 'T', sourceBranch: 'a', targetBranch: 'b', pipelineStatus: null, pipelineId: null, stages: [] }],
       error: null
     })
   })
 
-  it('skips enrichment when the list already carries head_pipeline', async () => {
+  it('attaches graphql stages onto a row that already carries a REST status without clobbering it', async () => {
     const gitlab = {
       async runJson<T>(): Promise<GlabJsonResult<T>> {
-        return json<T>([{ iid: 1, title: 'T', source_branch: 'a', target_branch: 'b', head_pipeline: { id: 4, status: 'success' }, references: { full: 'g/p!1' } }])
+        return json<T>([{ iid: 1, title: 'T', source_branch: 'a', target_branch: 'b', head_pipeline: { id: 4, status: 'failed' }, references: { full: 'g/p!1' } }])
       },
       async run(): Promise<GlabRunResult> {
-        throw new Error('run must not be called')
+        return run(0, JSON.stringify({
+          data: {
+            project: {
+              mergeRequests: {
+                nodes: [
+                  { iid: 1, headPipeline: { id: 9, status: 'SUCCESS', stages: { nodes: [{ name: 'test', status: 'SUCCESS', jobs: { nodes: [{ name: 'rspec', status: 'FAILED' }] } }] } } }
+                ]
+              }
+            }
+          }
+        }))
       }
     }
     const result = await listMergeRequests(gitlab, project, undefined)
-    expect(result.items[0]?.pipelineStatus).toBe('success')
+    expect(result.items[0]?.pipelineStatus).toBe('failed')
     expect(result.items[0]?.pipelineId).toBe(4)
+    expect(result.items[0]?.stages).toEqual([{ name: 'test', status: 'failed', jobs: [{ name: 'rspec', status: 'failed' }] }])
+  })
+
+  it('keeps the REST status and empty stages when graphql fails', async () => {
+    const gitlab = {
+      async runJson<T>(): Promise<GlabJsonResult<T>> {
+        return json<T>([{ iid: 1, title: 'T', source_branch: 'a', target_branch: 'b', head_pipeline: { id: 4, status: 'failed' }, references: { full: 'g/p!1' } }])
+      },
+      async run(): Promise<GlabRunResult> {
+        return run(1, '', 'boom')
+      }
+    }
+    const result = await listMergeRequests(gitlab, project, undefined)
+    expect(result.items[0]?.pipelineStatus).toBe('failed')
+    expect(result.items[0]?.pipelineId).toBe(4)
+    expect(result.items[0]?.stages).toEqual([])
   })
 
   it('skips enrichment for an empty list', async () => {

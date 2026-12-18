@@ -1,5 +1,5 @@
 import type { ProjectEntry } from '../../shared/ipc-contracts'
-import { GLAB_UNEXPECTED_JSON } from '../../shared/gitlab-lists'
+import { GLAB_UNEXPECTED_JSON, mrPipelinesQuery, parseMrPipelines, projectPathFromWebUrl, type GitLabMrPipeline } from '../../shared/gitlab-lists'
 import {
   approveMrArgs,
   cancelAutoMergeArgs,
@@ -20,8 +20,10 @@ import {
   viewMrArgs,
   type GitLabDefaultBranchResult,
   type GitLabMrActionResult,
+  type GitLabMrComment,
   type GitLabMrCreateOptions,
   type GitLabMrCreateResult,
+  type GitLabMrDetail,
   type GitLabMrDiffResult,
   type GitLabMrMergeOptions,
   type GitLabMrViewResult
@@ -59,21 +61,45 @@ export async function viewMergeRequest(
 ): Promise<GitLabMrViewResult> {
   const viewed = await gitlab.runJson<unknown>(project, repo, viewMrArgs(iid))
   if (!viewed.ok) {
-    return { ok: false, detail: null, comments: [], error: failed(viewed.error), commentsError: null }
+    return { ok: false, detail: null, comments: [], error: failed(viewed.error), commentsError: null, pipelines: [] }
   }
   const detail = parseMergeRequestDetail(viewed.data)
   if (detail === null) {
-    return { ok: false, detail: null, comments: [], error: GLAB_UNEXPECTED_JSON, commentsError: null }
+    return { ok: false, detail: null, comments: [], error: GLAB_UNEXPECTED_JSON, commentsError: null, pipelines: [] }
   }
   const notes = await gitlab.runJson<unknown>(project, repo, noteListArgs(iid))
+  let comments: GitLabMrComment[] = []
+  let commentsError: string | null
   if (!notes.ok) {
-    return { ok: true, detail, comments: [], error: null, commentsError: failed(notes.error) }
+    commentsError = failed(notes.error)
+  } else {
+    const parsed = parseMrNotes(notes.data)
+    if (parsed === null) commentsError = GLAB_UNEXPECTED_JSON
+    else {
+      comments = parsed
+      commentsError = null
+    }
   }
-  const comments = parseMrNotes(notes.data)
-  if (comments === null) {
-    return { ok: true, detail, comments: [], error: null, commentsError: GLAB_UNEXPECTED_JSON }
+  const pipelines = await mrPipelinesOf(gitlab, project, repo, detail)
+  return { ok: true, detail, comments, error: null, commentsError, pipelines }
+}
+
+async function mrPipelinesOf(
+  gitlab: Runner,
+  project: ProjectEntry,
+  repo: string | undefined,
+  detail: GitLabMrDetail
+): Promise<GitLabMrPipeline[]> {
+  const path = projectPathFromWebUrl(detail.webUrl)
+  if (path === null) return []
+  const query = mrPipelinesQuery(path, detail.iid)
+  const ran = await gitlab.run(project, repo, ['api', 'graphql', '-f', `query=${query}`])
+  if (ran.code !== 0) return []
+  try {
+    return parseMrPipelines(JSON.parse(ran.stdout))
+  } catch {
+    return []
   }
-  return { ok: true, detail, comments, error: null, commentsError: null }
 }
 
 function glabNotFound(result: GlabRunResult): boolean {

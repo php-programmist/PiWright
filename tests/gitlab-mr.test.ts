@@ -55,7 +55,7 @@ const detailJson = {
   target_branch: 'main',
   state: 'opened',
   draft: false,
-  web_url: 'https://gitlab.example/mr/12',
+  web_url: 'https://gitlab.example/group/proj/-/merge_requests/12',
   head_pipeline: { id: 90, status: 'running', ref: 'feat' }
 }
 
@@ -70,7 +70,7 @@ describe('parseMergeRequestDetail', () => {
       targetBranch: 'main',
       state: 'opened',
       draft: false,
-      webUrl: 'https://gitlab.example/mr/12',
+      webUrl: 'https://gitlab.example/group/proj/-/merge_requests/12',
       pipelineStatus: 'running',
       pipelineId: 90,
       pipelineRef: 'feat',
@@ -302,6 +302,7 @@ describe('merge request commands', () => {
     expect(calls).toEqual([
       ['mr', 'view', '12'],
       ['mr', 'note', 'list', '12'],
+      ['api', 'graphql', '-f', 'query=query { project(fullPath: "group/proj") { mergeRequest(iid: "12") { pipelines(first: 20) { nodes { id status sha stages(first: 20) { nodes { name status jobs(first: 50) { nodes { name status } } } } } } } }'],
       ['mr', 'merge', '12', '--yes', '--squash'],
       ['mr', 'approve', '12'],
       ['mr', 'note', 'create', '12', '-m', 'hello']

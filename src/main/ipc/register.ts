@@ -2258,7 +2258,7 @@ export function registerIpc(
     return null
   }
 
-  const emptyView = (error: string) => ({ ok: false, detail: null, comments: [], error, commentsError: null })
+  const emptyView = (error: string) => ({ ok: false, detail: null, comments: [], error, commentsError: null, pipelines: [] })
   const emptyAction = (error: string) => ({ ok: false, error, stdout: '', stderr: '' })
 
   router.handle(GITLAB_MR_VIEW_CHANNEL, async (project: unknown, iid: unknown, repo: unknown) => {

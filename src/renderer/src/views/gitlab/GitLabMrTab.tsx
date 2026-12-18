@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { advancedFlag } from '../../../../shared/advanced'
 import { pipelineAwaitsChecks } from '../../../../shared/gitlab-mr'
 import type { GitLabMrComment, GitLabMrDetail, GitLabMrDiffFile, GitLabMrViewResult } from '../../../../shared/gitlab-mr'
+import type { GitLabMrPipeline } from '../../../../shared/gitlab-lists'
 import { useT } from '../../lib/i18n'
 import { useGitStore } from '../../stores/git'
 import { useGitLabTabLoadStore } from '../../stores/gitlab-tab-load'
@@ -9,6 +10,7 @@ import { openMrFileDiff } from '../../stores/mr-diff'
 import { projectKey, useSessionsStore } from '../../stores/sessions'
 import { tabId, useTabsStore, type ProjectTab } from '../../stores/tabs'
 import { GITLAB_TAB_FRESH_MS, readMr, readMrDiff, refreshPlan, writeMr, writeMrDiff } from './gitlab-tab-cache'
+import { PipelineStages } from './PipelineStages'
 
 const PIPELINE_STATUSES = new Set([
   'success',
@@ -50,11 +52,12 @@ function viewFields(result: GitLabMrViewResult): {
   comments: GitLabMrComment[]
   commentsError: string | null
   error: string | null
+  pipelines: GitLabMrPipeline[]
 } {
   if (!result.ok || result.detail === null) {
-    return { detail: null, comments: [], commentsError: null, error: result.error ?? 'glab failed' }
+    return { detail: null, comments: [], commentsError: null, error: result.error ?? 'glab failed', pipelines: [] }
   }
-  return { detail: result.detail, comments: result.comments, commentsError: result.commentsError, error: null }
+  return { detail: result.detail, comments: result.comments, commentsError: result.commentsError, error: null, pipelines: result.pipelines }
 }
 
 function showError(text: string | null, translate: (key: string) => string): string | null {
@@ -66,7 +69,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const t = useT()
   const iid = tab.iid
   const scope = `${tab.project.kind}\0${tab.project.dir}\0${tab.project.serverId ?? ''}\0${tab.repo ?? ''}\0${iid ?? ''}`
-  const [hydrated] = useState<{ scope: string; detail: GitLabMrDetail | null; comments: GitLabMrComment[]; commentsError: string | null; error: string | null } | null>(() => {
+  const [hydrated] = useState<{ scope: string; detail: GitLabMrDetail | null; comments: GitLabMrComment[]; commentsError: string | null; error: string | null; pipelines: GitLabMrPipeline[] } | null>(() => {
     const cached = readMr(scope, Date.now())
     return cached === null ? null : { scope, ...cached }
   })
@@ -75,6 +78,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const [comments, setComments] = useState<GitLabMrComment[]>(hydrated?.comments ?? [])
   const [commentsError, setCommentsError] = useState<string | null>(hydrated?.commentsError ?? null)
   const [error, setError] = useState<string | null>(hydrated?.error ?? null)
+  const [pipelines, setPipelines] = useState<GitLabMrPipeline[]>(hydrated?.pipelines ?? [])
   const [notice, setNotice] = useState<{ scope: string; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [draft, setDraft] = useState('')
@@ -104,6 +108,8 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const actionable = shownDetail !== null && shownDetail.state !== 'merged' && shownDetail.state !== 'closed'
   const shownComments = current ? comments : []
   const shownCommentsError = current ? showError(commentsError, t) : null
+  const shownPipelines = current ? pipelines : []
+  const widget = shownPipelines.find((pipeline) => pipeline.id === shownDetail?.pipelineId) ?? shownPipelines[0] ?? null
   const shownError = iid === undefined ? t('Invalid request.') : current ? showError(error, t) : null
   const banner = shownError !== null && shownError !== hiddenError ? shownError : null
   const shownNotice = notice !== null && notice.scope === scope ? notice.text : null
@@ -148,6 +154,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
       setComments(fields.comments)
       setCommentsError(fields.commentsError)
       setError(fields.error)
+      setPipelines(fields.pipelines)
       arm(GITLAB_TAB_FRESH_MS)
     }
     armRef.current = arm
@@ -184,6 +191,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
     setComments(fields.comments)
     setCommentsError(fields.commentsError)
     setError(fields.error)
+    setPipelines(fields.pipelines)
   }
 
   const reload = async (): Promise<void> => {
@@ -331,6 +339,14 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
     })
   }
 
+  const openPipelineTab = (id: number): void => {
+    useTabsStore.getState().openTab(tab.project, {
+      kind: 'gitlab-pipeline',
+      pipelineId: id,
+      ...(tab.repo !== undefined && tab.repo.length > 0 ? { repo: tab.repo } : {})
+    })
+  }
+
   const openWeb = (): void => {
     if (shownDetail === null || !httpUrl(shownDetail.webUrl)) return
     void window.piwright.shellOpenExternal(shownDetail.webUrl)
@@ -428,6 +444,37 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
           </div>
         )}
       </div>
+      {shownPipelines.length > 0 && (
+        <div className="gitlab-mr-pipelines" data-testid="gitlab-mr-pipelines">
+          {widget !== null && (
+            <div className="gitlab-mr-pipeline-widget" data-testid="gitlab-mr-pipeline-widget">
+              <div className="gitlab-mr-widget-line">
+                <span>{t('Pipeline')} #{widget.id}</span>
+                <span className={`gitlab-badge gitlab-badge-${statusClass(widget.status)}`}>{widget.status}</span>
+              </div>
+              <PipelineStages stages={widget.stages} named />
+            </div>
+          )}
+          <h3 className="gitlab-mr-comments-title">{t('Pipelines')}</h3>
+          {shownPipelines.map((pipeline) => (
+            <div
+              key={pipeline.id}
+              className="gitlab-mr-pipeline-row"
+              data-testid="gitlab-mr-pipeline-row"
+              onClick={() => openPipelineTab(pipeline.id)}
+            >
+              <span className="gitlab-id">#{pipeline.id}</span>
+              <span className={`gitlab-badge gitlab-badge-${statusClass(pipeline.status)}`}>{pipeline.status}</span>
+              <span className="gitlab-sha">{pipeline.sha}</span>
+              {pipeline.stages.length > 0 && (
+                <span className="gitlab-row-stages" onClick={(event) => event.stopPropagation()}>
+                  <PipelineStages stages={pipeline.stages} named={false} />
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
       {loading && <div className="panel-hint">{t('loading…')}</div>}
       {autoMergePending && (
         <div className="panel-hint" data-testid="gitlab-mr-auto-merge-hint">

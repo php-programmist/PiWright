@@ -40,7 +40,6 @@ async function enrichPipelineStatuses(
   items: GitLabMergeRequestRow[]
 ): Promise<void> {
   if (items.length === 0) return
-  if (items.some((item) => item.pipelineStatus !== null)) return
   let path = mrProjectPath(rawList)
   if (path === null) {
     const repoView = await gitlab.runJson<unknown>(project, repo, ['repo', 'view'])

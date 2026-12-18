@@ -1,4 +1,5 @@
 import type { GitLabCiPipeline } from '../../../../shared/gitlab-ci'
+import type { GitLabMrPipeline } from '../../../../shared/gitlab-lists'
 import type { GitLabMrComment, GitLabMrDetail, GitLabMrDiffFile } from '../../../../shared/gitlab-mr'
 
 export const GITLAB_TAB_FRESH_MS = 60_000
@@ -8,6 +9,7 @@ export interface MrCacheValue {
   comments: GitLabMrComment[]
   commentsError: string | null
   error: string | null
+  pipelines: GitLabMrPipeline[]
 }
 
 export interface PipelineCacheValue {

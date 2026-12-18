@@ -6484,6 +6484,118 @@ tr.md-flash > th {
   background: var(--hover);
 }
 
+.gitlab-mr-row {
+  flex-wrap: wrap;
+}
+
+.gitlab-stages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
+}
+
+.gitlab-stage-hit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  background: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.gitlab-row-stages,
+.gitlab-row-stages .gitlab-stages {
+  display: contents;
+}
+
+.gitlab-stage-dot {
+  width: 14px;
+  height: 14px;
+  border: none;
+  border-radius: 50%;
+  padding: 0;
+  flex: none;
+  cursor: pointer;
+}
+
+.gitlab-stage-dot.gitlab-badge-success { background: var(--green); }
+.gitlab-stage-dot.gitlab-badge-failed,
+.gitlab-stage-dot.gitlab-badge-canceled,
+.gitlab-stage-dot.gitlab-badge-cancelled,
+.gitlab-stage-dot.gitlab-badge-canceling { background: var(--red); }
+.gitlab-stage-dot.gitlab-badge-running,
+.gitlab-stage-dot.gitlab-badge-pending,
+.gitlab-stage-dot.gitlab-badge-created,
+.gitlab-stage-dot.gitlab-badge-preparing,
+.gitlab-stage-dot.gitlab-badge-scheduled,
+.gitlab-stage-dot.gitlab-badge-waiting-for-resource,
+.gitlab-stage-dot.gitlab-badge-manual { background: var(--yellow); }
+.gitlab-stage-dot.gitlab-badge-skipped,
+.gitlab-stage-dot.gitlab-badge-unknown { background: var(--text-dim); }
+
+.gitlab-stage-jobs {
+  flex: 1 0 100%;
+  order: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 14px;
+  color: var(--text-dim);
+  font-size: 12px;
+  min-width: 0;
+}
+
+.gitlab-stage-job {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gitlab-stage-job-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.gitlab-mr-pipelines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.gitlab-mr-widget-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gitlab-mr-pipeline-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 4px 8px;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.gitlab-mr-pipeline-row:hover {
+  background: var(--hover);
+}
+
 .gitlab-id,
 .gitlab-sha,
 .gitlab-branches {

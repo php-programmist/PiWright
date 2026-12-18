@@ -5,6 +5,7 @@ import { useGitLabStore } from '../../stores/gitlab'
 import { persistPanel } from '../../stores/panels-prefs'
 import { useTabsStore, useCenterProject } from '../../stores/tabs'
 import { useT } from '../../lib/i18n'
+import { PipelineStages } from './PipelineStages'
 
 const PIPELINE_STATUSES = new Set([
   'success',
@@ -193,16 +194,34 @@ export function GitLabPanel(): React.JSX.Element {
           )}
           {segment === 'mrs'
             ? mrs.map((row) => (
-                <button key={row.iid} type="button" className="gitlab-row" data-testid="gitlab-mr-row" onClick={() => openMr(row)}>
+                <div
+                  key={row.iid}
+                  className="gitlab-row gitlab-mr-row"
+                  data-testid="gitlab-mr-row"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => openMr(row)}
+                  onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) return
+                    if (event.key !== 'Enter' && event.key !== ' ') return
+                    event.preventDefault()
+                    openMr(row)
+                  }}
+                >
                   <span className="gitlab-id">!{row.iid}</span>
                   <span className="gitlab-title">{row.title}</span>
                   <span className="gitlab-branches">
                     {row.sourceBranch} → {row.targetBranch}
                   </span>
+                  {row.stages.length > 0 && (
+                    <span className="gitlab-row-stages" onClick={(event) => event.stopPropagation()}>
+                      <PipelineStages stages={row.stages} named={false} />
+                    </span>
+                  )}
                   {row.pipelineStatus !== null && (
                     <span className={`gitlab-badge gitlab-badge-${statusClass(row.pipelineStatus)}`}>{row.pipelineStatus}</span>
                   )}
-                </button>
+                </div>
               ))
             : pipelines.map((row) => (
                 <button key={row.id} type="button" className="gitlab-row" data-testid="gitlab-pipeline-row" onClick={() => openPipeline(row)}>

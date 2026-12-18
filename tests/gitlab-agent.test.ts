@@ -67,7 +67,7 @@ describe('gitlab agent tools', () => {
     const rows = await gitlabAgentCall(listed.gitlab, project, { action: 'mr_list' })
     expect(rows).toEqual({
       ok: true,
-      items: [{ iid: 2, title: 'T', sourceBranch: 'a', targetBranch: 'main', pipelineStatus: null, pipelineId: null }]
+      items: [{ iid: 2, title: 'T', sourceBranch: 'a', targetBranch: 'main', pipelineStatus: null, pipelineId: null, stages: [] }]
     })
     expect(listed.calls[0]?.slice(0, 2)).toEqual(['mr', 'list'])
 

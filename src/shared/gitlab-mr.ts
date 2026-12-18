@@ -1,3 +1,5 @@
+import type { GitLabMrPipeline } from './gitlab-lists'
+
 /** One merge request (`glab mr view -F json`) and its notes (`glab mr note list -F json`). */
 
 export interface GitLabMrDetail {
@@ -30,6 +32,7 @@ export interface GitLabMrViewResult {
   comments: GitLabMrComment[]
   error: string | null
   commentsError: string | null
+  pipelines: GitLabMrPipeline[]
 }
 
 export interface GitLabMrMergeOptions {
