@@ -6815,6 +6815,23 @@ tr.md-flash > th {
 }
 
 .gitlab-job-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border-radius: 4px;
+  font-size: 13px;
+  padding: 4px 6px;
+}
+
+.gitlab-job-row:hover,
+.gitlab-job-row.active {
+  background: var(--hover);
+}
+
+.gitlab-job-main {
+  flex: 1;
+  min-width: 0;
   display: grid;
   grid-template-columns: minmax(72px, 140px) minmax(0, 1fr) auto;
   gap: 8px;
@@ -6823,17 +6840,42 @@ tr.md-flash > th {
   text-align: left;
   background: transparent;
   border: none;
-  border-radius: 4px;
-  color: var(--text);
+  color: inherit;
   font: inherit;
-  font-size: 13px;
-  padding: 4px 6px;
+  padding: 0;
   cursor: pointer;
 }
 
-.gitlab-job-row:hover,
-.gitlab-job-row.active {
+.gitlab-job-action-slot {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gitlab-job-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.gitlab-job-action:hover:not(:disabled) {
   background: var(--hover);
+}
+
+.gitlab-job-action:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 
 .gitlab-job-name {

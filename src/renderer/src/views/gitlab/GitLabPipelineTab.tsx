@@ -199,18 +199,19 @@ export function GitLabPipelineTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
     armRef.current(GITLAB_TAB_FRESH_MS)
   }
 
-  const runJobAction = async (kind: 'retry' | 'cancel-job' | 'trigger'): Promise<void> => {
-    if (pipelineId === undefined || selected === null || busy) return
+  const runJobAction = async (kind: 'retry' | 'cancel-job' | 'trigger', jobId?: number): Promise<void> => {
+    const id = jobId ?? selected
+    if (pipelineId === undefined || id === null || busy) return
     setBusy(true)
     setError(null)
     setNotice(null)
     setConfirm(null)
     const result =
       kind === 'retry'
-        ? await window.piwright.gitlabCiRetry(tab.project, selected, tab.repo)
+        ? await window.piwright.gitlabCiRetry(tab.project, id, tab.repo)
         : kind === 'cancel-job'
-          ? await window.piwright.gitlabCiCancelJob(tab.project, selected, tab.repo)
-          : await window.piwright.gitlabCiTrigger(tab.project, selected, tab.repo)
+          ? await window.piwright.gitlabCiCancelJob(tab.project, id, tab.repo)
+          : await window.piwright.gitlabCiTrigger(tab.project, id, tab.repo)
     if (!alive.current) return
     setBusy(false)
     if (!result.ok) {
@@ -292,17 +293,11 @@ export function GitLabPipelineTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
         )}
         <div className="gitlab-mr-actions">
           <div className="gitlab-mr-actions-main">
-            <button type="button" data-testid="gitlab-job-retry" disabled={jobActionsDisabled} onClick={() => void runJobAction('retry')}>
-              {t('Retry')}
-            </button>
             {shown !== null && httpUrl(shown.webUrl) && (
               <button type="button" data-testid="gitlab-pipeline-web" onClick={openWeb}>
                 {t('Open in browser')}
               </button>
             )}
-            <button type="button" data-testid="gitlab-job-trigger" disabled={jobActionsDisabled} onClick={() => void runJobAction('trigger')}>
-              {t('Trigger')}
-            </button>
             <button type="button" data-testid="gitlab-job-artifacts" disabled={jobActionsDisabled} onClick={() => void runArtifacts()}>
               {t('Download artifacts')}
             </button>
@@ -339,21 +334,64 @@ export function GitLabPipelineTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
       )}
       {shown !== null && shown.jobs.length > 0 && (
         <ul className="gitlab-job-list" data-testid="gitlab-job-list">
-          {shown.jobs.map((job) => (
-            <li key={job.id}>
-              <button
-                type="button"
-                className={job.id === selected ? 'gitlab-job-row active' : 'gitlab-job-row'}
-                data-testid="gitlab-job-row"
-                aria-pressed={job.id === selected}
-                onClick={() => setSelected(job.id)}
-              >
-                <span>{job.stage}</span>
-                <span className="gitlab-job-name">{job.name}</span>
-                <span className={`gitlab-badge gitlab-badge-${statusClass(job.status)}`}>{job.status}</span>
-              </button>
-            </li>
-          ))}
+          {shown.jobs.map((job) => {
+            const retryable = job.status === 'success' || job.status === 'failed' || job.status === 'canceled' || job.status === 'cancelled'
+            const manual = job.status === 'manual'
+            return (
+              <li key={job.id} className={job.id === selected ? 'gitlab-job-row active' : 'gitlab-job-row'}>
+                <button
+                  type="button"
+                  className="gitlab-job-main"
+                  data-testid="gitlab-job-row"
+                  aria-pressed={job.id === selected}
+                  onClick={() => setSelected(job.id)}
+                >
+                  <span>{job.stage}</span>
+                  <span className="gitlab-job-name">{job.name}</span>
+                  <span className={`gitlab-badge gitlab-badge-${statusClass(job.status)}`}>{job.status}</span>
+                </button>
+                <span className="gitlab-job-action-slot">
+                  {retryable && (
+                    <button
+                      type="button"
+                      className="gitlab-job-action"
+                      data-testid="gitlab-job-retry"
+                      title={t('Retry')}
+                      aria-label={t('Retry')}
+                      disabled={busy}
+                      onClick={() => {
+                        setSelected(job.id)
+                        void runJobAction('retry', job.id)
+                      }}
+                    >
+                      <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+                        <path fill="currentColor" fillRule="evenodd" d="M8 3a5 5 0 1 0 4.546 2.914.5.5 0 0 1 .908-.417A6 6 0 1 1 8 2z" />
+                        <path fill="currentColor" d="M8 4.466V.534a.25.25 0 0 1 .41-.192l2.36 1.966c.12.1.12.284 0 .384L8.41 4.658A.25.25 0 0 1 8 4.466" />
+                      </svg>
+                    </button>
+                  )}
+                  {manual && (
+                    <button
+                      type="button"
+                      className="gitlab-job-action"
+                      data-testid="gitlab-job-trigger"
+                      title={t('Trigger')}
+                      aria-label={t('Trigger')}
+                      disabled={busy}
+                      onClick={() => {
+                        setSelected(job.id)
+                        void runJobAction('trigger', job.id)
+                      }}
+                    >
+                      <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M4.5 2.8v10.4L13 8z" fill="currentColor" />
+                      </svg>
+                    </button>
+                  )}
+                </span>
+              </li>
+            )
+          })}
         </ul>
       )}
       {notice !== null && (
