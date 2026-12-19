@@ -128,7 +128,7 @@ export function App(): React.JSX.Element {
     }
   }, [])
 
-  // Windows: нативное меню скрыто, акселераторы не доходят — Ctrl+, и Ctrl+Shift+S обрабатывает renderer.
+  // hide_menu drops native accelerators, so the page handles the two shortcuts.
   useEffect(() => {
     if (window.piwright.platform !== 'win32') return
     const onKeyDown = (event: KeyboardEvent): void => {

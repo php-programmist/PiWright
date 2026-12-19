@@ -60,6 +60,10 @@ fn picked_path(picked: Option<FilePath>) -> Result<Option<String>, String> {
     }
 }
 
+fn normal_frame(window: &tauri::WebviewWindow) -> bool {
+    !window.is_maximized().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
+}
+
 fn persist(geometry: &Mutex<WindowState>) {
     let state = geometry.lock().expect("geometry lock").clone();
     let _ = save(&state, &user_data_dir().join(STATE_FILE));
@@ -182,7 +186,7 @@ fn main() {
             let tracked_window = window.clone();
             window.on_window_event(move |event| match event {
                 WindowEvent::Moved(position) => {
-                    if tracked_window.is_maximized().unwrap_or(false) {
+                    if !normal_frame(&tracked_window) {
                         return;
                     }
                     let scale = tracked_window.scale_factor().unwrap_or(1.0);
@@ -191,7 +195,7 @@ fn main() {
                     state.y = Some((position.y as f64 / scale).round() as i32);
                 }
                 WindowEvent::Resized(size) => {
-                    if tracked_window.is_maximized().unwrap_or(false) {
+                    if !normal_frame(&tracked_window) || size.width == 0 || size.height == 0 {
                         return;
                     }
                     let scale = tracked_window.scale_factor().unwrap_or(1.0);
@@ -200,10 +204,24 @@ fn main() {
                     state.height = (size.height as f64 / scale).round() as i32;
                 }
                 WindowEvent::CloseRequested { .. } => {
-                    tracked
-                        .lock()
-                        .expect("geometry lock")
-                        .maximized = tracked_window.is_maximized().unwrap_or(false);
+                    let maximized = tracked_window.is_maximized().unwrap_or(false);
+                    if !maximized && normal_frame(&tracked_window) {
+                        let scale = tracked_window.scale_factor().unwrap_or(1.0);
+                        let mut state = tracked.lock().expect("geometry lock");
+                        if let Ok(position) = tracked_window.outer_position() {
+                            state.x = Some((position.x as f64 / scale).round() as i32);
+                            state.y = Some((position.y as f64 / scale).round() as i32);
+                        }
+                        if let Ok(size) = tracked_window.inner_size() {
+                            if size.width > 0 && size.height > 0 {
+                                state.width = (size.width as f64 / scale).round() as i32;
+                                state.height = (size.height as f64 / scale).round() as i32;
+                            }
+                        }
+                        state.maximized = false;
+                    } else {
+                        tracked.lock().expect("geometry lock").maximized = maximized;
+                    }
                     persist(&tracked);
                 }
                 _ => {}
