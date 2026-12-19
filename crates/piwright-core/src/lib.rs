@@ -3,6 +3,7 @@
 use tokio::runtime::Builder;
 
 pub mod models;
+pub mod pi;
 pub mod rpc;
 pub mod secrets;
 pub mod settings;
@@ -12,7 +13,7 @@ pub mod window_state;
 pub use rpc::{platform, RpcServer, ServerFrame, RPC_MAX_MESSAGE_BYTES};
 pub use shell::{run_save_dialog, ShellHost};
 pub use window_state::{
-    load, sanitize, save, user_data_dir, user_data_dir_from, WorkArea, WindowState, STATE_FILE,
+    load, sanitize, save, user_data_dir, user_data_dir_from, WindowState, WorkArea, STATE_FILE,
 };
 
 pub fn boot_marker() -> &'static str {
