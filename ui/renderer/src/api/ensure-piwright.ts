@@ -1,7 +1,9 @@
 /** Выбор транспорта при старте renderer'а: window.piwright от preload (Electron) или
- *  WS-клиент `/rpc` (веб-режим). В WS-режиме собранный API присваивается window.piwright —
- *  весь код renderer'а остаётся транспорт-слепым; нативные диалоги заменяются браузерными
- *  (web-overrides), маркер __piwrightWeb читает api/web.ts. */
+ *  WS-клиент `/rpc` (веб-режим). URL — инъецированный `window.__piwrightRpc` (десктоп,
+ *  секрет в query) либо same-origin `${ws|wss}://${location.host}/rpc` (headless).
+ *  В WS-режиме собранный API присваивается window.piwright — весь код renderer'а остаётся
+ *  транспорт-слепым; нативные диалоги заменяются браузерными (web-overrides), маркер
+ *  __piwrightWeb читает api/web.ts. */
 import { createPiWrightApi } from '../../../shared/piwright-api'
 import { connectWsRpc } from './ws-rpc'
 import { withWebOverrides } from './web-overrides'
@@ -10,9 +12,15 @@ export type TransportKind = 'preload' | 'ws'
 
 export async function ensurePiWrightApi(): Promise<TransportKind> {
   if (window.piwright !== undefined) return 'preload'
-  const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
-  const connection = await connectWsRpc(`${scheme}://${location.host}/rpc`)
+  const injected = window.__piwrightRpc
+  const url = typeof injected === 'string' && injected.length > 0
+    ? injected
+    : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/rpc`
+  const connection = await connectWsRpc(url)
   window.__piwrightWeb = true
-  window.piwright = withWebOverrides(createPiWrightApi(connection.transport, connection.platform))
+  const api = withWebOverrides(createPiWrightApi(connection.transport, connection.platform))
+  window.piwright = api
+  const pong = await api.ping()
+  if (pong !== 'pong') throw new Error(`Unexpected ping response: ${String(pong)}`)
   return 'ws'
 }

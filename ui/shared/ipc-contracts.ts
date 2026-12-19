@@ -1621,6 +1621,8 @@ export interface PiWrightApi {
   /** Агрегаты токенов по всем проектам за выбранное окно. */
   statsQuery(query: StatsQuery): Promise<StatsResult>
   appVersion(): Promise<string>
+  /** Живость транспорта RPC: резолвится строкой 'pong'. */
+  ping(): Promise<string>
   /** История изменений с фида GitHub Releases (кэш в userData на случай офлайна). */
   changelog(): Promise<ChangelogResult>
   /** Обнаружение обновления: сравнение версии прошлого запуска с текущей. */
@@ -2040,6 +2042,7 @@ export interface PiWrightApi {
   onTermExit(cb: (message: TermExitMessage) => void): () => void
 }
 
+export const PING_CHANNEL = 'ping'
 export const SETTINGS_GET_CHANNEL = 'settings:get'
 export const SETTINGS_SET_CHANNEL = 'settings:set'
 export const SETTINGS_REVEAL_CHANNEL = 'settings:reveal'

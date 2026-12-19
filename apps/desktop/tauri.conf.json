@@ -16,15 +16,7 @@
     "frontendDist": "../../ui/dist"
   },
   "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "PiWright",
-        "width": 1200,
-        "height": 800,
-        "focus": false
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }

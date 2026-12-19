@@ -1,0 +1,215 @@
+use std::net::SocketAddr;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::Value;
+use tokio::net::{TcpListener as TokioListener, TcpStream};
+use tokio::runtime::Builder;
+use tokio::sync::broadcast;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{accept_hdr_async_with_config, WebSocketStream};
+
+use super::{frames::ServerFrame, platform, RPC_MAX_MESSAGE_BYTES};
+
+const EVENT_BUFFER: usize = 256;
+const PING_CHANNEL: &str = "ping";
+const NOT_PORTED: &str = "not_ported";
+const MALFORMED: &str = "Malformed request";
+
+pub struct RpcServer {
+    #[allow(dead_code)]
+    runtime: tokio::runtime::Runtime,
+    local_addr: SocketAddr,
+    secret: String,
+    events: broadcast::Sender<ServerFrame>,
+}
+
+impl RpcServer {
+    pub fn start() -> Result<Self, std::io::Error> {
+        let runtime = Builder::new_multi_thread().enable_all().build()?;
+        let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        std_listener.set_nonblocking(true)?;
+        let local_addr = std_listener.local_addr()?;
+        let listener = {
+            let _guard = runtime.enter();
+            TokioListener::from_std(std_listener)?
+        };
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).expect("system RNG unavailable");
+        let secret = hex(&bytes);
+        let (events, _) = broadcast::channel(EVENT_BUFFER);
+        let hello = ServerFrame::Hello {
+            platform: platform(),
+            version: env!("CARGO_PKG_VERSION"),
+        };
+        runtime.spawn(accept_loop(listener, events.clone(), secret.clone(), hello));
+        Ok(Self { runtime, local_addr, secret, events })
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    pub fn secret(&self) -> &str {
+        &self.secret
+    }
+
+    pub fn client_url(&self) -> String {
+        format!("ws://127.0.0.1:{}/rpc?s={}", self.local_addr.port(), self.secret)
+    }
+
+    pub fn bootstrap_script(&self) -> String {
+        format!("window.__piwrightRpc={}", serde_json::to_string(&self.client_url()).expect("url serializes"))
+    }
+
+    pub fn emit(&self, channel: &str, value: Value) {
+        let _ = self.events.send(ServerFrame::Event { channel: channel.to_string(), value });
+    }
+}
+
+async fn accept_loop(
+    listener: TokioListener,
+    events: broadcast::Sender<ServerFrame>,
+    secret: String,
+    hello: ServerFrame,
+) {
+    let config = WebSocketConfig::default()
+        .max_message_size(Some(RPC_MAX_MESSAGE_BYTES))
+        .max_frame_size(Some(RPC_MAX_MESSAGE_BYTES));
+    loop {
+        let (stream, _) = match listener.accept().await {
+            Ok(pair) => pair,
+            Err(_) => return,
+        };
+        let events = events.clone();
+        let secret = secret.clone();
+        let hello = hello.clone();
+        tokio::spawn(async move {
+            let socket = accept_hdr_async_with_config(
+                stream,
+                move |req: &Request, resp: Response| {
+                    if authenticated(req, &secret) {
+                        Ok(resp)
+                    } else {
+                        let mut reject = ErrorResponse::new(None);
+                        *reject.status_mut() = 401u16.try_into().expect("valid status");
+                        Err(reject)
+                    }
+                },
+                Some(config),
+            )
+            .await;
+            if let Ok(socket) = socket {
+                handle_socket(socket, events.subscribe(), hello).await;
+            }
+        });
+    }
+}
+
+async fn handle_socket(
+    mut socket: WebSocketStream<TcpStream>,
+    mut events: broadcast::Receiver<ServerFrame>,
+    hello: ServerFrame,
+) {
+    if send_frame(&mut socket, &hello).await.is_err() {
+        return;
+    }
+    loop {
+        tokio::select! {
+            incoming = socket.next() => {
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        if send_frame(&mut socket, &reply(text.as_str())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+            event = events.recv() => {
+                match event {
+                    Ok(frame) => {
+                        if send_frame(&mut socket, &frame).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    }
+}
+
+fn reply(text: &str) -> ServerFrame {
+    let frame = match serde_json::from_str::<super::frames::ClientFrame>(text) {
+        Ok(frame) => frame,
+        Err(_) => return ServerFrame::Error { error: MALFORMED.to_string() },
+    };
+    if frame.t != "invoke" {
+        return ServerFrame::Error { error: MALFORMED.to_string() };
+    }
+    match frame.channel.as_str() {
+        PING_CHANNEL => ServerFrame::Result {
+            id: frame.id,
+            ok: true,
+            value: Some(Value::String("pong".to_string())),
+            error: None,
+        },
+        _ => ServerFrame::Result {
+            id: frame.id,
+            ok: false,
+            value: None,
+            error: Some(NOT_PORTED.to_string()),
+        },
+    }
+}
+
+async fn send_frame(
+    socket: &mut WebSocketStream<TcpStream>,
+    frame: &ServerFrame,
+) -> Result<(), tokio_tungstenite::tungstenite::Error> {
+    let text = serde_json::to_string(frame).expect("frame serializes");
+    socket.send(Message::text(text)).await?;
+    socket.flush().await
+}
+
+fn authenticated(req: &Request, secret: &str) -> bool {
+    if req.uri().path() != "/rpc" {
+        return false;
+    }
+    match req.uri().query() {
+        Some(query) => query_secret(query).is_some_and(|candidate| secrets_equal(candidate, secret)),
+        None => false,
+    }
+}
+
+fn query_secret(query: &str) -> Option<&str> {
+    for pair in query.split('&') {
+        if let Some((key, value)) = pair.split_once('=') {
+            if key == "s" {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+fn secrets_equal(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
