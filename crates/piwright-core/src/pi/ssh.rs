@@ -169,12 +169,11 @@ impl PiIo for SshIo {
     }
 }
 
-pub async fn ssh_exec(
+pub async fn connect_and_auth(
     server: &SshServer,
     auth: Auth,
     known_hosts_path: &Path,
-    command: &str,
-) -> Result<SshIo, String> {
+) -> Result<client::Handle<HostKeyHandler>, String> {
     let handler = HostKeyHandler {
         known: KnownHosts::new(known_hosts_path.to_path_buf()),
         host: server.host.clone(),
@@ -216,6 +215,16 @@ pub async fn ssh_exec(
             }
         }
     }
+    Ok(handle)
+}
+
+pub async fn ssh_exec(
+    server: &SshServer,
+    auth: Auth,
+    known_hosts_path: &Path,
+    command: &str,
+) -> Result<SshIo, String> {
+    let handle = connect_and_auth(server, auth, known_hosts_path).await?;
     let mut channel = handle
         .channel_open_session()
         .await

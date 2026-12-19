@@ -21,6 +21,7 @@ use crate::secrets;
 use crate::sessions::SessionHub;
 use crate::settings;
 use crate::shell::ShellHost;
+use crate::terminal::TerminalHub;
 use crate::window_state::user_data_dir;
 
 const EVENT_BUFFER: usize = 256;
@@ -70,6 +71,7 @@ impl RpcServer {
         let clients = Arc::new(AtomicU64::new(0));
         let hub = Arc::new(SessionHub::new(events.clone(), clients.clone()));
         let files = Arc::new(FileHub::new(events.clone()));
+        let terminal = Arc::new(TerminalHub::new(events.clone()));
         let upstream = Arc::new(std::sync::Mutex::new(None));
         let next_upstream_id = Arc::new(AtomicU64::new(0));
         runtime.spawn(accept_loop(
@@ -80,6 +82,7 @@ impl RpcServer {
             shell.clone(),
             hub,
             files.clone(),
+            terminal.clone(),
             clients,
             upstream.clone(),
             next_upstream_id,
@@ -147,6 +150,7 @@ async fn accept_loop(
     shell: ShellSlot,
     hub: Arc<SessionHub>,
     files: Arc<FileHub>,
+    terminal: Arc<TerminalHub>,
     clients: Arc<AtomicU64>,
     upstream: UpstreamSlot,
     next_upstream_id: Arc<AtomicU64>,
@@ -165,6 +169,7 @@ async fn accept_loop(
         let shell = shell.clone();
         let hub = hub.clone();
         let files = files.clone();
+        let terminal = terminal.clone();
         let clients = clients.clone();
         let upstream = upstream.clone();
         let next_upstream_id = next_upstream_id.clone();
@@ -185,7 +190,7 @@ async fn accept_loop(
             )
             .await;
             if let Ok(socket) = socket {
-                handle_socket(socket, events.subscribe(), hello, shell, hub, files, upstream, next_upstream_id).await;
+                handle_socket(socket, events.subscribe(), hello, shell, hub, files, terminal, upstream, next_upstream_id).await;
             }
             clients.fetch_sub(1, Ordering::SeqCst);
         });
@@ -199,6 +204,7 @@ async fn handle_socket(
     shell: ShellSlot,
     hub: Arc<SessionHub>,
     files: Arc<FileHub>,
+    terminal: Arc<TerminalHub>,
     upstream: UpstreamSlot,
     next_upstream_id: Arc<AtomicU64>,
 ) {
@@ -214,6 +220,9 @@ async fn handle_socket(
                         let reply = match frame {
                             Ok(frame) if is_session_channel(&frame.channel) => {
                                 session_frame(&frame, &hub, &upstream, &next_upstream_id).await
+                            }
+                            Ok(frame) if frame.channel.starts_with("term:") => {
+                                crate::terminal::invoke(&frame, terminal.clone()).await
                             }
                             Ok(_) => reply(text.as_str(), &shell, &files),
                             Err(_) => ServerFrame::Error { error: MALFORMED.to_string() },

@@ -217,6 +217,17 @@ pub fn ssh_set_secret(server_id: &str, patch: &Map<String, Value>) -> Result<(),
     Ok(())
 }
 
+pub fn ssh_secret(server_id: &str, field: &str) -> Option<String> {
+    if field != "password" && field != "keyPassphrase" {
+        return None;
+    }
+    let servers = read_ssh_servers();
+    let stored = servers.get(server_id)?.get(field)?.as_str()?;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(stored).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    decrypt(&text).ok()
+}
+
 pub fn ssh_secret_status(server_id: &str) -> (bool, bool) {
     match read_ssh_servers().get(server_id).and_then(Value::as_object) {
         Some(entry) => (

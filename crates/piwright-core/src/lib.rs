@@ -11,6 +11,7 @@ pub mod secrets;
 pub(crate) mod sessions;
 pub mod settings;
 pub mod shell;
+pub mod terminal;
 pub mod window_state;
 
 pub use rpc::{platform, RpcServer, ServerFrame, RPC_MAX_MESSAGE_BYTES};
