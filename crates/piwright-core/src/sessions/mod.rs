@@ -1,0 +1,593 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+use crate::rpc::frames::ServerFrame;
+use crate::settings;
+
+const HANDSHAKE: [&str; 6] = [
+    "get_state",
+    "get_available_models",
+    "get_commands",
+    "get_session_stats",
+    "get_available_thinking_levels",
+    "get_state",
+];
+const STATE_STARTING: u8 = 0;
+const STATE_READY: u8 = 1;
+const STATE_STREAMING: u8 = 2;
+const STATE_IDLE: u8 = 3;
+const STATE_DISCONNECTED: u8 = 4;
+const OUTBOUND_BUFFER: usize = 64;
+
+type Sessions = Arc<Mutex<HashMap<String, Arc<Session>>>>;
+
+pub struct SessionHub {
+    events: broadcast::Sender<ServerFrame>,
+    clients: Arc<AtomicU64>,
+    sessions: Sessions,
+}
+
+struct Session {
+    host_id: String,
+    project: Value,
+    child: Mutex<Option<Child>>,
+    outbound: mpsc::Sender<Value>,
+    next_id: AtomicU64,
+    pending: Mutex<HashMap<u64, oneshot::Sender<Value>>>,
+    state: AtomicU8,
+    own_prompt: AtomicBool,
+    turn_ended: AtomicBool,
+    streaming: AtomicBool,
+    meta: Mutex<Meta>,
+}
+
+struct Meta {
+    title: String,
+    model: Option<String>,
+    session_id: Option<String>,
+    session_file: Option<String>,
+    thinking_level: Option<String>,
+    thinking_levels: Vec<String>,
+    models: Vec<Value>,
+}
+
+impl SessionHub {
+    pub fn new(events: broadcast::Sender<ServerFrame>, clients: Arc<AtomicU64>) -> Self {
+        Self {
+            events,
+            clients,
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub async fn new_session(&self, project: Value) -> Result<String, String> {
+        self.spawn(project, None, None).await
+    }
+
+    pub async fn open_session(
+        &self,
+        project: Value,
+        session_file: &str,
+        title: Option<&str>,
+    ) -> Result<String, String> {
+        if let Some(entry) = self.find_by_file(session_file).await {
+            if let Some(title) = title.filter(|title| !title.is_empty()) {
+                entry.meta.lock().expect("meta lock").title = title.to_string();
+            }
+            self.replay(&entry).await;
+            return Ok(entry.host_id.clone());
+        }
+        self.spawn(project, Some(session_file), title).await
+    }
+
+    pub async fn list_sessions(&self) -> Value {
+        let entries: Vec<Arc<Session>> = self.sessions.lock().expect("sessions lock").values().cloned().collect();
+        let mut active = Vec::new();
+        for entry in entries {
+            active.push(entry.status_json().await);
+        }
+        json!({ "active": active })
+    }
+
+    pub async fn prompt(&self, host_id: &str, text: &str, behavior: Option<&str>) -> Result<Value, String> {
+        let entry = self.entry(host_id).await.ok_or_else(|| "unknown host".to_string())?;
+        let command = if entry.streaming.load(Ordering::SeqCst) {
+            match behavior {
+                Some("steer") => "steer",
+                Some("followUp") => "follow_up",
+                _ => "prompt",
+            }
+        } else {
+            "prompt"
+        };
+        if command == "prompt" {
+            entry.own_prompt.store(true, Ordering::SeqCst);
+        }
+        self.call(&entry, command, Some(&json!({ "message": text }))).await?;
+        Ok(json!({ "ok": true, "error": null }))
+    }
+
+    pub async fn abort(&self, host_id: &str) -> Result<Value, String> {
+        let entry = self.entry(host_id).await.ok_or_else(|| "unknown host".to_string())?;
+        self.call(&entry, "clear_queue", None).await?;
+        self.call(&entry, "abort", None).await?;
+        Ok(json!({ "ok": true, "error": null }))
+    }
+
+    pub async fn daemon_status(&self) -> Value {
+        let background = self.clients.load(Ordering::SeqCst) == 0;
+        let entries: Vec<Arc<Session>> = self.sessions.lock().expect("sessions lock").values().cloned().collect();
+        let mut list = Vec::new();
+        if background {
+            for entry in entries {
+                list.push(entry.bg_json().await);
+            }
+        }
+        json!({
+            "alive": true,
+            "background": list.len(),
+            "skew": null,
+            "sessions": list
+        })
+    }
+
+    pub async fn stop_background(&self) -> usize {
+        if self.clients.load(Ordering::SeqCst) > 0 {
+            return 0;
+        }
+        let mut stopped = 0;
+        let entries: Vec<Arc<Session>> = self.sessions.lock().expect("sessions lock").values().cloned().collect();
+        for entry in entries {
+            if let Some(mut child) = entry.child.lock().expect("child lock").take() {
+                if child.start_kill().is_ok() {
+                    stopped += 1;
+                }
+            }
+        }
+        stopped
+    }
+
+    async fn entry(&self, host_id: &str) -> Option<Arc<Session>> {
+        self.sessions.lock().expect("sessions lock").get(host_id).cloned()
+    }
+
+    async fn find_by_file(&self, session_file: &str) -> Option<Arc<Session>> {
+        let sessions = self.sessions.lock().expect("sessions lock");
+        for entry in sessions.values() {
+            let meta = entry.meta.lock().expect("meta lock");
+            if meta.session_file.as_deref() == Some(session_file) {
+                return Some(entry.clone());
+            }
+        }
+        None
+    }
+
+    async fn spawn(
+        &self,
+        project: Value,
+        session_file: Option<&str>,
+        title: Option<&str>,
+    ) -> Result<String, String> {
+        let program = pi_program()?;
+        let dir = project
+            .get("dir")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "invalid project".to_string())?;
+        let mut command = Command::new(&program);
+        command.args(pi_args());
+        if let Some(file) = session_file {
+            command.arg("--session").arg(file);
+        }
+        command
+            .current_dir(dir)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true);
+        let mut child = command.spawn().map_err(|error| error.to_string())?;
+        let stdin = child.stdin.take().ok_or_else(|| "pi stdin is not a pipe".to_string())?;
+        let stdout = child.stdout.take().ok_or_else(|| "pi stdout is not a pipe".to_string())?;
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).expect("system RNG unavailable");
+        let host_id = hex(&bytes);
+        let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_BUFFER);
+        let entry = Arc::new(Session {
+            host_id: host_id.clone(),
+            project: project.clone(),
+            child: Mutex::new(Some(child)),
+            outbound: outbound_tx,
+            next_id: AtomicU64::new(0),
+            pending: Mutex::new(HashMap::new()),
+            state: AtomicU8::new(STATE_STARTING),
+            own_prompt: AtomicBool::new(false),
+            turn_ended: AtomicBool::new(false),
+            streaming: AtomicBool::new(false),
+            meta: Mutex::new(Meta {
+                title: title.unwrap_or("New Chat").to_string(),
+                model: None,
+                session_id: None,
+                session_file: session_file.map(str::to_string),
+                thinking_level: None,
+                thinking_levels: Vec::new(),
+                models: Vec::new(),
+            }),
+        });
+        self.sessions.lock().expect("sessions lock").insert(host_id.clone(), entry.clone());
+        tokio::spawn(writer_task(stdin, outbound_rx));
+        tokio::spawn(reader_task(entry.clone(), stdout, self.events.clone(), self.sessions.clone()));
+        self.emit_status(&entry).await;
+        if let Err(error) = self.handshake(&entry).await {
+            self.remove(&entry).await;
+            return Err(error);
+        }
+        entry.state.store(STATE_READY, Ordering::SeqCst);
+        self.emit_status(&entry).await;
+        if session_file.is_some() {
+            self.replay(&entry).await;
+        }
+        Ok(host_id)
+    }
+
+    async fn handshake(&self, entry: &Session) -> Result<(), String> {
+        for command in HANDSHAKE {
+            let response = self.call(entry, command, None).await?;
+            let data = response.get("data");
+            match command {
+                "get_state" => self.apply_state(entry, data),
+                "get_available_models" => {
+                    let models = data
+                        .and_then(|data| data.get("models"))
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    entry.meta.lock().expect("meta lock").models = models;
+                }
+                "get_available_thinking_levels" => {
+                    let levels = data
+                        .and_then(|data| data.get("levels"))
+                        .and_then(Value::as_array)
+                        .map(|list| string_array(Some(&Value::Array(list.clone()))))
+                        .unwrap_or_default();
+                    entry.meta.lock().expect("meta lock").thinking_levels = levels;
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_state(&self, entry: &Session, data: Option<&Value>) {
+        let Some(data) = data else { return };
+        let mut meta = entry.meta.lock().expect("meta lock");
+        if let Some(file) = data.get("sessionFile").and_then(Value::as_str) {
+            meta.session_file = Some(file.to_string());
+        }
+        if let Some(name) = data.get("sessionName").and_then(Value::as_str).filter(|name| !name.is_empty()) {
+            meta.title = name.to_string();
+        }
+        if let Some(id) = data.get("sessionId").and_then(Value::as_str) {
+            meta.session_id = Some(id.to_string());
+        }
+        if let Some(model) = data.get("model") {
+            let provider = model.get("provider").and_then(Value::as_str);
+            let id = model.get("id").and_then(Value::as_str);
+            meta.model = match (provider, id) {
+                (Some(provider), Some(id)) => Some(format!("{provider}/{id}")),
+                _ => None,
+            };
+        }
+        if let Some(level) = data.get("thinkingLevel").and_then(Value::as_str) {
+            meta.thinking_level = Some(level.to_string());
+        }
+    }
+
+    async fn call(&self, entry: &Session, command: &str, args: Option<&Value>) -> Result<Value, String> {
+        let id = entry.next_id.fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, rx) = oneshot::channel();
+        entry.pending.lock().expect("pending lock").insert(id, tx);
+        let mut frame = json!({ "id": id, "type": command });
+        if let Some(Value::Object(extra)) = args {
+            if let Some(object) = frame.as_object_mut() {
+                for (key, value) in extra {
+                    object.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        if entry.outbound.send(frame).await.is_err() {
+            entry.pending.lock().expect("pending lock").remove(&id);
+            return Err("pi writer is gone".to_string());
+        }
+        match rx.await {
+            Ok(response) => {
+                if response.get("success").and_then(Value::as_bool).unwrap_or(false) {
+                    Ok(response)
+                } else {
+                    Err(response
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("request failed")
+                        .to_string())
+                }
+            }
+            Err(_) => Err("pi stream closed".to_string()),
+        }
+    }
+
+    async fn replay(&self, entry: &Session) {
+        let Ok(response) = self.call(entry, "get_messages", None).await else {
+            return;
+        };
+        let Some(messages) = response
+            .get("data")
+            .and_then(|data| data.get("messages"))
+            .and_then(Value::as_array)
+        else {
+            return;
+        };
+        let mut batch: Vec<Value> = Vec::new();
+        for message in messages {
+            match message.get("role").and_then(Value::as_str) {
+                Some("user") => batch.push(json!({
+                    "type": "injected_user_message",
+                    "text": content_text(message.get("content"))
+                })),
+                Some("assistant") => {
+                    let text = content_text(message.get("content"));
+                    if !text.is_empty() {
+                        batch.push(json!({ "type": "assistant_delta", "text": text }));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if batch.is_empty() {
+            return;
+        }
+        let _ = self.events.send(ServerFrame::Event {
+            channel: "pi:event".to_string(),
+            value: json!({ "hostId": entry.host_id, "event": { "type": "replay_batch", "events": batch } }),
+        });
+    }
+
+    async fn emit_status(&self, entry: &Session) {
+        let _ = self.events.send(ServerFrame::Event {
+            channel: "pi:status".to_string(),
+            value: entry.status_json().await,
+        });
+    }
+
+    async fn remove(&self, entry: &Session) {
+        self.sessions.lock().expect("sessions lock").remove(&entry.host_id);
+        if let Some(mut child) = entry.child.lock().expect("child lock").take() {
+            let _ = child.start_kill();
+        }
+    }
+}
+
+impl Session {
+    async fn status_json(&self) -> Value {
+        let meta = self.meta.lock().expect("meta lock");
+        json!({
+            "hostId": self.host_id,
+            "state": state_name(self.state.load(Ordering::SeqCst)),
+            "backend": "native",
+            "model": meta.model,
+            "sessionId": meta.session_id,
+            "sessionFile": meta.session_file,
+            "error": null,
+            "models": meta.models,
+            "thinkingLevels": meta.thinking_levels,
+            "thinkingLevel": meta.thinking_level,
+            "project": self.project,
+            "title": meta.title,
+            "dot": if self.streaming.load(Ordering::SeqCst) { "busy" } else { "idle" }
+        })
+    }
+
+    async fn bg_json(&self) -> Value {
+        let meta = self.meta.lock().expect("meta lock");
+        json!({
+            "sessionKey": self.host_id,
+            "sessionFile": meta.session_file,
+            "mode": "native",
+            "projectDir": self.project.get("dir").and_then(Value::as_str).unwrap_or(""),
+            "title": meta.title,
+            "streaming": self.streaming.load(Ordering::SeqCst)
+        })
+    }
+}
+
+async fn writer_task(mut stdin: ChildStdin, mut rx: mpsc::Receiver<Value>) {
+    while let Some(frame) = rx.recv().await {
+        let Ok(text) = serde_json::to_string(&frame) else {
+            continue;
+        };
+        if stdin.write_all(text.as_bytes()).await.is_err() {
+            break;
+        }
+        if stdin.write_all(b"\n").await.is_err() {
+            break;
+        }
+        if stdin.flush().await.is_err() {
+            break;
+        }
+    }
+}
+
+async fn reader_task(
+    entry: Arc<Session>,
+    stdout: ChildStdout,
+    events: broadcast::Sender<ServerFrame>,
+    sessions: Sessions,
+) {
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let Some(kind) = value.get("type").and_then(Value::as_str) else {
+            continue;
+        };
+        if kind == "response" {
+            let id = value.get("id").and_then(Value::as_u64).unwrap_or(0);
+            if let Some(tx) = entry.pending.lock().expect("pending lock").remove(&id) {
+                let _ = tx.send(value);
+            }
+            continue;
+        }
+        if kind == "extension_ui_request" {
+            continue;
+        }
+        translate(&entry, &events, &value, kind);
+    }
+    entry.state.store(STATE_DISCONNECTED, Ordering::SeqCst);
+    entry.streaming.store(false, Ordering::SeqCst);
+    sessions.lock().expect("sessions lock").remove(&entry.host_id);
+    let _ = events.send(ServerFrame::Event {
+        channel: "pi:status".to_string(),
+        value: entry.status_json().await,
+    });
+}
+
+fn translate(entry: &Session, events: &broadcast::Sender<ServerFrame>, value: &Value, kind: &str) {
+    match kind {
+        "agent_start" => {
+            let external = !entry.own_prompt.swap(false, Ordering::SeqCst);
+            entry.turn_ended.store(false, Ordering::SeqCst);
+            entry.streaming.store(true, Ordering::SeqCst);
+            entry.state.store(STATE_STREAMING, Ordering::SeqCst);
+            emit_event(events, &entry.host_id, json!({ "type": "turn_start", "external": external }));
+        }
+        "agent_end" | "agent_settled" => {
+            if entry.turn_ended.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            entry.streaming.store(false, Ordering::SeqCst);
+            entry.state.store(STATE_IDLE, Ordering::SeqCst);
+            emit_event(events, &entry.host_id, json!({ "type": "turn_end" }));
+        }
+        "message_update" => {
+            let Some(event) = value.get("assistantMessageEvent") else {
+                return;
+            };
+            let delta = event.get("delta").and_then(Value::as_str).unwrap_or("");
+            match event.get("type").and_then(Value::as_str) {
+                Some("text_delta") => {
+                    emit_event(events, &entry.host_id, json!({ "type": "assistant_delta", "text": delta }));
+                }
+                Some("thinking_delta") => {
+                    emit_event(events, &entry.host_id, json!({ "type": "thought_delta", "text": delta }));
+                }
+                _ => {}
+            }
+        }
+        "queue_update" => {
+            emit_event(
+                events,
+                &entry.host_id,
+                json!({
+                    "type": "queue_update",
+                    "steering": string_array(value.get("steering")),
+                    "followUp": string_array(value.get("followUp"))
+                }),
+            );
+        }
+        "message_end" => {
+            let Some(message) = value.get("message") else {
+                return;
+            };
+            if message.get("role").and_then(Value::as_str) == Some("user") {
+                emit_event(
+                    events,
+                    &entry.host_id,
+                    json!({ "type": "user_message", "text": content_text(message.get("content")) }),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn emit_event(events: &broadcast::Sender<ServerFrame>, host_id: &str, event: Value) {
+    let _ = events.send(ServerFrame::Event {
+        channel: "pi:event".to_string(),
+        value: json!({ "hostId": host_id, "event": event }),
+    });
+}
+
+fn state_name(state: u8) -> &'static str {
+    match state {
+        STATE_STARTING => "starting",
+        STATE_READY => "ready",
+        STATE_STREAMING => "streaming",
+        STATE_IDLE => "idle",
+        _ => "disconnected",
+    }
+}
+
+fn string_array(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
+fn content_text(content: Option<&Value>) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn pi_program() -> Result<String, String> {
+    if let Ok(program) = std::env::var("PIWRIGHT_PI_BIN") {
+        if !program.trim().is_empty() {
+            return Ok(program);
+        }
+    }
+    let settings = settings::get();
+    let path = settings
+        .get("piPathNative")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if path.is_empty() {
+        return Err("pi not configured".to_string());
+    }
+    Ok(path.to_string())
+}
+
+fn pi_args() -> Vec<String> {
+    if let Ok(raw) = std::env::var("PIWRIGHT_PI_ARGS") {
+        let args: Vec<String> = raw.split_whitespace().map(str::to_string).collect();
+        if !args.is_empty() {
+            return args;
+        }
+    }
+    vec!["--mode".to_string(), "rpc".to_string()]
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}

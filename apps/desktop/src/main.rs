@@ -115,7 +115,18 @@ fn build_menu(app: &tauri::App) -> tauri::Result<Menu<tauri::Wry>> {
 
 fn main() {
     println!("{}", piwright_core::boot_marker());
+    if std::env::args().any(|arg| arg == "--daemon") {
+        piwright_core::daemon::run();
+        return;
+    }
     let server = piwright_core::RpcServer::start().expect("rpc server failed");
+    if piwright_core::settings::get()
+        .get("backgroundSessions")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        piwright_core::daemon::ensure(&server);
+    }
     let bootstrap = server.bootstrap_script();
     let geometry = Arc::new(Mutex::new(load(&user_data_dir().join(STATE_FILE))));
     let run_geometry = geometry.clone();

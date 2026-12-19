@@ -2,10 +2,12 @@
 
 use tokio::runtime::Builder;
 
+pub mod daemon;
 pub mod models;
 pub mod pi;
 pub mod rpc;
 pub mod secrets;
+pub(crate) mod sessions;
 pub mod settings;
 pub mod shell;
 pub mod window_state;

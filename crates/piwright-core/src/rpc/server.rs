@@ -1,18 +1,22 @@
+use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use tokio::net::{TcpListener as TokioListener, TcpStream};
 use tokio::runtime::Builder;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{accept_hdr_async_with_config, WebSocketStream};
+use tokio_tungstenite::{accept_hdr_async_with_config, connect_async, WebSocketStream};
 
-use super::{frames::ServerFrame, platform, RPC_MAX_MESSAGE_BYTES};
+use super::{frames::ClientFrame, frames::ServerFrame, platform, RPC_MAX_MESSAGE_BYTES};
 use crate::models;
 use crate::secrets;
+use crate::sessions::SessionHub;
 use crate::settings;
 use crate::shell::ShellHost;
 use crate::window_state::user_data_dir;
@@ -23,14 +27,21 @@ const NOT_PORTED: &str = "not_ported";
 const MALFORMED: &str = "Malformed request";
 
 type ShellSlot = std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<dyn ShellHost>>>>;
+type Waiters = Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<ServerFrame>>>>;
+type UpstreamSlot = Arc<std::sync::Mutex<Option<Arc<UpstreamHandle>>>>;
+
+struct UpstreamHandle {
+    tx: mpsc::Sender<Value>,
+    waiters: Waiters,
+}
 
 pub struct RpcServer {
-    #[allow(dead_code)]
     runtime: tokio::runtime::Runtime,
     local_addr: SocketAddr,
     secret: String,
     events: broadcast::Sender<ServerFrame>,
     shell: ShellSlot,
+    upstream: UpstreamSlot,
 }
 
 impl RpcServer {
@@ -52,12 +63,20 @@ impl RpcServer {
             version: env!("CARGO_PKG_VERSION"),
         };
         let shell: ShellSlot = std::sync::Arc::new(std::sync::RwLock::new(None));
+        let clients = Arc::new(AtomicU64::new(0));
+        let hub = Arc::new(SessionHub::new(events.clone(), clients.clone()));
+        let upstream = Arc::new(std::sync::Mutex::new(None));
+        let next_upstream_id = Arc::new(AtomicU64::new(0));
         runtime.spawn(accept_loop(
             listener,
             events.clone(),
             secret.clone(),
             hello,
             shell.clone(),
+            hub,
+            clients,
+            upstream.clone(),
+            next_upstream_id,
         ));
         Ok(Self {
             runtime,
@@ -65,11 +84,31 @@ impl RpcServer {
             secret,
             events,
             shell,
+            upstream,
         })
     }
 
     pub fn set_shell(&self, shell: std::sync::Arc<dyn ShellHost>) {
         *self.shell.write().expect("shell lock") = Some(shell);
+    }
+
+    pub fn set_daemon_upstream(&self, url: Option<String>) {
+        match url {
+            Some(url) => {
+                let (tx, rx) = mpsc::channel(EVENT_BUFFER);
+                let waiters: Waiters = Arc::new(std::sync::Mutex::new(HashMap::new()));
+                self.runtime.spawn(upstream_task(
+                    url,
+                    rx,
+                    waiters.clone(),
+                    self.events.clone(),
+                    self.upstream.clone(),
+                ));
+                *self.upstream.lock().expect("upstream slot") =
+                    Some(Arc::new(UpstreamHandle { tx, waiters }));
+            }
+            None => *self.upstream.lock().expect("upstream slot") = None,
+        }
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -99,6 +138,10 @@ async fn accept_loop(
     secret: String,
     hello: ServerFrame,
     shell: ShellSlot,
+    hub: Arc<SessionHub>,
+    clients: Arc<AtomicU64>,
+    upstream: UpstreamSlot,
+    next_upstream_id: Arc<AtomicU64>,
 ) {
     let config = WebSocketConfig::default()
         .max_message_size(Some(RPC_MAX_MESSAGE_BYTES))
@@ -112,6 +155,11 @@ async fn accept_loop(
         let secret = secret.clone();
         let hello = hello.clone();
         let shell = shell.clone();
+        let hub = hub.clone();
+        let clients = clients.clone();
+        let upstream = upstream.clone();
+        let next_upstream_id = next_upstream_id.clone();
+        clients.fetch_add(1, Ordering::SeqCst);
         tokio::spawn(async move {
             let socket = accept_hdr_async_with_config(
                 stream,
@@ -128,8 +176,9 @@ async fn accept_loop(
             )
             .await;
             if let Ok(socket) = socket {
-                handle_socket(socket, events.subscribe(), hello, shell).await;
+                handle_socket(socket, events.subscribe(), hello, shell, hub, upstream, next_upstream_id).await;
             }
+            clients.fetch_sub(1, Ordering::SeqCst);
         });
     }
 }
@@ -139,6 +188,9 @@ async fn handle_socket(
     mut events: broadcast::Receiver<ServerFrame>,
     hello: ServerFrame,
     shell: ShellSlot,
+    hub: Arc<SessionHub>,
+    upstream: UpstreamSlot,
+    next_upstream_id: Arc<AtomicU64>,
 ) {
     if send_frame(&mut socket, &hello).await.is_err() {
         return;
@@ -148,7 +200,15 @@ async fn handle_socket(
             incoming = socket.next() => {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
-                        if send_frame(&mut socket, &reply(text.as_str(), &shell)).await.is_err() {
+                        let frame = serde_json::from_str::<ClientFrame>(text.as_str());
+                        let reply = match frame {
+                            Ok(frame) if is_session_channel(&frame.channel) => {
+                                session_frame(&frame, &hub, &upstream, &next_upstream_id).await
+                            }
+                            Ok(_) => reply(text.as_str(), &shell),
+                            Err(_) => ServerFrame::Error { error: MALFORMED.to_string() },
+                        };
+                        if send_frame(&mut socket, &reply).await.is_err() {
                             break;
                         }
                     }
@@ -170,6 +230,199 @@ async fn handle_socket(
             }
         }
     }
+}
+
+fn is_session_channel(channel: &str) -> bool {
+    matches!(
+        channel,
+        "sessions:new"
+            | "sessions:open"
+            | "sessions:list"
+            | "session:prompt"
+            | "session:abort"
+            | "daemon:status"
+            | "daemon:stop-background"
+    )
+}
+
+async fn session_frame(
+    frame: &ClientFrame,
+    hub: &SessionHub,
+    upstream: &UpstreamSlot,
+    next_id: &AtomicU64,
+) -> ServerFrame {
+    let handle = upstream.lock().expect("upstream slot").clone();
+    if let Some(handle) = handle {
+        let id = next_id.fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, rx) = oneshot::channel();
+        handle.waiters.lock().expect("waiters").insert(id, tx);
+        let outbound =
+            json!({ "t": "invoke", "id": id, "channel": frame.channel, "args": frame.args });
+        if handle.tx.send(outbound).await.is_err() {
+            handle.waiters.lock().expect("waiters").remove(&id);
+            return ServerFrame::Result {
+                id: frame.id,
+                ok: false,
+                value: None,
+                error: Some("daemon unavailable".to_string()),
+            };
+        }
+        return match rx.await {
+            Ok(mut result) => {
+                if let ServerFrame::Result { id, .. } = &mut result {
+                    *id = frame.id;
+                }
+                result
+            }
+            Err(_) => ServerFrame::Result {
+                id: frame.id,
+                ok: false,
+                value: None,
+                error: Some("daemon unavailable".to_string()),
+            },
+        };
+    }
+    local_session_frame(frame, hub).await
+}
+
+async fn local_session_frame(frame: &ClientFrame, hub: &SessionHub) -> ServerFrame {
+    match frame.channel.as_str() {
+        "sessions:new" => {
+            let project = frame.args.first().cloned().unwrap_or(Value::Null);
+            match hub.new_session(project).await {
+                Ok(host_id) => value_result(frame.id, json!({ "hostId": host_id })),
+                Err(error) => ServerFrame::Result {
+                    id: frame.id,
+                    ok: false,
+                    value: None,
+                    error: Some(error),
+                },
+            }
+        }
+        "sessions:open" => {
+            let project = frame.args.first().cloned().unwrap_or(Value::Null);
+            let session_file = frame.args.get(1).and_then(Value::as_str);
+            let title = frame.args.get(2).and_then(Value::as_str);
+            match session_file {
+                Some(session_file) => match hub.open_session(project, session_file, title).await {
+                    Ok(host_id) => {
+                        value_result(frame.id, json!({ "ok": true, "error": null, "hostId": host_id }))
+                    }
+                    Err(error) => {
+                        value_result(frame.id, json!({ "ok": false, "error": error, "hostId": null }))
+                    }
+                },
+                None => {
+                    value_result(frame.id, json!({ "ok": false, "error": "Invalid request", "hostId": null }))
+                }
+            }
+        }
+        "sessions:list" => value_result(frame.id, hub.list_sessions().await),
+        "session:prompt" => {
+            let host_id = frame.args.first().and_then(Value::as_str);
+            let text = frame.args.get(1).and_then(Value::as_str);
+            let behavior = frame.args.get(3).and_then(Value::as_str);
+            match (host_id, text) {
+                (Some(host_id), Some(text)) => match hub.prompt(host_id, text, behavior).await {
+                    Ok(_) => value_result(frame.id, json!({ "ok": true, "error": null })),
+                    Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
+                },
+                _ => value_result(frame.id, json!({ "ok": false, "error": "Invalid request" })),
+            }
+        }
+        "session:abort" => {
+            let host_id = frame.args.first().and_then(Value::as_str);
+            match host_id {
+                Some(host_id) => match hub.abort(host_id).await {
+                    Ok(_) => value_result(frame.id, json!({ "ok": true, "error": null })),
+                    Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
+                },
+                None => value_result(frame.id, json!({ "ok": false, "error": "Invalid request" })),
+            }
+        }
+        "daemon:status" => value_result(frame.id, hub.daemon_status().await),
+        "daemon:stop-background" => value_result(
+            frame.id,
+            json!({ "ok": true, "stopped": hub.stop_background().await, "error": null }),
+        ),
+        _ => ServerFrame::Result {
+            id: frame.id,
+            ok: false,
+            value: None,
+            error: Some(NOT_PORTED.to_string()),
+        },
+    }
+}
+
+async fn upstream_task(
+    url: String,
+    mut rx: mpsc::Receiver<Value>,
+    waiters: Waiters,
+    events: broadcast::Sender<ServerFrame>,
+    slot: UpstreamSlot,
+) {
+    let connected = connect_async(&url).await;
+    let Ok((mut socket, _)) = connected else {
+        *slot.lock().expect("upstream slot") = None;
+        return;
+    };
+    loop {
+        tokio::select! {
+            incoming = socket.next() => {
+                match incoming {
+                    Some(Ok(Message::Text(text))) => {
+                        let parsed: Result<Value, serde_json::Error> =
+                            serde_json::from_str(text.as_str());
+                        if let Ok(value) = parsed {
+                            match value.get("t").and_then(Value::as_str) {
+                                Some("result") => {
+                                    let id = value.get("id").and_then(Value::as_u64).unwrap_or(0);
+                                    if let Some(tx) = waiters.lock().expect("waiters").remove(&id) {
+                                        let _ = tx.send(ServerFrame::Result {
+                                            id,
+                                            ok: value.get("ok").and_then(Value::as_bool).unwrap_or(false),
+                                            value: value.get("value").cloned(),
+                                            error: value.get("error").and_then(Value::as_str).map(str::to_string),
+                                        });
+                                    }
+                                }
+                                Some("event") => {
+                                    if let (Some(channel), Some(event)) = (
+                                        value.get("channel").and_then(Value::as_str),
+                                        value.get("value"),
+                                    ) {
+                                        let _ = events.send(ServerFrame::Event {
+                                            channel: channel.to_string(),
+                                            value: event.clone(),
+                                        });
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(_)) => {}
+                    Some(Err(_)) => break,
+                }
+            }
+            outbound = rx.recv() => {
+                match outbound {
+                    Some(value) => {
+                        let text = serde_json::to_string(&value).expect("frame serializes");
+                        if socket.send(Message::text(text)).await.is_err() {
+                            break;
+                        }
+                        if socket.flush().await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    *slot.lock().expect("upstream slot") = None;
 }
 
 const CHOOSE_DIR_CHANNEL: &str = "sessions:choose-dir";
