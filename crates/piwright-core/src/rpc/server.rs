@@ -14,6 +14,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{accept_hdr_async_with_config, connect_async, WebSocketStream};
 
 use super::{frames::ClientFrame, frames::ServerFrame, platform, RPC_MAX_MESSAGE_BYTES};
+use crate::files;
+use crate::files::FileHub;
 use crate::models;
 use crate::secrets;
 use crate::sessions::SessionHub;
@@ -41,6 +43,8 @@ pub struct RpcServer {
     secret: String,
     events: broadcast::Sender<ServerFrame>,
     shell: ShellSlot,
+    #[allow(dead_code)]
+    files: Arc<FileHub>,
     upstream: UpstreamSlot,
 }
 
@@ -65,6 +69,7 @@ impl RpcServer {
         let shell: ShellSlot = std::sync::Arc::new(std::sync::RwLock::new(None));
         let clients = Arc::new(AtomicU64::new(0));
         let hub = Arc::new(SessionHub::new(events.clone(), clients.clone()));
+        let files = Arc::new(FileHub::new(events.clone()));
         let upstream = Arc::new(std::sync::Mutex::new(None));
         let next_upstream_id = Arc::new(AtomicU64::new(0));
         runtime.spawn(accept_loop(
@@ -74,6 +79,7 @@ impl RpcServer {
             hello,
             shell.clone(),
             hub,
+            files.clone(),
             clients,
             upstream.clone(),
             next_upstream_id,
@@ -84,6 +90,7 @@ impl RpcServer {
             secret,
             events,
             shell,
+            files,
             upstream,
         })
     }
@@ -139,6 +146,7 @@ async fn accept_loop(
     hello: ServerFrame,
     shell: ShellSlot,
     hub: Arc<SessionHub>,
+    files: Arc<FileHub>,
     clients: Arc<AtomicU64>,
     upstream: UpstreamSlot,
     next_upstream_id: Arc<AtomicU64>,
@@ -156,6 +164,7 @@ async fn accept_loop(
         let hello = hello.clone();
         let shell = shell.clone();
         let hub = hub.clone();
+        let files = files.clone();
         let clients = clients.clone();
         let upstream = upstream.clone();
         let next_upstream_id = next_upstream_id.clone();
@@ -176,7 +185,7 @@ async fn accept_loop(
             )
             .await;
             if let Ok(socket) = socket {
-                handle_socket(socket, events.subscribe(), hello, shell, hub, upstream, next_upstream_id).await;
+                handle_socket(socket, events.subscribe(), hello, shell, hub, files, upstream, next_upstream_id).await;
             }
             clients.fetch_sub(1, Ordering::SeqCst);
         });
@@ -189,6 +198,7 @@ async fn handle_socket(
     hello: ServerFrame,
     shell: ShellSlot,
     hub: Arc<SessionHub>,
+    files: Arc<FileHub>,
     upstream: UpstreamSlot,
     next_upstream_id: Arc<AtomicU64>,
 ) {
@@ -205,7 +215,7 @@ async fn handle_socket(
                             Ok(frame) if is_session_channel(&frame.channel) => {
                                 session_frame(&frame, &hub, &upstream, &next_upstream_id).await
                             }
-                            Ok(_) => reply(text.as_str(), &shell),
+                            Ok(_) => reply(text.as_str(), &shell, &files),
                             Err(_) => ServerFrame::Error { error: MALFORMED.to_string() },
                         };
                         if send_frame(&mut socket, &reply).await.is_err() {
@@ -444,7 +454,7 @@ const SHELL_UNAVAILABLE: &str = "shell unavailable";
 const SSH_NO_LOCAL_DIR: &str = "SSH project has no local folder";
 const INVALID_URL: &str = "Invalid url";
 
-fn reply(text: &str, shell: &ShellSlot) -> ServerFrame {
+fn reply(text: &str, shell: &ShellSlot, files: &FileHub) -> ServerFrame {
     let frame = match serde_json::from_str::<super::frames::ClientFrame>(text) {
         Ok(frame) => frame,
         Err(_) => return ServerFrame::Error { error: MALFORMED.to_string() },
@@ -474,11 +484,14 @@ fn reply(text: &str, shell: &ShellSlot) -> ServerFrame {
         MODELS_LIST_CHANNEL => models_list(frame.id, &frame.args),
         MODELS_SAVE_CHANNEL => models_save(frame.id, &frame.args),
         MODELS_REVEAL_CHANNEL => models_reveal(frame.id, &frame.args, shell),
-        _ => ServerFrame::Result {
-            id: frame.id,
-            ok: false,
-            value: None,
-            error: Some(NOT_PORTED.to_string()),
+        _ => match files::invoke(&frame.channel, frame.id, &frame.args, files) {
+            Some(frame) => frame,
+            None => ServerFrame::Result {
+                id: frame.id,
+                ok: false,
+                value: None,
+                error: Some(NOT_PORTED.to_string()),
+            },
         },
     }
 }
