@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.13.0 (2026-12-19)
+
+### Added
+- Kanban workflow modal exports every column as one markdown file (one H1 per column) and imports it in one step. Matching columns replace their text; a column missing on the board is inserted right after its left neighbor from the file (at the start when that neighbor is absent); columns not in the file stay. A body line that looks like a heading is escaped on export and unescaped on import, including a line that was already escaped. An empty body deletes that workflow. A bad file does not change the board, and cancelling the file dialog shows no banner (6a9234c)
+- Session history loads a short tail when a project opens: three visible sessions, their subagent transcripts, and one probe. Show less sits in the History header and at the bottom. Until the full list is cached the button is Show all with no count and the loader stays under the three rows; after that, Show less and Show all (N) use the cache. Searching the panel loads the full catalog once. Link chips and Search Everywhere still see the full history (3d17dbb)
+- Sessions-by-status: each Read row has a close button, same path as the project session list. Other groups have none. The click does not open the row (d01f317)
+- Agent tool `notify_telegram` sends arbitrary text through the configured bot when a token and chat id are set. The session toggle and event checkboxes do not gate it. The tool answers `queued` immediately; Telegram API errors are not returned to the agent. Missing token, chat id, or empty text is an error and nothing is sent. The message is prefixed `project · title:`, same as event notifications. The phone UI does not open a dialog for this call (abc81e4)
+- GitLab MR tab lists every pipeline for that MR and draws the latest as stage circles (color is the worst job in the stage; a click expands the job names). The MR list shows the same circles without names, and clicking a circle does not open the MR. One GraphQL query per screen; a GraphQL failure keeps the status already shown. A pipeline row opens the existing pipeline tab (82775d5)
+
+### Changed
+- Projects panel: the chevron collapse strip is gone. The folder icon opens and closes the panel, and session counters sit under the icon whenever the count is above zero. The folder button stays unhighlighted while the panel is hidden. The status panel closes with the same minus (ace91eb)
+- On startup only the last open project stays expanded (last open project, else the active session's project, else the first in the list). That map is written back so a project file cannot expand the others. A later reload in the same session does not collapse projects expanded after start (c2b17d9)
+- GitLab Retry and manual Play moved off the pipeline header onto the job row: Retry for success, failed, or canceled; Play only for manual. Other statuses have no icon. There is no confirm dialog. Cancel job, cancel pipeline, artifacts, and the browser link stay in the header. The click uses that row's job id (05b39f9)
+
+### Fix
+- Token statistics walk session files recursively, so nested subagent sessions count. The model key stays the bare name from the transcript (244c748)
+- Opening a restored tab or a history session no longer flashes New Chat during the pi handshake. The last real title is cached on the open tab and used only as a display seed; it is not written back with set_session_name, and New Chat itself is never cached. After the handshake the name from the session file replaces the seed (953a9f5)
+
 ## v0.12.1 (2026-12-18)
 
 ### Fix
