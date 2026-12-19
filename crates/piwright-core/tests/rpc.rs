@@ -1,12 +1,49 @@
+#![allow(clippy::await_holding_lock)]
+
 use futures_util::{SinkExt, StreamExt};
 use piwright_core::shell::{run_save_dialog, ShellHost};
 use piwright_core::RpcServer;
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static CAPTURE_LINES: OnceLock<std::sync::Arc<std::sync::Mutex<Vec<String>>>> = OnceLock::new();
+static CAPTURE_LOGGER: OnceLock<CaptureLogger> = OnceLock::new();
+
+struct CaptureLogger(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl log::Log for CaptureLogger {
+    fn enabled(&self, _metadata: &log::Metadata) -> bool {
+        true
+    }
+    fn log(&self, record: &log::Record) {
+        self.0.lock().unwrap().push(record.args().to_string());
+    }
+    fn flush(&self) {}
+}
+
+fn install_logger() -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+    let lines = CAPTURE_LINES.get_or_init(|| std::sync::Arc::new(std::sync::Mutex::new(Vec::new()))).clone();
+    let _ = unsafe { log::set_logger_racy(CAPTURE_LOGGER.get_or_init(|| CaptureLogger(lines.clone()))) };
+    log::set_max_level(log::LevelFilter::Info);
+    lines.clone()
+}
+
+fn temp_dir(tag: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("pwr-{tag}-{}", std::process::id()))
+}
+
+fn fresh_dir(tag: &str) -> std::path::PathBuf {
+    let dir = temp_dir(tag);
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).expect("dir");
+    dir
+}
 
 struct FakeShell {
     calls: std::sync::Mutex<Vec<String>>,
@@ -339,6 +376,7 @@ async fn files_reveal_accepts_inside_paths_and_rejects_escapes() {
 
 #[tokio::test]
 async fn settings_reveal_uses_user_data_dir_without_creating_settings_json() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let dir = std::env::temp_dir().join(format!("pwr-settings-reveal-{}", std::process::id()));
     std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
     let server = RpcServer::start().expect("start");
@@ -356,5 +394,265 @@ async fn settings_reveal_uses_user_data_dir_without_creating_settings_json() {
     assert!(!dir.join("settings.json").exists());
     std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
     std::fs::remove_dir_all(&dir).ok();
+    drop_server(server).await;
+}
+#[tokio::test]
+async fn settings_get_returns_defaults_without_creating_file() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("settings-defaults");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    send_invoke(&mut socket, 1, "settings:get").await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["id"], 1);
+    let value = result["value"].as_object().expect("value");
+    assert_eq!(value["theme"], json!("dark"));
+    assert_eq!(value["chatFontSize"], json!(14));
+    assert_eq!(value["leftRailPanel"], json!("projects"));
+    assert_eq!(value["selectorPlacement"], json!("top"));
+    assert!(value.get("projects").is_some());
+    assert!(!dir.join("settings.json").exists());
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn settings_set_clamps_chat_font_size_and_persists() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("settings-set");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    send_invoke_args(&mut socket, 1, "settings:set", json!([json!({ "chatFontSize": 99 })])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"]["chatFontSize"], json!(24));
+    let text = std::fs::read_to_string(dir.join("settings.json")).expect("settings file");
+    let saved: Value = serde_json::from_str(&text).expect("valid json");
+    assert_eq!(saved["chatFontSize"], json!(24));
+    assert!(text.ends_with('\n'));
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn settings_set_never_touches_production_piwright_dir() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let fake_appdata = fresh_dir("prod-appdata");
+    let production_dir = fake_appdata.join("PiWright");
+    std::fs::create_dir_all(&production_dir).expect("production dir");
+    let sentinel = production_dir.join("settings.json");
+    std::fs::write(&sentinel, br#"{"marker":"sentinel-keep"}"#).expect("sentinel");
+    std::env::set_var("APPDATA", &fake_appdata);
+    let other = fresh_dir("prod-other");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &other);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    send_invoke_args(&mut socket, 1, "settings:set", json!([json!({ "theme": "light" })])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"]["theme"], json!("light"));
+    assert_eq!(std::fs::read(&sentinel).expect("sentinel read"), br#"{"marker":"sentinel-keep"}"#);
+    assert!(other.join("settings.json").exists());
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &production_dir);
+    send_invoke_args(&mut socket, 2, "settings:set", json!([json!({ "theme": "dark" })])).await;
+    let blocked = next_frame(&mut socket).await;
+    assert_eq!(blocked["ok"], json!(false));
+    assert!(blocked["error"].as_str().is_some());
+    assert_eq!(std::fs::read(&sentinel).expect("sentinel read"), br#"{"marker":"sentinel-keep"}"#);
+    assert!(!production_dir.join("settings.json.bak").exists());
+    assert!(!production_dir.join("settings.json.tmp").exists());
+    send_invoke(&mut socket, 3, "settings:get").await;
+    let defaults = next_frame(&mut socket).await;
+    assert_eq!(defaults["value"]["updateUrl"], json!("https://github.com/php-programmist/PiWright/releases/latest/download/"));
+    std::env::remove_var("APPDATA");
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&fake_appdata).ok();
+    std::fs::remove_dir_all(&other).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn settings_get_overlays_project_file() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let project = fresh_dir("proj-read");
+    let project_data = project.join(".piwright");
+    std::fs::create_dir_all(&project_data).expect("project data");
+    std::fs::write(
+        project_data.join("settings.json"),
+        br#"{"version":1,"expanded":true,"gitRepo":"repo","pinnedBranches":["main"],"dbConnections":[{"id":"c1"}]}"#,
+    )
+    .expect("project settings");
+    let user = fresh_dir("proj-user");
+    std::fs::write(
+        user.join("settings.json"),
+        json!({ "projects": [{ "kind": "native", "dir": project.to_string_lossy() }] }).to_string().as_bytes(),
+    )
+    .expect("global settings");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    send_invoke(&mut socket, 1, "settings:get").await;
+    let result = next_frame(&mut socket).await;
+    let value = result["value"].as_object().expect("value");
+    let key = format!("native\u{0}{}", project.to_string_lossy().replace('\\', "/"));
+    assert_eq!(value["expandedProjects"][key.as_str()], json!(true));
+    assert_eq!(value["projectGitRepos"][key.as_str()], json!("repo"));
+    assert_eq!(value["pinnedBranches"][key.as_str()], json!(["main"]));
+    assert_eq!(value["projectDbConnections"][key.as_str()][0]["id"], json!("c1"));
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&project).ok();
+    std::fs::remove_dir_all(&user).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn ssh_secrets_are_encrypted_and_survive_settings_set() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let lines = install_logger();
+    let dir = fresh_dir("ssh-secrets");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    send_invoke_args(&mut socket, 1, "ssh:set-secret", json!([json!("srv1"), json!({ "password": "pw-one", "keyPassphrase": "kp-one" })])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    let raw = std::fs::read(dir.join("ssh-secrets.json")).expect("secrets file");
+    let raw_text = String::from_utf8_lossy(&raw).to_string();
+    assert!(!raw_text.contains("pw-one"));
+    assert!(!raw_text.contains("kp-one"));
+    send_invoke_args(&mut socket, 2, "ssh:secret-status", json!([json!("srv1")])).await;
+    let status = next_frame(&mut socket).await;
+    assert_eq!(status["value"]["hasPassword"], json!(true));
+    assert_eq!(status["value"]["hasKeyPassphrase"], json!(true));
+    send_invoke_args(&mut socket, 3, "settings:set", json!([json!({ "theme": "dark" })])).await;
+    next_frame(&mut socket).await;
+    let settings_text = std::fs::read_to_string(dir.join("settings.json")).expect("settings file");
+    assert!(!settings_text.contains("pw-one"));
+    assert!(!settings_text.contains("kp-one"));
+    send_invoke_args(&mut socket, 4, "ssh:set-secret", json!([json!("srv1"), json!({ "password": "pw-two" })])).await;
+    next_frame(&mut socket).await;
+    send_invoke_args(&mut socket, 5, "ssh:secret-status", json!([json!("srv1")])).await;
+    let status2 = next_frame(&mut socket).await;
+    assert_eq!(status2["value"]["hasPassword"], json!(true));
+    assert_eq!(status2["value"]["hasKeyPassphrase"], json!(true));
+    let captured = lines.lock().unwrap().join("\n");
+    assert!(!captured.contains("pw-one"));
+    assert!(!captured.contains("kp-one"));
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn telegram_token_is_encrypted_and_clearable() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let lines = install_logger();
+    let dir = fresh_dir("telegram");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    send_invoke_args(&mut socket, 1, "telegram:set-token", json!([json!("tok-abc-123")])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    let raw = std::fs::read(dir.join("telegram-token.bin")).expect("token file");
+    assert!(!String::from_utf8_lossy(&raw).contains("tok-abc-123"));
+    send_invoke(&mut socket, 2, "telegram:token-status").await;
+    let status = next_frame(&mut socket).await;
+    assert_eq!(status["value"]["configured"], json!(true));
+    send_invoke_args(&mut socket, 3, "telegram:set-token", json!([json!("   ")])).await;
+    next_frame(&mut socket).await;
+    send_invoke(&mut socket, 4, "telegram:token-status").await;
+    let cleared = next_frame(&mut socket).await;
+    assert_eq!(cleared["value"]["configured"], json!(false));
+    send_invoke_args(&mut socket, 5, "telegram:set-token", json!([json!(42)])).await;
+    let invalid = next_frame(&mut socket).await;
+    assert_eq!(invalid["value"]["ok"], json!(false));
+    let captured = lines.lock().unwrap().join("\n");
+    assert!(!captured.contains("tok-abc-123"));
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn models_save_and_list_roundtrip_with_native_home() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let lines = install_logger();
+    let user = fresh_dir("models-user");
+    let home = fresh_dir("models-home");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    std::env::set_var("PIWRIGHT_RUST_MODELS_HOME", &home);
+    let server = RpcServer::start().expect("start");
+    let shell = std::sync::Arc::new(FakeShell::new());
+    server.set_shell(shell.clone());
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let doc = json!({
+        "providers": {
+            "prov": { "baseUrl": "https://api.example.com", "api": "openai-completions", "apiKey": "sk-test-unique-key", "models": [{ "id": "m1" }] }
+        }
+    });
+    send_invoke_args(&mut socket, 1, "models:save", json!([json!("native"), doc.clone(), json!(null)])).await;
+    let saved = next_frame(&mut socket).await;
+    assert_eq!(saved["value"], json!({ "ok": true, "error": null }));
+    send_invoke_args(&mut socket, 2, "models:list", json!([json!("native"), json!(null)])).await;
+    let listed = next_frame(&mut socket).await;
+    assert_eq!(listed["value"]["ok"], json!(true));
+    assert_eq!(listed["value"]["exists"], json!(true));
+    assert_eq!(listed["value"]["doc"], doc);
+    let raw = std::fs::read(home.join(".pi").join("agent").join("models.json")).expect("models file");
+    assert!(String::from_utf8_lossy(&raw).contains("sk-test-unique-key"));
+    send_invoke_args(&mut socket, 3, "models:save", json!([json!("native"), json!({ "providers": [] }), json!(null)])).await;
+    let invalid = next_frame(&mut socket).await;
+    assert_eq!(invalid["value"]["ok"], json!(false));
+    assert_eq!(invalid["value"]["error"], json!("Invalid models.json document"));
+    send_invoke_args(&mut socket, 4, "models:list", json!([json!("wsl"), json!(null)])).await;
+    let remote = next_frame(&mut socket).await;
+    assert_eq!(remote["value"]["ok"], json!(false));
+    assert_eq!(remote["value"]["error"], json!("Cannot resolve models.json path"));
+    let captured = lines.lock().unwrap().join("\n");
+    assert!(!captured.contains("sk-test-unique-key"));
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::env::remove_var("PIWRIGHT_RUST_MODELS_HOME");
+    std::fs::remove_dir_all(&user).ok();
+    std::fs::remove_dir_all(&home).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn models_reveal_creates_missing_document_and_reveals() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let home = fresh_dir("models-reveal");
+    std::env::set_var("PIWRIGHT_RUST_MODELS_HOME", &home);
+    let server = RpcServer::start().expect("start");
+    let shell = std::sync::Arc::new(FakeShell::new());
+    server.set_shell(shell.clone());
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    send_invoke_args(&mut socket, 1, "models:reveal", json!([json!("native"), json!(null)])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    let file = home.join(".pi").join("agent").join("models.json");
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("models file"),
+        "{\n  \"providers\": {}\n}\n"
+    );
+    let calls = shell.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0], format!("reveal:{}", file.to_string_lossy()));
+    send_invoke_args(&mut socket, 2, "models:reveal", json!([json!("ssh"), json!(null)])).await;
+    let remote = next_frame(&mut socket).await;
+    assert_eq!(remote["value"]["ok"], json!(false));
+    assert_eq!(remote["value"]["error"], json!("Cannot open a remote file in the editor"));
+    std::env::remove_var("PIWRIGHT_RUST_MODELS_HOME");
+    std::fs::remove_dir_all(&home).ok();
     drop_server(server).await;
 }

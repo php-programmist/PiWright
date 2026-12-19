@@ -11,6 +11,9 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{accept_hdr_async_with_config, WebSocketStream};
 
 use super::{frames::ServerFrame, platform, RPC_MAX_MESSAGE_BYTES};
+use crate::models;
+use crate::secrets;
+use crate::settings;
 use crate::shell::ShellHost;
 use crate::window_state::user_data_dir;
 
@@ -175,6 +178,15 @@ const OPEN_EXTERNAL_CHANNEL: &str = "shell:open-external";
 const PROJECTS_REVEAL_CHANNEL: &str = "projects:reveal";
 const FILES_REVEAL_CHANNEL: &str = "files:reveal";
 const SETTINGS_REVEAL_CHANNEL: &str = "settings:reveal";
+const SETTINGS_GET_CHANNEL: &str = "settings:get";
+const SETTINGS_SET_CHANNEL: &str = "settings:set";
+const SSH_SET_SECRET_CHANNEL: &str = "ssh:set-secret";
+const SSH_SECRET_STATUS_CHANNEL: &str = "ssh:secret-status";
+const TELEGRAM_SET_TOKEN_CHANNEL: &str = "telegram:set-token";
+const TELEGRAM_TOKEN_STATUS_CHANNEL: &str = "telegram:token-status";
+const MODELS_LIST_CHANNEL: &str = "models:list";
+const MODELS_SAVE_CHANNEL: &str = "models:save";
+const MODELS_REVEAL_CHANNEL: &str = "models:reveal";
 const SHELL_UNAVAILABLE: &str = "shell unavailable";
 const SSH_NO_LOCAL_DIR: &str = "SSH project has no local folder";
 const INVALID_URL: &str = "Invalid url";
@@ -200,6 +212,15 @@ fn reply(text: &str, shell: &ShellSlot) -> ServerFrame {
         PROJECTS_REVEAL_CHANNEL => projects_reveal(frame.id, &frame.args, shell),
         FILES_REVEAL_CHANNEL => files_reveal(frame.id, &frame.args, shell),
         SETTINGS_REVEAL_CHANNEL => settings_reveal(frame.id, shell),
+        SETTINGS_GET_CHANNEL => value_result(frame.id, settings::get()),
+        SETTINGS_SET_CHANNEL => settings_set(frame.id, &frame.args),
+        SSH_SET_SECRET_CHANNEL => ssh_set_secret(frame.id, &frame.args),
+        SSH_SECRET_STATUS_CHANNEL => ssh_secret_status(frame.id, &frame.args),
+        TELEGRAM_SET_TOKEN_CHANNEL => telegram_set_token(frame.id, &frame.args),
+        TELEGRAM_TOKEN_STATUS_CHANNEL => telegram_token_status(frame.id),
+        MODELS_LIST_CHANNEL => models_list(frame.id, &frame.args),
+        MODELS_SAVE_CHANNEL => models_save(frame.id, &frame.args),
+        MODELS_REVEAL_CHANNEL => models_reveal(frame.id, &frame.args, shell),
         _ => ServerFrame::Result {
             id: frame.id,
             ok: false,
@@ -348,6 +369,76 @@ fn settings_reveal(id: u64, shell: &ShellSlot) -> ServerFrame {
         Ok(()) => value_result(id, json!({ "ok": true, "error": null })),
         Err(error) => value_result(id, json!({ "ok": false, "error": error })),
     }
+}
+
+fn settings_set(id: u64, args: &[Value]) -> ServerFrame {
+    match args.first() {
+        Some(patch) => match settings::set(patch) {
+            Ok(merged) => value_result(id, merged),
+            Err(error) => ServerFrame::Result {
+                id,
+                ok: false,
+                value: None,
+                error: Some(error),
+            },
+        },
+        None => ServerFrame::Result {
+            id,
+            ok: false,
+            value: None,
+            error: Some("Invalid patch".to_string()),
+        },
+    }
+}
+
+fn ssh_set_secret(id: u64, args: &[Value]) -> ServerFrame {
+    let server_id = match args.first().and_then(Value::as_str) {
+        Some(server_id) if !server_id.is_empty() => server_id,
+        _ => return value_result(id, json!({ "ok": false, "error": "Invalid request" })),
+    };
+    let patch = match args.get(1).and_then(Value::as_object) {
+        Some(patch) => patch,
+        None => return value_result(id, json!({ "ok": false, "error": "Invalid request" })),
+    };
+    match secrets::ssh_set_secret(server_id, patch) {
+        Ok(()) => value_result(id, json!({ "ok": true, "error": null })),
+        Err(error) => value_result(id, json!({ "ok": false, "error": error })),
+    }
+}
+
+fn ssh_secret_status(id: u64, args: &[Value]) -> ServerFrame {
+    let server_id = args.first().and_then(Value::as_str).unwrap_or("");
+    let (has_password, has_key_passphrase) = secrets::ssh_secret_status(server_id);
+    value_result(
+        id,
+        json!({ "hasPassword": has_password, "hasKeyPassphrase": has_key_passphrase }),
+    )
+}
+
+fn telegram_set_token(id: u64, args: &[Value]) -> ServerFrame {
+    match args.first().and_then(Value::as_str) {
+        Some(token) => match secrets::telegram_set_token(token) {
+            Ok(()) => value_result(id, json!({ "ok": true, "error": null })),
+            Err(error) => value_result(id, json!({ "ok": false, "error": error })),
+        },
+        None => value_result(id, json!({ "ok": false, "error": "Invalid token" })),
+    }
+}
+
+fn telegram_token_status(id: u64) -> ServerFrame {
+    value_result(id, json!({ "configured": secrets::telegram_token_status() }))
+}
+
+fn models_list(id: u64, args: &[Value]) -> ServerFrame {
+    value_result(id, models::list(args.first().and_then(Value::as_str).unwrap_or("")))
+}
+
+fn models_save(id: u64, args: &[Value]) -> ServerFrame {
+    value_result(id, models::save(args.first().and_then(Value::as_str).unwrap_or(""), args.get(1)))
+}
+
+fn models_reveal(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
+    value_result(id, models::reveal(args.first().and_then(Value::as_str).unwrap_or(""), shell_host(shell)))
 }
 
 async fn send_frame(

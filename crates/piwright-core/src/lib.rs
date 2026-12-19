@@ -1,6 +1,11 @@
+#![recursion_limit = "256"]
+
 use tokio::runtime::Builder;
 
+pub mod models;
 pub mod rpc;
+pub mod secrets;
+pub mod settings;
 pub mod shell;
 pub mod window_state;
 
