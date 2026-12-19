@@ -4,6 +4,7 @@ use tokio::runtime::Builder;
 
 pub mod daemon;
 pub mod files;
+pub mod git;
 pub mod models;
 pub mod pi;
 pub mod rpc;

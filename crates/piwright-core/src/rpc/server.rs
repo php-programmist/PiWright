@@ -224,6 +224,9 @@ async fn handle_socket(
                             Ok(frame) if frame.channel.starts_with("term:") => {
                                 crate::terminal::invoke(&frame, terminal.clone()).await
                             }
+                            Ok(frame) if frame.channel.starts_with("git:") || frame.channel.starts_with("worktree:") => {
+                                crate::git::invoke(&frame).await
+                            }
                             Ok(_) => reply(text.as_str(), &shell, &files),
                             Err(_) => ServerFrame::Error { error: MALFORMED.to_string() },
                         };
