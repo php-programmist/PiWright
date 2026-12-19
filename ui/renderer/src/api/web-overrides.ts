@@ -1,6 +1,6 @@
-/** Веб-оверрайды API: нативные диалоги/открытия заменяются браузерной механикой —
- *  <input type=file> + upload по существующим каналам, Blob-download, window.open.
- *  Оборачивается только WS-транспорт (ensure-piwright); компоненты остаются транспорт-слепыми. */
+/** Веб-оверрайды API: браузерная механика вместо нативной — <input type=file> + upload,
+ *  Blob-download, window.open. Нативный десктоп (native=true) сохраняет soundsChoose и
+ *  shellOpenExternal через RPC; компоненты остаются транспорт-слепыми. */
 import { base64FromBytes } from '../../../shared/attachments'
 import { errorMessage } from '../../../shared/errors'
 import type { AttachmentResult, GitOpResult, KanbanThemeImportResult, PiWrightApi } from '../../../shared/ipc-contracts'
@@ -38,8 +38,8 @@ async function asResult<T>(run: () => Promise<T>, cancelled: T): Promise<T> {
   }
 }
 
-export function withWebOverrides(api: PiWrightApi): PiWrightApi {
-  return {
+export function withWebOverrides(api: PiWrightApi, native: boolean): PiWrightApi {
+  const overridden: PiWrightApi = {
     ...api,
     async chooseAttachment(project) {
       const file = await pickFile('')
@@ -57,15 +57,18 @@ export function withWebOverrides(api: PiWrightApi): PiWrightApi {
       downloadText(result.name, result.json)
       return { ok: true, error: null, path: result.name }
     },
-    async soundsChoose() {
+  }
+  if (!native) {
+    overridden.soundsChoose = async () => {
       const file = await pickFile('.wav,.aif,.aiff,.au,audio/wav,audio/aiff,audio/basic')
       if (file === null) return { ok: false, error: null, path: '' }
       return asResult(async () => api.soundsUpload(file.name, base64FromBytes(new Uint8Array(await file.arrayBuffer()))), { ok: false, error: null, path: '' })
-    },
-    async shellOpenExternal(url): Promise<GitOpResult> {
+    }
+    overridden.shellOpenExternal = async (url: string): Promise<GitOpResult> => {
       if (typeof url !== 'string' || !/^(https?:\/\/|mailto:)/i.test(url.trim())) return { ok: false, error: 'Invalid url' }
       window.open(url.trim(), '_blank', 'noopener,noreferrer')
       return { ok: true, error: null }
     }
   }
+  return overridden
 }

@@ -13,12 +13,13 @@ export type TransportKind = 'preload' | 'ws'
 export async function ensurePiWrightApi(): Promise<TransportKind> {
   if (window.piwright !== undefined) return 'preload'
   const injected = window.__piwrightRpc
-  const url = typeof injected === 'string' && injected.length > 0
+  const native = typeof injected === 'string' && injected.length > 0
+  const url = native
     ? injected
     : `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/rpc`
   const connection = await connectWsRpc(url)
-  window.__piwrightWeb = true
-  const api = withWebOverrides(createPiWrightApi(connection.transport, connection.platform))
+  window.__piwrightWeb = !native
+  const api = withWebOverrides(createPiWrightApi(connection.transport, connection.platform), native)
   window.piwright = api
   const pong = await api.ping()
   if (pong !== 'pong') throw new Error(`Unexpected ping response: ${String(pong)}`)

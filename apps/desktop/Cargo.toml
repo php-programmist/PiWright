@@ -8,4 +8,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 piwright-core = { path = "../../crates/piwright-core" }
+serde_json = "1"
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"

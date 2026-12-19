@@ -128,6 +128,22 @@ export function App(): React.JSX.Element {
     }
   }, [])
 
+  // Windows: нативное меню скрыто, акселераторы не доходят — Ctrl+, и Ctrl+Shift+S обрабатывает renderer.
+  useEffect(() => {
+    if (window.piwright.platform !== 'win32') return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey && event.code === 'Comma') {
+        event.preventDefault()
+        useSessionsStore.getState().openSettings()
+      } else if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey && event.code === 'KeyS') {
+        event.preventDefault()
+        useStatsStore.getState().openModal()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
   // Тема канбана: своя палитра колонок/карточек в CSS-переменных; при выключенном канбане — системные цвета.
   const centerProject = useCenterProject()
   const kanbanEnabled = settings !== null && advancedFlag(settings, centerProject, 'kanbanEnabled')

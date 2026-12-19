@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 
 use futures_util::{SinkExt, StreamExt};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::net::{TcpListener as TokioListener, TcpStream};
 use tokio::runtime::Builder;
 use tokio::sync::broadcast;
@@ -11,11 +11,15 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{accept_hdr_async_with_config, WebSocketStream};
 
 use super::{frames::ServerFrame, platform, RPC_MAX_MESSAGE_BYTES};
+use crate::shell::ShellHost;
+use crate::window_state::user_data_dir;
 
 const EVENT_BUFFER: usize = 256;
 const PING_CHANNEL: &str = "ping";
 const NOT_PORTED: &str = "not_ported";
 const MALFORMED: &str = "Malformed request";
+
+type ShellSlot = std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<dyn ShellHost>>>>;
 
 pub struct RpcServer {
     #[allow(dead_code)]
@@ -23,6 +27,7 @@ pub struct RpcServer {
     local_addr: SocketAddr,
     secret: String,
     events: broadcast::Sender<ServerFrame>,
+    shell: ShellSlot,
 }
 
 impl RpcServer {
@@ -43,8 +48,25 @@ impl RpcServer {
             platform: platform(),
             version: env!("CARGO_PKG_VERSION"),
         };
-        runtime.spawn(accept_loop(listener, events.clone(), secret.clone(), hello));
-        Ok(Self { runtime, local_addr, secret, events })
+        let shell: ShellSlot = std::sync::Arc::new(std::sync::RwLock::new(None));
+        runtime.spawn(accept_loop(
+            listener,
+            events.clone(),
+            secret.clone(),
+            hello,
+            shell.clone(),
+        ));
+        Ok(Self {
+            runtime,
+            local_addr,
+            secret,
+            events,
+            shell,
+        })
+    }
+
+    pub fn set_shell(&self, shell: std::sync::Arc<dyn ShellHost>) {
+        *self.shell.write().expect("shell lock") = Some(shell);
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -73,6 +95,7 @@ async fn accept_loop(
     events: broadcast::Sender<ServerFrame>,
     secret: String,
     hello: ServerFrame,
+    shell: ShellSlot,
 ) {
     let config = WebSocketConfig::default()
         .max_message_size(Some(RPC_MAX_MESSAGE_BYTES))
@@ -85,6 +108,7 @@ async fn accept_loop(
         let events = events.clone();
         let secret = secret.clone();
         let hello = hello.clone();
+        let shell = shell.clone();
         tokio::spawn(async move {
             let socket = accept_hdr_async_with_config(
                 stream,
@@ -101,7 +125,7 @@ async fn accept_loop(
             )
             .await;
             if let Ok(socket) = socket {
-                handle_socket(socket, events.subscribe(), hello).await;
+                handle_socket(socket, events.subscribe(), hello, shell).await;
             }
         });
     }
@@ -111,6 +135,7 @@ async fn handle_socket(
     mut socket: WebSocketStream<TcpStream>,
     mut events: broadcast::Receiver<ServerFrame>,
     hello: ServerFrame,
+    shell: ShellSlot,
 ) {
     if send_frame(&mut socket, &hello).await.is_err() {
         return;
@@ -120,7 +145,7 @@ async fn handle_socket(
             incoming = socket.next() => {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
-                        if send_frame(&mut socket, &reply(text.as_str())).await.is_err() {
+                        if send_frame(&mut socket, &reply(text.as_str(), &shell)).await.is_err() {
                             break;
                         }
                     }
@@ -144,7 +169,17 @@ async fn handle_socket(
     }
 }
 
-fn reply(text: &str) -> ServerFrame {
+const CHOOSE_DIR_CHANNEL: &str = "sessions:choose-dir";
+const SOUNDS_CHOOSE_CHANNEL: &str = "sounds:choose";
+const OPEN_EXTERNAL_CHANNEL: &str = "shell:open-external";
+const PROJECTS_REVEAL_CHANNEL: &str = "projects:reveal";
+const FILES_REVEAL_CHANNEL: &str = "files:reveal";
+const SETTINGS_REVEAL_CHANNEL: &str = "settings:reveal";
+const SHELL_UNAVAILABLE: &str = "shell unavailable";
+const SSH_NO_LOCAL_DIR: &str = "SSH project has no local folder";
+const INVALID_URL: &str = "Invalid url";
+
+fn reply(text: &str, shell: &ShellSlot) -> ServerFrame {
     let frame = match serde_json::from_str::<super::frames::ClientFrame>(text) {
         Ok(frame) => frame,
         Err(_) => return ServerFrame::Error { error: MALFORMED.to_string() },
@@ -159,12 +194,159 @@ fn reply(text: &str) -> ServerFrame {
             value: Some(Value::String("pong".to_string())),
             error: None,
         },
+        CHOOSE_DIR_CHANNEL => choose_dir(frame.id, &frame.args, shell),
+        SOUNDS_CHOOSE_CHANNEL => sounds_choose(frame.id, shell),
+        OPEN_EXTERNAL_CHANNEL => open_external(frame.id, &frame.args, shell),
+        PROJECTS_REVEAL_CHANNEL => projects_reveal(frame.id, &frame.args, shell),
+        FILES_REVEAL_CHANNEL => files_reveal(frame.id, &frame.args, shell),
+        SETTINGS_REVEAL_CHANNEL => settings_reveal(frame.id, shell),
         _ => ServerFrame::Result {
             id: frame.id,
             ok: false,
             value: None,
             error: Some(NOT_PORTED.to_string()),
         },
+    }
+}
+
+fn value_result(id: u64, value: Value) -> ServerFrame {
+    ServerFrame::Result {
+        id,
+        ok: true,
+        value: Some(value),
+        error: None,
+    }
+}
+
+fn shell_host(shell: &ShellSlot) -> Option<std::sync::Arc<dyn ShellHost>> {
+    shell.read().expect("shell lock").clone()
+}
+
+fn choose_dir(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
+    let denied = value_result(id, json!({ "ok": false, "dir": null }));
+    if !matches!(args.first().and_then(Value::as_str), Some("native") | Some("wsl")) {
+        return denied;
+    }
+    let host = match shell_host(shell) {
+        Some(host) => host,
+        None => return denied,
+    };
+    match host.choose_directory() {
+        Ok(Some(dir)) => value_result(id, json!({ "ok": true, "dir": dir })),
+        Ok(None) | Err(_) => denied,
+    }
+}
+
+fn sounds_choose(id: u64, shell: &ShellSlot) -> ServerFrame {
+    let host = match shell_host(shell) {
+        Some(host) => host,
+        None => return value_result(id, json!({ "ok": false, "error": SHELL_UNAVAILABLE, "path": "" })),
+    };
+    match host.choose_open_file() {
+        Ok(Some(path)) => value_result(id, json!({ "ok": true, "error": null, "path": path })),
+        Ok(None) => value_result(id, json!({ "ok": false, "error": null, "path": "" })),
+        Err(error) => value_result(id, json!({ "ok": false, "error": error, "path": "" })),
+    }
+}
+
+fn open_external(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
+    let invalid = value_result(id, json!({ "ok": false, "error": INVALID_URL }));
+    let url = match args.first().and_then(Value::as_str) {
+        Some(url) => url.trim(),
+        None => return invalid,
+    };
+    let lower = url.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")) {
+        return invalid;
+    }
+    let host = match shell_host(shell) {
+        Some(host) => host,
+        None => return value_result(id, json!({ "ok": false, "error": SHELL_UNAVAILABLE })),
+    };
+    match host.open_external(url) {
+        Ok(()) => value_result(id, json!({ "ok": true, "error": null })),
+        Err(error) => value_result(id, json!({ "ok": false, "error": error })),
+    }
+}
+
+fn project_kind(args: &[Value]) -> Option<&str> {
+    args.first()?.get("kind").and_then(Value::as_str)
+}
+
+fn project_dir(args: &[Value]) -> Option<&str> {
+    args.first()?.get("dir").and_then(Value::as_str)
+}
+
+fn projects_reveal(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
+    if project_kind(args) == Some("ssh") {
+        return value_result(id, json!({ "ok": false, "error": SSH_NO_LOCAL_DIR }));
+    }
+    let dir = match project_dir(args) {
+        Some(dir) => dir,
+        None => return value_result(id, json!({ "ok": false, "error": "missing dir" })),
+    };
+    let host = match shell_host(shell) {
+        Some(host) => host,
+        None => return value_result(id, json!({ "ok": false, "error": SHELL_UNAVAILABLE })),
+    };
+    match host.reveal(dir) {
+        Ok(()) => value_result(id, json!({ "ok": true, "error": null })),
+        Err(error) => value_result(id, json!({ "ok": false, "error": error })),
+    }
+}
+
+fn files_reveal(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
+    if project_kind(args) == Some("ssh") {
+        return value_result(id, json!({ "ok": false, "error": SSH_NO_LOCAL_DIR }));
+    }
+    let dir = match project_dir(args) {
+        Some(dir) => dir,
+        None => return value_result(id, json!({ "ok": false, "error": "missing dir" })),
+    };
+    let path = match args.get(1).and_then(Value::as_str) {
+        Some(path) => path,
+        None => return value_result(id, json!({ "ok": false, "error": "missing path" })),
+    };
+    let host = match shell_host(shell) {
+        Some(host) => host,
+        None => return value_result(id, json!({ "ok": false, "error": SHELL_UNAVAILABLE })),
+    };
+    match resolve_in_project(dir, path) {
+        Ok(resolved) => match host.reveal(&resolved.to_string_lossy()) {
+            Ok(()) => value_result(id, json!({ "ok": true, "error": null })),
+            Err(error) => value_result(id, json!({ "ok": false, "error": error })),
+        },
+        Err(error) => value_result(id, json!({ "ok": false, "error": error })),
+    }
+}
+
+fn resolve_in_project(dir: &str, path: &str) -> Result<std::path::PathBuf, String> {
+    let base = std::fs::canonicalize(std::path::Path::new(dir)).map_err(|error| error.to_string())?;
+    let candidate = std::path::Path::new(path);
+    let joined = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        base.join(candidate)
+    };
+    let resolved = std::fs::canonicalize(&joined).map_err(|error| error.to_string())?;
+    if !resolved.starts_with(&base) {
+        return Err("path is outside the project directory".to_string());
+    }
+    Ok(resolved)
+}
+
+fn settings_reveal(id: u64, shell: &ShellSlot) -> ServerFrame {
+    let dir = user_data_dir();
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        return value_result(id, json!({ "ok": false, "error": error.to_string() }));
+    }
+    let host = match shell_host(shell) {
+        Some(host) => host,
+        None => return value_result(id, json!({ "ok": false, "error": SHELL_UNAVAILABLE })),
+    };
+    match host.reveal(&dir.to_string_lossy()) {
+        Ok(()) => value_result(id, json!({ "ok": true, "error": null })),
+        Err(error) => value_result(id, json!({ "ok": false, "error": error })),
     }
 }
 
