@@ -227,10 +227,6 @@ export interface Settings {
   loopCloseSession: boolean
   /** Канбан-доски проекта: бандл-расширение resources/kanban (туы агента) + UI-панель. */
   kanbanEnabled: boolean
-  /** Встроенный браузер: панель WebContentsView (своя партиция сессии) + CDP для агента. */
-  browserEnabled: boolean
-  /** Агент может сам открывать панель браузера (тулза browser_open_panel); видна при browserEnabled. */
-  browserAgentPanel: boolean
   /** Фоновые сессии: демон-хост (сессии переживают закрытие приложения) + кнопки остановки в UI. */
   backgroundSessions: boolean
   /** Автоназвание новой сессии по первому промпту (одноразовый pi). Ручной rename и rename_session не трогает. */
@@ -250,7 +246,7 @@ export interface Settings {
   /** Язык интерфейса (дефолт English). */
   language: UiLanguage
   /** Состояние правых панелей — переживает перезапуск. */
-  panels: { git?: PanelPrefs; files?: PanelPrefs; terminal?: PanelPrefs; gitlog?: PanelPrefs; transferlog?: PanelPrefs; kanban?: PanelPrefs; db?: PanelPrefs; deploy?: PanelPrefs; sessions?: PanelPrefs; browser?: PanelPrefs; gitlab?: PanelPrefs }
+  panels: { git?: PanelPrefs; files?: PanelPrefs; terminal?: PanelPrefs; gitlog?: PanelPrefs; transferlog?: PanelPrefs; kanban?: PanelPrefs; db?: PanelPrefs; deploy?: PanelPrefs; sessions?: PanelPrefs; gitlab?: PanelPrefs }
   /** Развернутые проекты в панели слева (ключ projectKey) — переживает перезапуск. */
   expandedProjects: Record<string, boolean>
   /** Развернутые доски в панели канбана (ключ projectKey\0boardId). */
@@ -295,8 +291,6 @@ export interface Settings {
   projectDbConnections: Record<string, DbConnectionEntry[]>
   /** Подключения внешних хостов (деплой) на проект (ключ projectKey). */
   projectDeployTargets: Record<string, DeployTargetEntry[]>
-  /** Дефолтный профиль браузера на проект (ключ projectKey → profileId). */
-  projectBrowserProfiles: Record<string, string>
   /** Выбранный репозиторий git-панели/шапки на проект (ключ projectKey → rel из GitRepoInfo). */
   projectGitRepos: Record<string, string>
   /** Превью SQL перед применением правок таблицы БД (зелёная стрелка). */
@@ -335,20 +329,13 @@ export interface NotificationSettings {
 export interface PanelPrefs {
   open?: boolean
   width?: number
-  /** Панель DevTools браузера открыта (док внизу панели браузера). */
-  devTools?: boolean
-  /** Высота дока DevTools в панели браузера. */
-  devToolsHeight?: number
   /** Высота терминального дока (горизонтальная область внизу). */
   height?: number
   /** Git-панель: группировать изменения по репозиториям (несколько репо в проекте). */
   groupByRepo?: boolean
 }
 
-export type PanelName = 'git' | 'files' | 'terminal' | 'gitlog' | 'transferlog' | 'kanban' | 'db' | 'deploy' | 'sessions' | 'browser' | 'gitlab'
-
-/** Действие зума из меню приложения (канал app:menu-browser-zoom). */
-export type BrowserZoomAction = 'in' | 'out' | 'reset'
+export type PanelName = 'git' | 'files' | 'terminal' | 'gitlog' | 'transferlog' | 'kanban' | 'db' | 'deploy' | 'sessions' | 'gitlab'
 
 /** Сохранённая вкладка сессии для восстановления после рестарта (эффект Herdr): при старте
  *  хост пересоздаётся; живой ребёнок демона аттачится, мёртвый — обычный респавн с --session;
@@ -1009,204 +996,6 @@ export interface PendingDialog {
   hostId: string
   id: string
   dialog: ExtensionDialog
-}
-
-/** Прямоугольник области таба браузера в координатах окна (renderer считает по DOM). */
-export interface BrowserRect {
-  x: number
-  y: number
-  width: number
-  height: number
-}
-
-/** Сводка таба браузера (снапшот; живые обновления — push-канал browser:event). */
-export interface BrowserTabInfo {
-  id: string
-  url: string
-  title: string
-  favicon: string | null
-  /** Таб сейчас воспроизводит звук. */
-  audio: boolean
-  /** Таб глушит звук (webContents.setAudioMuted). */
-  muted: boolean
-  loading: boolean
-  canGoBack: boolean
-  canGoForward: boolean
-  /** Профиль (партиция) таба — определяет, чью историю искать. */
-  profileId: string
-  /** Уровень зума (session zoomLevel, 0 = 100%). */
-  zoomLevel: number
-  /** Для этого таба открыт прикомандированный DevTools. */
-  devToolsOpen: boolean
-  /** Element-pick mode is on (Overlay searchForNode). */
-  inspecting: boolean
-  /** Renderer-only: agent sent a page command on this tab within the last 20s. */
-  agentActive?: boolean
-}
-
-/** Событие таба браузера: renderer обновляет стор табов из этих сообщений. */
-export type BrowserTabEvent =
-  | { type: 'created'; tab: BrowserTabInfo }
-  | { type: 'navigated'; url: string; canGoBack: boolean; canGoForward: boolean }
-  | { type: 'title'; title: string }
-  | { type: 'favicon'; url: string | null }
-  | { type: 'audio'; audible: boolean; muted: boolean }
-  | { type: 'zoom'; level: number }
-  | { type: 'devtools'; open: boolean }
-  | { type: 'inspect'; on: boolean }
-  | { type: 'loading'; loading: boolean }
-  | { type: 'failed'; description: string }
-  | { type: 'closed' }
-  /** Глобальное (tabId ''): изменился стек закрытых табов (count доступен для переоткрытия). */
-  | { type: 'closed-changed'; count: number }
-
-export interface BrowserEventMessage {
-  tabId: string
-  event: BrowserTabEvent
-}
-
-export interface BrowserAgentActivityMessage {
-  tabId: string
-}
-
-export interface BrowserOpResult {
-  ok: boolean
-  error: string | null
-}
-
-export interface BrowserTabResult extends BrowserOpResult {
-  tab: BrowserTabInfo | null
-}
-
-export interface BrowserListResult extends BrowserOpResult {
-  tabs: BrowserTabInfo[]
-  /** Размер стека закрытых табов (кнопка переоткрытия). */
-  closedCount: number
-}
-
-export interface BrowserZoomResult extends BrowserOpResult {
-  /** Текущий уровень зума таба (session zoomLevel). */
-  level: number | null
-}
-
-export interface BrowserDevToolsResult extends BrowserOpResult {
-  /** Состояние дока DevTools после переключения (источник истины — main). */
-  open: boolean | null
-}
-
-export interface BrowserInspectResult extends BrowserOpResult {
-  /** Pick mode after the call. */
-  on: boolean | null
-}
-
-export interface BrowserElementBox {
-  x: number
-  y: number
-  width: number
-  height: number
-}
-
-/** Element picked on a browser tab. htmlSnippet is clipped to 4096; secret attribute values are [redacted]. */
-export interface BrowserElementGrab {
-  url: string
-  title: string
-  tabId: string
-  tag: string
-  selector: string
-  role: string | null
-  name: string | null
-  rect: { viewport: BrowserElementBox; page: BrowserElementBox }
-  text: string
-  nearby: string
-  htmlSnippet: string
-  styles: Record<string, string>
-}
-
-export interface BrowserInspectPick {
-  tabId: string
-  grab: BrowserElementGrab
-}
-
-/** CDP Page.captureScreenshot clip. CSS pixels; scale 1 keeps viewport resolution. */
-export interface BrowserCaptureClip {
-  x: number
-  y: number
-  width: number
-  height: number
-  scale: number
-}
-
-/** Viewport PNG. multiplier = image pixels / CSS viewport width (DPR and zoom together). */
-export interface BrowserCaptureResult {
-  ok: boolean
-  error: string | null
-  data: string
-  width: number
-  height: number
-  multiplier: number
-}
-
-/** Визит в журнале истории браузера (per-profile, новейшие первыми). */
-export interface BrowserHistoryEntry {
-  url: string
-  title: string
-  /** Время визита (epoch ms). */
-  ts: number
-  /** Число визитов (для ранжирования подсказок); отсутствует в записях старых версий. */
-  visits?: number
-}
-
-export interface BrowserHistoryResult extends BrowserOpResult {
-  visits: BrowserHistoryEntry[]
-}
-
-/** Подсказка адресной строки: запись истории + диапазон совпадения с запросом для подсветки. */
-export interface BrowserSuggestion {
-  url: string
-  title: string
-  visits: number
-  ts: number
-  /** Где совпал запрос (подсветка префикса); null — пустой запрос (топ-сайты). */
-  matchField: 'url' | 'title' | null
-  matchStart: number
-  matchLength: number
-}
-
-export interface BrowserSuggestResult extends BrowserOpResult {
-  suggestions: BrowserSuggestion[]
-}
-
-/** Именованный профиль браузера (партиция persist:browser-<id>); 'default' встроен и не удаляется. */
-export interface BrowserProfileInfo {
-  id: string
-  name: string
-}
-
-export interface BrowserProfilesResult extends BrowserOpResult {
-  profiles: BrowserProfileInfo[]
-}
-
-export interface BrowserProfileResult extends BrowserOpResult {
-  profile: BrowserProfileInfo | null
-}
-
-/** Источник импорта cookies: профиль Chrome/Edge на этой машине (Windows). */
-export interface BrowserImportSource {
-  browser: 'chrome' | 'edge'
-  /** Каталог профиля (<User Data>\Default и т.п.). */
-  dir: string
-  /** Отображаемое имя (из Local State info_cache, иначе имя каталога). */
-  name: string
-}
-
-export interface BrowserImportSourcesResult extends BrowserOpResult {
-  sources: BrowserImportSource[]
-}
-
-export interface BrowserImportResult extends BrowserOpResult {
-  imported: number
-  skipped: number
-  warnings: string[]
 }
 
 export type TerminalProfileId = 'powershell' | 'cmd' | 'gitbash' | 'wsl' | 'ssh' | 'bash' | 'zsh' | 'fish'
@@ -1979,61 +1768,6 @@ export interface PiWrightApi {
   termClose(id: string): Promise<TerminalOpResult>
   termInput(id: string, data: string): void
   termResize(id: string, cols: number, rows: number): void
-  /** Создать таб браузера (в фоне, без активации); null/ошибка — окно недоступно (веб-режим). */
-  browserCreate(url: string, profileId?: string): Promise<BrowserTabResult>
-  browserClose(id: string): Promise<BrowserOpResult>
-  /** Активировать таб (view привязывается к окну); null — открепить активный (панель закрыта). */
-  browserActivate(id: string | null): Promise<BrowserOpResult>
-  browserNavigate(id: string, url: string): Promise<BrowserOpResult>
-  browserBack(id: string): Promise<BrowserOpResult>
-  browserForward(id: string): Promise<BrowserOpResult>
-  browserReload(id: string): Promise<BrowserOpResult>
-  /** Границы таба в координатах окна (ресайз/скролл/переключение вкладок) — fire-and-forget. */
-  browserSetBounds(id: string, rect: BrowserRect): void
-  /** Переключить глушение звука таба; null/ошибка — таб неизвестен. */
-  browserMute(id: string): Promise<BrowserOpResult>
-  /** Установить зум таба в процентах (ближайшая ступень лестницы Chrome; запоминается по origin). */
-  browserSetZoom(id: string, percent: number): Promise<BrowserZoomResult>
-  /** Шаг зума: in/out/reset (как пункты меню и Ctrl+/-/0). */
-  browserZoomStep(id: string, action: BrowserZoomAction): Promise<BrowserZoomResult>
-  /** Текущий уровень зума таба. */
-  browserGetZoom(id: string): Promise<BrowserZoomResult>
-  /** Открыть/закрыть прикомандированный DevTools таба; open — фактическое состояние дока. */
-  browserDevToolsToggle(id: string): Promise<BrowserDevToolsResult>
-  /** Turn element-pick mode on or off for a tab. */
-  browserInspectSet(id: string, on: boolean): Promise<BrowserInspectResult>
-  onBrowserInspectPick(cb: (pick: BrowserInspectPick) => void): () => void
-  /** Viewport PNG of a shown tab. clip null — full viewport; otherwise that CSS rect. */
-  browserCapture(id: string, clip?: BrowserCaptureClip | null): Promise<BrowserCaptureResult>
-  /** Границы дока DevTools в координатах окна — fire-and-forget. */
-  browserSetDevToolsBounds(rect: BrowserRect): void
-  /** Список живых табов (после перезагрузки renderer'а табы в main остаются). */
-  browserList(): Promise<BrowserListResult>
-  /** `localhost:PORT/<token>` of the live CDP proxy; null when the proxy is down. */
-  browserCdpEndpoint(): Promise<string | null>
-  /** Поиск по журналу визитов профиля: подстрока в url/title, пустой запрос — недавние. */
-  browserHistorySearch(profileId: string, query: string, limit?: number): Promise<BrowserHistoryResult>
-  /** Подсказки адресной строки: ранжирование истории (префикс > подстрока, частота, свежесть). */
-  browserSuggest(profileId: string, query: string, limit?: number): Promise<BrowserSuggestResult>
-  /** Переоткрыть последний закрытый таб (стек в main, в рамках запуска приложения). */
-  browserReopen(): Promise<BrowserTabResult>
-  /** Профили браузера (партиции сессий); 'default' всегда первый. */
-  browserProfilesList(): Promise<BrowserProfilesResult>
-  browserProfilesCreate(name: string): Promise<BrowserProfileResult>
-  /** Удалить профиль: закрыть его табы, вычистить партицию и журнал истории. */
-  browserProfilesDelete(id: string): Promise<BrowserOpResult>
-  /** Импорт cookies в профиль из файла (Netscape/JSON); без filePath — нативный диалог выбора. */
-  browserImportFile(profileId: string, filePath?: string): Promise<BrowserImportResult>
-  /** Профили Chrome/Edge на этой машине (Windows), доступные для импорта cookies. */
-  browserImportSources(): Promise<BrowserImportSourcesResult>
-  /** Импорт cookies из профиля Chrome/Edge (DPAPI-расшифровка; v20 app-bound пропускается с предупреждением). */
-  browserImportChrome(profileId: string, sourceDir: string): Promise<BrowserImportResult>
-  onBrowserEvent(cb: (message: BrowserEventMessage) => void): () => void
-  onBrowserAgentActivity(cb: (message: BrowserAgentActivityMessage) => void): () => void
-  /** Пункт меню «Zoom In/Out/Reset (browser tab)» — действие к активному табу панели браузера. */
-  onMenuBrowserZoom(cb: (action: BrowserZoomAction) => void): () => void
-  /** Пункт меню «Toggle Browser DevTools». */
-  onMenuBrowserDevTools(cb: () => void): () => void
   onPiEvent(cb: (message: PiEventMessage) => void): () => void
   onPiStatus(cb: (status: PiStatus) => void): () => void
   onFilesChanged(cb: (message: FileChangedMessage) => void): () => void
@@ -2048,8 +1782,6 @@ export const SETTINGS_SET_CHANNEL = 'settings:set'
 export const SETTINGS_REVEAL_CHANNEL = 'settings:reveal'
 export const APP_MENU_SETTINGS_CHANNEL = 'app:menu-settings'
 export const APP_MENU_STATS_CHANNEL = 'app:menu-stats'
-export const APP_MENU_BROWSER_ZOOM_CHANNEL = 'app:menu-browser-zoom'
-export const APP_MENU_BROWSER_DEVTOOLS_CHANNEL = 'app:menu-browser-devtools'
 export const STATS_QUERY_CHANNEL = 'stats:query'
 export const APP_VERSION_CHANNEL = 'app:version'
 export const APP_CHANGELOG_CHANNEL = 'app:changelog'
@@ -2274,36 +2006,6 @@ export const TERM_CREATE_CHANNEL = 'term:create'
 export const TERM_CLOSE_CHANNEL = 'term:close'
 export const TERM_INPUT_CHANNEL = 'term:input'
 export const TERM_RESIZE_CHANNEL = 'term:resize'
-export const BROWSER_CREATE_CHANNEL = 'browser:create'
-export const BROWSER_CLOSE_CHANNEL = 'browser:close'
-export const BROWSER_ACTIVATE_CHANNEL = 'browser:activate'
-export const BROWSER_NAVIGATE_CHANNEL = 'browser:navigate'
-export const BROWSER_BACK_CHANNEL = 'browser:back'
-export const BROWSER_FORWARD_CHANNEL = 'browser:forward'
-export const BROWSER_RELOAD_CHANNEL = 'browser:reload'
-export const BROWSER_SET_BOUNDS_CHANNEL = 'browser:set-bounds'
-export const BROWSER_LIST_CHANNEL = 'browser:list'
-export const BROWSER_CDP_ENDPOINT_CHANNEL = 'browser:cdp-endpoint'
-export const BROWSER_HISTORY_SEARCH_CHANNEL = 'browser:history-search'
-export const BROWSER_SUGGEST_CHANNEL = 'browser:suggest'
-export const BROWSER_REOPEN_CHANNEL = 'browser:reopen'
-export const BROWSER_EVENT_CHANNEL = 'browser:event'
-export const BROWSER_AGENT_ACTIVITY_CHANNEL = 'browser:agentActivity'
-export const BROWSER_PROFILES_LIST_CHANNEL = 'browser:profiles-list'
-export const BROWSER_PROFILES_CREATE_CHANNEL = 'browser:profiles-create'
-export const BROWSER_PROFILES_DELETE_CHANNEL = 'browser:profiles-delete'
-export const BROWSER_IMPORT_FILE_CHANNEL = 'browser:import-file'
-export const BROWSER_IMPORT_SOURCES_CHANNEL = 'browser:import-sources'
-export const BROWSER_IMPORT_CHROME_CHANNEL = 'browser:import-chrome'
-export const BROWSER_MUTE_CHANNEL = 'browser:mute'
-export const BROWSER_SET_ZOOM_CHANNEL = 'browser:set-zoom'
-export const BROWSER_ZOOM_STEP_CHANNEL = 'browser:zoom-step'
-export const BROWSER_GET_ZOOM_CHANNEL = 'browser:get-zoom'
-export const BROWSER_DEVTOOLS_TOGGLE_CHANNEL = 'browser:devtools-toggle'
-export const BROWSER_SET_DEVTOOLS_BOUNDS_CHANNEL = 'browser:set-devtools-bounds'
-export const BROWSER_INSPECT_SET_CHANNEL = 'browser:inspect-set'
-export const BROWSER_INSPECT_PICK_CHANNEL = 'browser:inspect-pick'
-export const BROWSER_CAPTURE_CHANNEL = 'browser:capture'
 export const TERM_DATA_CHANNEL = 'term:data'
 export const TERM_EXIT_CHANNEL = 'term:exit'
 export const PI_EVENT_CHANNEL = 'pi:event'

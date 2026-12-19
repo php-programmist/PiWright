@@ -304,8 +304,6 @@ function SettingsForm({ settings, project, onClose }: { settings: Settings; proj
                 loopsEnabled: advancedFlag(settings, project, 'loopsEnabled'),
                 loopCloseSession: advancedFlag(settings, project, 'loopCloseSession'),
                 kanbanEnabled: advancedFlag(settings, project, 'kanbanEnabled'),
-                browserEnabled: advancedFlag(settings, project, 'browserEnabled'),
-                browserAgentPanel: advancedFlag(settings, project, 'browserAgentPanel'),
                 dbSqlPreview: advancedFlag(settings, project, 'dbSqlPreview'),
                 backgroundSessions: advancedFlag(settings, project, 'backgroundSessions'),
                 autoSessionRename: advancedFlag(settings, project, 'autoSessionRename'),
@@ -317,8 +315,6 @@ function SettingsForm({ settings, project, onClose }: { settings: Settings; proj
                 loopsEnabled: draft.loopsEnabled,
                 loopCloseSession: draft.loopCloseSession,
                 kanbanEnabled: draft.kanbanEnabled,
-                browserEnabled: draft.browserEnabled,
-                browserAgentPanel: draft.browserAgentPanel,
                 dbSqlPreview: draft.dbSqlPreview,
                 backgroundSessions: draft.backgroundSessions,
                 autoSessionRename: draft.autoSessionRename,
@@ -349,12 +345,6 @@ const LOOPS_EXPLANATION =
 
 const KANBAN_EXPLANATION =
   'The extension adds kanban board tools to the agent: pick up a task, create and move cards, leave a comment with links to the session and commits. Boards are stored in .piwright/kanban at the root of the main repository (worktree sessions see a single board) and are committed together with the code; attachments go to .piwright/kanban/attachments (not committed to git).'
-
-const BROWSER_EXPLANATION =
-  'The panel embeds a real Chromium (WebContentsView) with its own session partition — cookies, cache and storage are isolated from the system browser. While the panel is open, the agent connects to the same tabs over CDP (Playwright).'
-
-const BROWSER_AGENT_PANEL_EXPLANATION =
-  'Adds a browser_open_panel tool to the agent: it can open the browser panel in the window by itself (for example, right before opening a page for you). The tool appears in new sessions after the setting is enabled.'
 
 const BACKGROUND_SESSIONS_EXPLANATION =
   'Sessions run in a separate background daemon: they keep working after the app is closed and survive its restart, and the “Stop session” buttons become available. When off, sessions live in the app process (as in 0.5.0) and stop together with it, and the stop buttons are hidden. New sessions pick up the toggle immediately; a restart is recommended after switching.'
@@ -424,21 +414,6 @@ function AdvancedFeatures({
           {t('Enable kanban boards (agent tools and the boards panel)')}
           <Hint text={t(KANBAN_EXPLANATION)} />
         </label>
-      </section>
-      <section className="settings-section">
-        <h3>{t('Browser')}</h3>
-        <label className="settings-check">
-          <input type="checkbox" checked={values.browserEnabled} onChange={(e) => onToggle('browserEnabled', e.target.checked)} />
-          {t('Enable the browser panel (embedded Chromium in an isolated session)')}
-          <Hint text={t(BROWSER_EXPLANATION)} />
-        </label>
-        {values.browserEnabled && (
-          <label className="settings-check">
-            <input type="checkbox" checked={values.browserAgentPanel} onChange={(e) => onToggle('browserAgentPanel', e.target.checked)} />
-            {t('Let the agent open the browser panel itself (browser_open_panel tool)')}
-            <Hint text={t(BROWSER_AGENT_PANEL_EXPLANATION)} />
-          </label>
-        )}
       </section>
       <section className="settings-section">
         <h3>{t('GitLab')}</h3>

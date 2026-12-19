@@ -28,7 +28,6 @@ import { stopSession } from '../../lib/worktree-cleanup'
 import { formatCompactDuration } from '../../lib/duration'
 import { injectIntoPrompt, onPromptInject } from '../../lib/prompt-inject'
 import { onAttachmentInject } from '../../lib/attachment-inject'
-import { formatBrowserGrab } from '../../../../shared/browser-grab'
 import { sameProjectDir, splitWorktreeHostDir } from '../../../../shared/worktree'
 import { advancedFlag } from '../../../../shared/advanced'
 import { slashTokenOf, filterSlashCommands } from '../../../../shared/slash-commands'
@@ -666,13 +665,9 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
       setInput((v) => `${v}${v.length > 0 && !v.endsWith(' ') ? ' ' : ''}${text} `)
     })
     const offAttach = onAttachmentInject((res) => addAttachmentRef.current(res))
-    const offPick = window.piwright.onBrowserInspectPick((msg) => {
-      injectIntoPrompt(formatBrowserGrab(msg.grab))
-    })
     return () => {
       offInject()
       offAttach()
-      offPick()
     }
   }, [])
   useLayoutEffect(() => {

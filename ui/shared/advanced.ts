@@ -6,8 +6,6 @@ export const ADVANCED_KEYS = [
   'loopsEnabled',
   'loopCloseSession',
   'kanbanEnabled',
-  'browserEnabled',
-  'browserAgentPanel',
   'dbSqlPreview',
   'backgroundSessions',
   'autoSessionRename',
@@ -26,8 +24,6 @@ export interface AdvancedSource {
   loopsEnabled: boolean
   loopCloseSession: boolean
   kanbanEnabled: boolean
-  browserEnabled: boolean
-  browserAgentPanel: boolean
   dbSqlPreview: boolean
   backgroundSessions: boolean
   autoSessionRename: boolean
@@ -78,7 +74,7 @@ export function advancedFlag(settings: AdvancedSource, project: { kind: string; 
   return override ?? global
 }
 
-/** Сервис на процесс (демон, CDP): жив, если глобально включён или хотя бы один проект явно включил.
+/** Сервис на процесс (демон): жив, если глобально включён или хотя бы один проект явно включил.
  *  Явный false проекта глобальный сервис не гасит — он ещё нужен остальным. */
 export function advancedFlagAny(settings: AdvancedSource, key: AdvancedKey): boolean {
   if (settings[key]) return true
