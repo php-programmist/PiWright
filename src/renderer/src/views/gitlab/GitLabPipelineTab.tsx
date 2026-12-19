@@ -105,6 +105,7 @@ export function GitLabPipelineTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
   }, [])
 
   const applyView = (result: GitLabCiViewResult, requested: string): void => {
+    writePipeline(requested, cacheValue(result), Date.now())
     setLoadedScope(requested)
     if (!result.ok || result.pipeline === null) {
       setPipeline(null)
@@ -136,7 +137,6 @@ export function GitLabPipelineTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
       const result = await window.piwright.gitlabCiGet(paramsRef.current.project, pipelineId, paramsRef.current.repo)
       if (stopped || ticket !== loadGen.current) return
       applyView(result, scope)
-      writePipeline(scope, cacheValue(result), Date.now())
       arm(GITLAB_TAB_FRESH_MS)
     }
     armRef.current = arm
@@ -195,7 +195,6 @@ export function GitLabPipelineTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
     const result = await window.piwright.gitlabCiGet(tab.project, pipelineId, tab.repo)
     if (!alive.current || ticket !== loadGen.current) return
     applyView(result, scope)
-    writePipeline(scope, cacheValue(result), Date.now())
     armRef.current(GITLAB_TAB_FRESH_MS)
   }
 
