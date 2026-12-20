@@ -3,10 +3,13 @@
 use tokio::runtime::Builder;
 
 pub mod daemon;
+pub mod db;
+pub mod deploy;
 pub mod files;
 pub mod notify;
 pub mod git;
 pub mod gitlab;
+pub mod http_client;
 pub mod kanban;
 pub mod mcp;
 pub mod models;

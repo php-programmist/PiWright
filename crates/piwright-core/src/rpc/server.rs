@@ -200,6 +200,7 @@ async fn accept_loop(listener: TokioListener, conn: Arc<Conn>, secret: String, r
                 handle_socket(
                     socket,
                     conn.events.subscribe(),
+                    conn.events.clone(),
                     conn.hello.clone(),
                     conn.shell.clone(),
                     conn.hub.clone(),
@@ -229,6 +230,7 @@ where
         handle_socket(
             socket,
             conn.events.subscribe(),
+            conn.events.clone(),
             conn.hello.clone(),
             conn.shell.clone(),
             conn.hub.clone(),
@@ -249,6 +251,7 @@ where
 async fn handle_socket<S>(
     mut socket: WebSocketStream<S>,
     mut events: broadcast::Receiver<ServerFrame>,
+    events_tx: broadcast::Sender<ServerFrame>,
     hello: ServerFrame,
     shell: ShellSlot,
     hub: Arc<SessionHub>,
@@ -278,6 +281,18 @@ async fn handle_socket<S>(
                             }
                             Ok(frame) if frame.channel.starts_with("git:") || frame.channel.starts_with("worktree:") => {
                                 crate::git::invoke(&frame).await
+                            }
+                            Ok(frame) if frame.channel.starts_with("db:") => crate::db::invoke(&frame).await,
+                            Ok(frame) if frame.channel.starts_with("http:") => crate::http_client::invoke(&frame).await,
+                            Ok(frame) if frame.channel.starts_with("deploy:") => {
+                                crate::deploy::invoke(&frame, &events_tx).await
+                            }
+                            Ok(frame) if frame.channel == "files:write" || frame.channel == "files:delete" => {
+                                let response = reply(text.as_str(), &shell, &files, &remote);
+                                if files_change_ok(&response) {
+                                    crate::deploy::after_files(&frame, &events_tx).await;
+                                }
+                                response
                             }
                             Ok(frame) if frame.channel.starts_with("gitlab:") => {
                                 crate::gitlab::invoke(&frame, shell.clone()).await
@@ -550,6 +565,13 @@ const MODELS_REVEAL_CHANNEL: &str = "models:reveal";
 const SHELL_UNAVAILABLE: &str = "shell unavailable";
 const SSH_NO_LOCAL_DIR: &str = "SSH project has no local folder";
 const INVALID_URL: &str = "Invalid url";
+
+fn files_change_ok(frame: &ServerFrame) -> bool {
+    match frame {
+        ServerFrame::Result { ok: true, value: Some(value), .. } => value.get("ok").and_then(Value::as_bool) != Some(false),
+        _ => false,
+    }
+}
 
 fn reply(text: &str, shell: &ShellSlot, files: &FileHub, remote: &RemoteHub) -> ServerFrame {
     let frame = match serde_json::from_str::<super::frames::ClientFrame>(text) {
