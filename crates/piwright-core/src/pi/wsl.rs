@@ -1,5 +1,16 @@
 use crate::pi::shell::{bash_command, shell_quote};
 
+pub const WSL_PI_PROBE_SCRIPT: &str = "command -v pi 2>/dev/null || { [ -x \"$HOME/.local/bin/pi\" ] && echo \"$HOME/.local/bin/pi\"; } || { [ -x \"/usr/local/bin/pi\" ] && echo \"/usr/local/bin/pi\"; } || { [ -x \"/usr/bin/pi\" ] && echo \"/usr/bin/pi\"; }";
+
+pub fn parse_wsl_pi_path(stdout: &str) -> Option<String> {
+    stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && line.contains("/pi"))
+        .next()
+        .map(str::to_string)
+}
+
 pub fn build_wsl_spawn_args(
     distro: &str,
     wsl_cwd: Option<&str>,
@@ -52,7 +63,17 @@ pub fn parse_wsl_distros(buffer: &[u8]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_wsl_distros;
+    use super::{parse_wsl_distros, parse_wsl_pi_path};
+
+    #[test]
+    fn parse_wsl_pi_path_picks_first_line_with_pi_and_ignores_noise() {
+        let stdout = "banner noise\n\n  /home/dev/.local/bin/pi  \n/usr/bin/pi\n";
+        assert_eq!(
+            parse_wsl_pi_path(stdout).as_deref(),
+            Some("/home/dev/.local/bin/pi")
+        );
+        assert_eq!(parse_wsl_pi_path("only noise\n"), None);
+    }
 
     #[test]
     fn utf16le_buffer_decodes_and_filters() {

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -7,6 +8,12 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
+use crate::git::exec::{wsl_cwd_for, wsl_distro};
+use crate::pi::native::{
+    native_spawn_command, path_dirs_from_env, posix_pi_candidates, resolve_local_pi, windows_pi_candidates,
+};
+use crate::pi::wsl::{parse_wsl_pi_path, WSL_PI_PROBE_SCRIPT};
+use crate::pi::{native_plan, wsl_plan, SpawnPath};
 use crate::rpc::frames::ServerFrame;
 use crate::settings;
 use crate::win_spawn::hide_console;
@@ -249,23 +256,24 @@ impl SessionHub {
         title: Option<&str>,
         extra: plan::SpawnExtra<'_>,
     ) -> Result<String, String> {
-        let program = pi_program()?;
         let dir = project
             .get("dir")
             .and_then(Value::as_str)
             .ok_or_else(|| "invalid project".to_string())?;
-        let mut command = Command::new(&program);
-        hide_console(&mut command);
-        command.args(pi_args());
+        let kind = project
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("native");
+        let mut args = pi_args();
         if let Some(file) = session_file {
-            command.arg("--session").arg(file);
+            args.push("--session".to_string());
+            args.push(file.to_string());
         }
-        command
-            .current_dir(dir)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
+        let mut command = match kind {
+            "native" => native_command(dir, &args)?,
+            "wsl" => wsl_command(dir, &args)?,
+            _ => return Err("SSH sessions are not ported".to_string()),
+        };
         let mut child = command.spawn().map_err(|error| error.to_string())?;
         let stdin = child.stdin.take().ok_or_else(|| "pi stdin is not a pipe".to_string())?;
         let stdout = child.stdout.take().ok_or_else(|| "pi stdout is not a pipe".to_string())?;
@@ -874,22 +882,126 @@ fn image_mime(name: &str) -> Option<&'static str> {
     }
 }
 
-fn pi_program() -> Result<String, String> {
+fn filter_settings_pi_path(kind: &str, raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let posix = trimmed.starts_with('/') || trimmed.starts_with("~/");
+    if kind == "native" {
+        if posix {
+            None
+        } else {
+            Some(trimmed.to_string())
+        }
+    } else if posix {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+fn resolve_native_pi(settings: &Value) -> Result<String, String> {
     if let Ok(program) = std::env::var("PIWRIGHT_PI_BIN") {
         if !program.trim().is_empty() {
             return Ok(program);
         }
     }
+    let settings_path = filter_settings_pi_path(
+        "native",
+        settings.get("piPathNative").and_then(Value::as_str).unwrap_or(""),
+    );
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    let path_dirs = path_dirs_from_env(std::env::var("PATH").ok().as_deref(), separator);
+    let exe_names: &[&str] = if cfg!(windows) {
+        &["pi.cmd", "pi.exe", "pi"]
+    } else {
+        &["pi"]
+    };
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .unwrap_or_default();
+    let candidates = if cfg!(windows) {
+        windows_pi_candidates(&home)
+    } else {
+        posix_pi_candidates(&home)
+    };
+    resolve_local_pi(
+        settings_path.as_deref(),
+        &path_dirs,
+        exe_names,
+        &candidates,
+        &|path| Path::new(path).exists(),
+    )
+    .ok_or_else(|| "Could not find the pi executable on the host. Set it in settings.".to_string())
+}
+
+fn native_command(dir: &str, args: &[String]) -> Result<Command, String> {
     let settings = settings::get();
-    let path = settings
-        .get("piPathNative")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    if path.is_empty() {
-        return Err("pi not configured".to_string());
+    let pi_path = resolve_native_pi(&settings)?;
+    let plan = native_plan(Path::new(&pi_path), args, Some(Path::new(dir)), &[]);
+    match plan {
+        SpawnPath::Native {
+            program,
+            args,
+            raw_tail,
+            cwd,
+            env,
+        } => {
+            let mut command =
+                native_spawn_command(&program, &args, raw_tail.as_deref(), cwd.as_deref(), &env);
+            command.stderr(std::process::Stdio::null());
+            command.kill_on_drop(true);
+            Ok(command)
+        }
+        _ => unreachable!("native_plan only produces a native spawn"),
     }
-    Ok(path.to_string())
+}
+
+fn wsl_command(dir: &str, args: &[String]) -> Result<Command, String> {
+    if !cfg!(windows) {
+        return Err("WSL backend is only available on Windows.".to_string());
+    }
+    let distro =
+        wsl_distro().ok_or_else(|| "No WSL distro available. Set it in settings.".to_string())?;
+    let settings = settings::get();
+    let configured = filter_settings_pi_path(
+        "wsl",
+        settings.get("piPathWsl").and_then(Value::as_str).unwrap_or(""),
+    );
+    let pi_path = match configured {
+        Some(path) => path,
+        None => probe_wsl_pi(&distro).ok_or_else(|| {
+            format!("Could not find the pi executable in WSL distro \"{distro}\". Set it in settings.")
+        })?,
+    };
+    let cwd = wsl_cwd_for(&distro, dir);
+    let plan = wsl_plan(&distro, &pi_path, args, cwd.as_deref(), None);
+    match plan {
+        SpawnPath::Wsl { program, args } => {
+            let mut command = Command::new(program);
+            hide_console(&mut command);
+            command.args(args);
+            command
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true);
+            Ok(command)
+        }
+        _ => unreachable!("wsl_plan only produces a wsl spawn"),
+    }
+}
+
+fn probe_wsl_pi(distro: &str) -> Option<String> {
+    let output = hide_console(&mut std::process::Command::new("wsl.exe"))
+        .args(["-d", distro, "--exec", "bash", "-lic", WSL_PI_PROBE_SCRIPT])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_wsl_pi_path(&String::from_utf8_lossy(&output.stdout))
 }
 
 fn pi_args() -> Vec<String> {
@@ -904,4 +1016,28 @@ fn pi_args() -> Vec<String> {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::filter_settings_pi_path;
+    use crate::pi::native::{resolve_local_pi, windows_pi_candidates};
+
+    #[test]
+    fn native_resolve_falls_back_to_path_when_settings_empty_or_posix() {
+        let dirs = vec!["C:\\tools".to_string()];
+        let names = ["pi.cmd", "pi.exe", "pi"];
+        let candidates = windows_pi_candidates("C:\\Users\\dev");
+        let exists = |path: &str| path == "C:\\tools\\pi.cmd";
+
+        let empty = filter_settings_pi_path("native", "");
+        assert_eq!(empty, None);
+        let resolved = resolve_local_pi(empty.as_deref(), &dirs, &names, &candidates, &exists);
+        assert_eq!(resolved.as_deref(), Some("C:\\tools\\pi.cmd"));
+
+        let posix = filter_settings_pi_path("native", "/usr/bin/pi");
+        assert_eq!(posix, None);
+        let resolved = resolve_local_pi(posix.as_deref(), &dirs, &names, &candidates, &exists);
+        assert_eq!(resolved.as_deref(), Some("C:\\tools\\pi.cmd"));
+    }
 }
