@@ -1,5 +1,6 @@
 use std::net::SocketAddr;
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 use tokio::io::AsyncWriteExt;
@@ -44,6 +45,216 @@ pub fn quote_mysql(ident: &str) -> String {
     format!("`{}`", ident.replace('`', "``"))
 }
 
+fn quote_for(mysql: bool) -> fn(&str) -> String {
+    if mysql {
+        quote_mysql
+    } else {
+        quote_pg
+    }
+}
+
+fn sql_literal(value: Option<&str>, mysql: bool) -> String {
+    let Some(text) = value else {
+        return "NULL".to_string();
+    };
+    let escaped = text.replace('\'', "''");
+    let escaped = if mysql {
+        escaped.replace('\\', "\\\\")
+    } else {
+        escaped
+    };
+    format!("'{}'", escaped)
+}
+
+fn build_select_sql(schema: &str, table: &str, limit: i64, offset: i64, order: Option<(&str, bool)>, filters: &[(&str, &str)], mysql: bool) -> (String, String) {
+    let quote = quote_for(mysql);
+    let target = format!("{}.{}", quote(schema), quote(table));
+    let clauses: Vec<String> = filters
+        .iter()
+        .map(|(column, value)| format!("{} = {}", quote(column), sql_literal(Some(value), mysql)))
+        .collect();
+    let where_sql = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+    let order_sql = match order {
+        Some((column, desc)) => format!(" ORDER BY {} {}", quote(column), if desc { "DESC" } else { "ASC" }),
+        None => String::new(),
+    };
+    (
+        format!("SELECT * FROM {}{}{} LIMIT {} OFFSET {}", target, where_sql, order_sql, limit, offset),
+        format!("SELECT count(*) AS total FROM {}{}", target, where_sql),
+    )
+}
+
+enum ChangeKind {
+    Insert,
+    Update,
+    Delete,
+}
+
+struct PendingChange {
+    kind: ChangeKind,
+    keys: Map<String, Value>,
+    values: Map<String, Value>,
+}
+
+fn build_change_statements(schema: &str, table: &str, primary_keys: &[String], changes: &[PendingChange], mysql: bool) -> Vec<String> {
+    let quote = quote_for(mysql);
+    let target = format!("{}.{}", quote(schema), quote(table));
+    changes
+        .iter()
+        .map(|change| {
+            let where_sql = primary_keys
+                .iter()
+                .map(|pk| format!("{} = {}", quote(pk), sql_literal(change.keys.get(pk).and_then(Value::as_str), mysql)))
+                .collect::<Vec<String>>()
+                .join(" AND ");
+            match change.kind {
+                ChangeKind::Delete => format!("DELETE FROM {} WHERE {}", target, where_sql),
+                ChangeKind::Insert => {
+                    let columns: Vec<String> = change.values.keys().map(|column| quote(column)).collect();
+                    let values: Vec<String> = change.values.values().map(|value| sql_literal(value.as_str(), mysql)).collect();
+                    format!("INSERT INTO {} ({}) VALUES ({})", target, columns.join(", "), values.join(", "))
+                }
+                ChangeKind::Update => {
+                    let sets: Vec<String> = change
+                        .values
+                        .iter()
+                        .map(|(column, value)| format!("{} = {}", quote(column), sql_literal(value.as_str(), mysql)))
+                        .collect();
+                    format!("UPDATE {} SET {} WHERE {}", target, sets.join(", "), where_sql)
+                }
+            }
+        })
+        .collect()
+}
+
+fn primary_key_sql(schema: &str, table: &str, mysql: bool) -> String {
+    format!(
+        "SELECT kcu.column_name AS name FROM information_schema.table_constraints tc JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema WHERE tc.table_schema = {} AND tc.table_name = {} AND tc.constraint_type = 'PRIMARY KEY' ORDER BY kcu.ordinal_position",
+        sql_literal(Some(schema), mysql),
+        sql_literal(Some(table), mysql)
+    )
+}
+
+struct TableDataInput {
+    connection_id: String,
+    schema: String,
+    table: String,
+    limit: i64,
+    offset: i64,
+    order: Option<(String, bool)>,
+    filters: Vec<(String, String)>,
+}
+
+fn parse_table_data(value: &Value) -> Option<TableDataInput> {
+    let raw = value.as_object()?;
+    let connection_id = raw.get("connectionId")?.as_str().filter(|text| !text.is_empty())?.to_string();
+    let schema = raw.get("schema")?.as_str().filter(|text| !text.is_empty())?.to_string();
+    let table = raw.get("table")?.as_str().filter(|text| !text.is_empty())?.to_string();
+    let limit = raw.get("limit")?.as_i64()?;
+    if !(1..=1000).contains(&limit) {
+        return None;
+    }
+    let offset = raw.get("offset")?.as_i64()?;
+    if offset < 0 {
+        return None;
+    }
+    let order = match raw.get("orderBy") {
+        None | Some(Value::Null) => None,
+        Some(order) => {
+            let order = order.as_object()?;
+            Some((order.get("column")?.as_str().filter(|text| !text.is_empty())?.to_string(), order.get("desc")?.as_bool()?))
+        }
+    };
+    let filters = match raw.get("filters") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(list)) => list
+            .iter()
+            .map(|filter| {
+                let filter = filter.as_object()?;
+                Some((filter.get("column")?.as_str().filter(|text| !text.is_empty())?.to_string(), filter.get("value")?.as_str()?.to_string()))
+            })
+            .collect::<Option<Vec<(String, String)>>>()?,
+        Some(_) => return None,
+    };
+    Some(TableDataInput {
+        connection_id,
+        schema,
+        table,
+        limit,
+        offset,
+        order,
+        filters,
+    })
+}
+
+struct SubmitInput {
+    connection_id: String,
+    schema: String,
+    table: String,
+    primary_keys: Vec<String>,
+    changes: Vec<PendingChange>,
+}
+
+fn parse_submit(value: &Value) -> Option<SubmitInput> {
+    let raw = value.as_object()?;
+    let connection_id = raw.get("connectionId")?.as_str().filter(|text| !text.is_empty())?.to_string();
+    let schema = raw.get("schema")?.as_str().filter(|text| !text.is_empty())?.to_string();
+    let table = raw.get("table")?.as_str().filter(|text| !text.is_empty())?.to_string();
+    let primary_keys = raw
+        .get("primaryKeys")?
+        .as_array()?
+        .iter()
+        .map(|key| key.as_str().filter(|text| !text.is_empty()).map(str::to_string))
+        .collect::<Option<Vec<String>>>()?;
+    let changes = raw
+        .get("changes")?
+        .as_array()?
+        .iter()
+        .map(parse_change)
+        .collect::<Option<Vec<PendingChange>>>()?;
+    Some(SubmitInput {
+        connection_id,
+        schema,
+        table,
+        primary_keys,
+        changes,
+    })
+}
+
+fn parse_change(value: &Value) -> Option<PendingChange> {
+    let raw = value.as_object()?;
+    let kind = match raw.get("kind")?.as_str()? {
+        "insert" => ChangeKind::Insert,
+        "update" => ChangeKind::Update,
+        "delete" => ChangeKind::Delete,
+        _ => return None,
+    };
+    let keys = raw.get("keys")?.as_object()?.clone();
+    let values = raw.get("values")?.as_object()?.clone();
+    for map in [&keys, &values] {
+        for value in map.values() {
+            if !value.is_string() && !value.is_null() {
+                return None;
+            }
+        }
+    }
+    Some(PendingChange { kind, keys, values })
+}
+
+fn submit_reject(input: &SubmitInput) -> Option<Value> {
+    if input.changes.is_empty() {
+        return Some(json!({ "ok": false, "error": "Invalid request", "rowsAffected": null }));
+    }
+    if input.primary_keys.is_empty() {
+        return Some(json!({ "ok": false, "error": "Table has no primary key", "rowsAffected": null }));
+    }
+    None
+}
+
 pub fn query_error(message: &str) -> Value {
     json!({
         "ok": false,
@@ -62,6 +273,9 @@ pub async fn invoke(frame: &ClientFrame) -> ServerFrame {
         "db:connection-delete" => connection_delete(frame.id, &frame.args),
         "db:connection-test" => connection_test(frame.id, &frame.args).await,
         "db:query" => query(frame.id, &frame.args).await,
+        "db:table-data" => table_data(frame.id, &frame.args).await,
+        "db:submit-preview" => submit_preview(frame.id, &frame.args),
+        "db:submit" => submit(frame.id, &frame.args).await,
         "db:disconnect" => value(frame.id, json!({ "ok": true, "error": null })),
         "db:schemas" => schemas(frame.id, frame.args.first()).await,
         "db:tables" => tables(frame.id, &frame.args).await,
@@ -193,6 +407,86 @@ async fn tables(id: u64, args: &[Value]) -> ServerFrame {
     match run_sql(&entry, None, &sql, true).await {
         Ok(body) => value(id, json!({ "ok": true, "error": null, "tables": column0(&body) })),
         Err(error) => value(id, json!({ "ok": false, "error": error, "tables": [] })),
+    }
+}
+
+async fn table_data(id: u64, args: &[Value]) -> ServerFrame {
+    let Some(input) = args.first().and_then(parse_table_data) else {
+        return value(id, json!({ "ok": false, "error": "Invalid request", "columns": [], "rows": [], "total": null, "primaryKeys": [] }));
+    };
+    let Some(entry) = find_connection(&input.connection_id) else {
+        return value(id, json!({ "ok": false, "error": format!("Unknown DB connection: {}", input.connection_id), "columns": [], "rows": [], "total": null, "primaryKeys": [] }));
+    };
+    let mysql = entry.get("kind").and_then(Value::as_str) == Some("mysql");
+    let filters: Vec<(&str, &str)> = input.filters.iter().map(|(column, value)| (column.as_str(), value.as_str())).collect();
+    let (select_sql, count_sql) = build_select_sql(&input.schema, &input.table, input.limit, input.offset, input.order.as_ref().map(|(column, desc)| (column.as_str(), *desc)), &filters, mysql);
+    let pk_sql = primary_key_sql(&input.schema, &input.table, mysql);
+    let host = entry.get("host").and_then(Value::as_str).unwrap_or("127.0.0.1");
+    let port = entry.get("port").and_then(Value::as_u64).unwrap_or(if mysql { 3306 } else { 5432 }) as u16;
+    let database = entry.get("database").and_then(Value::as_str).unwrap_or("");
+    let user = entry.get("user").and_then(Value::as_str).unwrap_or("");
+    let password = db_secret(&input.connection_id, "password");
+    match open_endpoint(&entry, None, host, port).await {
+        Ok((driver_host, driver_port, _)) => {
+            let result = if mysql {
+                mysql_table_data(&driver_host, driver_port, user, password.as_deref(), database, &select_sql, &count_sql, &pk_sql).await
+            } else {
+                pg_table_data(&driver_host, driver_port, user, password.as_deref(), database, &select_sql, &count_sql, &pk_sql).await
+            };
+            match result {
+                Ok((columns, rows, total, primary_keys)) => value(id, json!({ "ok": true, "error": null, "columns": columns, "rows": rows, "total": total, "primaryKeys": primary_keys })),
+                Err(error) => value(id, json!({ "ok": false, "error": error, "columns": [], "rows": [], "total": null, "primaryKeys": [] })),
+            }
+        }
+        Err(error) => value(id, json!({ "ok": false, "error": error, "columns": [], "rows": [], "total": null, "primaryKeys": [] })),
+    }
+}
+
+fn submit_preview(id: u64, args: &[Value]) -> ServerFrame {
+    let Some(input) = args.first().and_then(parse_submit) else {
+        return value(id, json!({ "ok": false, "error": "Invalid request", "statements": [] }));
+    };
+    let Some(entry) = find_connection(&input.connection_id) else {
+        return value(id, json!({ "ok": false, "error": format!("Unknown DB connection: {}", input.connection_id), "statements": [] }));
+    };
+    if input.primary_keys.is_empty() {
+        return value(id, json!({ "ok": false, "error": "Table has no primary key", "statements": [] }));
+    }
+    let mysql = entry.get("kind").and_then(Value::as_str) == Some("mysql");
+    let statements = build_change_statements(&input.schema, &input.table, &input.primary_keys, &input.changes, mysql);
+    value(id, json!({ "ok": true, "error": null, "statements": statements }))
+}
+
+async fn submit(id: u64, args: &[Value]) -> ServerFrame {
+    let Some(input) = args.first().and_then(parse_submit) else {
+        return value(id, json!({ "ok": false, "error": "Invalid request", "rowsAffected": null }));
+    };
+    if let Some(body) = submit_reject(&input) {
+        return value(id, body);
+    }
+    let Some(entry) = find_connection(&input.connection_id) else {
+        return value(id, json!({ "ok": false, "error": format!("Unknown DB connection: {}", input.connection_id), "rowsAffected": null }));
+    };
+    let mysql = entry.get("kind").and_then(Value::as_str) == Some("mysql");
+    let statements = build_change_statements(&input.schema, &input.table, &input.primary_keys, &input.changes, mysql);
+    let host = entry.get("host").and_then(Value::as_str).unwrap_or("127.0.0.1");
+    let port = entry.get("port").and_then(Value::as_u64).unwrap_or(if mysql { 3306 } else { 5432 }) as u16;
+    let database = entry.get("database").and_then(Value::as_str).unwrap_or("");
+    let user = entry.get("user").and_then(Value::as_str).unwrap_or("");
+    let password = db_secret(&input.connection_id, "password");
+    match open_endpoint(&entry, None, host, port).await {
+        Ok((driver_host, driver_port, _)) => {
+            let result = if mysql {
+                mysql_submit(&driver_host, driver_port, user, password.as_deref(), database, &statements).await
+            } else {
+                pg_submit(&driver_host, driver_port, user, password.as_deref(), database, &statements).await
+            };
+            match result {
+                Ok(affected) => value(id, json!({ "ok": true, "error": null, "rowsAffected": affected })),
+                Err(error) => value(id, json!({ "ok": false, "error": error, "rowsAffected": null })),
+            }
+        }
+        Err(error) => value(id, json!({ "ok": false, "error": error, "rowsAffected": null })),
     }
 }
 
@@ -392,6 +686,205 @@ async fn mysql_query(host: &str, port: u16, user: &str, password: Option<&str>, 
     }))
 }
 
+fn pg_cell(value: Option<&str>) -> Value {
+    match value {
+        Some(text) => Value::String(text.to_string()),
+        None => Value::Null,
+    }
+}
+
+fn mysql_text(value: Option<mysql_async::Value>) -> Option<String> {
+    value.and_then(|value| match value {
+        mysql_async::Value::NULL => None,
+        mysql_async::Value::Bytes(bytes) => Some(String::from_utf8_lossy(&bytes).into_owned()),
+        other => Some(other.as_sql(false)),
+    })
+}
+
+fn pg_columns(result: Result<Vec<tokio_postgres::SimpleQueryMessage>, tokio_postgres::Error>) -> Vec<String> {
+    result
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|message| match message {
+            tokio_postgres::SimpleQueryMessage::Row(row) => row.get(0).map(str::to_string),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn pg_table_data(host: &str, port: u16, user: &str, password: Option<&str>, database: &str, select_sql: &str, count_sql: &str, pk_sql: &str) -> Result<(Vec<Value>, Vec<Value>, Option<i64>, Vec<String>), String> {
+    let mut config = tokio_postgres::Config::new();
+    config.host(host).port(port).user(user).dbname(database);
+    if let Some(password) = password {
+        config.password(password);
+    }
+    let (client, connection) = config.connect(tokio_postgres::NoTls).await.map_err(|error| error.to_string())?;
+    let driver = tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    let messages = client.simple_query(select_sql).await.map_err(|error| error.to_string())?;
+    let mut columns = Vec::new();
+    let mut rows = Vec::new();
+    for message in messages {
+        match message {
+            tokio_postgres::SimpleQueryMessage::RowDescription(desc) => {
+                columns = desc.iter().map(|column| json!({ "name": column.name(), "type": null })).collect();
+            }
+            tokio_postgres::SimpleQueryMessage::Row(row) => {
+                let mut cells = Vec::new();
+                for index in 0..row.len() {
+                    cells.push(pg_cell(row.get(index)));
+                }
+                rows.push(Value::Array(cells));
+            }
+            _ => {}
+        }
+    }
+    let count_result = tokio::time::timeout(Duration::from_secs(3), client.simple_query(count_sql)).await;
+    let tainted = count_result.is_err();
+    let total = match count_result {
+        Ok(Ok(messages)) => messages
+            .into_iter()
+            .find_map(|message| match message {
+                tokio_postgres::SimpleQueryMessage::Row(row) => row.get(0).and_then(|text| text.parse::<i64>().ok()),
+                _ => None,
+            }),
+        _ => None,
+    };
+    let primary_keys = if tainted {
+        driver.abort();
+        let (client, connection) = config.connect(tokio_postgres::NoTls).await.map_err(|error| error.to_string())?;
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        pg_columns(client.simple_query(pk_sql).await)
+    } else {
+        pg_columns(client.simple_query(pk_sql).await)
+    };
+    Ok((columns, rows, total, primary_keys))
+}
+
+async fn mysql_table_data(host: &str, port: u16, user: &str, password: Option<&str>, database: &str, select_sql: &str, count_sql: &str, pk_sql: &str) -> Result<(Vec<Value>, Vec<Value>, Option<i64>, Vec<String>), String> {
+    let opts = mysql_async::OptsBuilder::default()
+        .ip_or_hostname(host)
+        .tcp_port(port)
+        .user(Some(user))
+        .db_name(Some(database))
+        .pass(password);
+    let pool = mysql_async::Pool::new(opts.clone());
+    let mut conn = pool.get_conn().await.map_err(|error| error.to_string())?;
+    let result: Vec<mysql_async::Row> = mysql_async::prelude::Queryable::query(&mut conn, select_sql).await.map_err(|error| error.to_string())?;
+    let mut columns = Vec::new();
+    let mut rows = Vec::new();
+    if let Some(first) = result.first() {
+        columns = first.columns_ref().iter().map(|column| json!({ "name": column.name_str(), "type": null })).collect();
+    }
+    for row in &result {
+        let mut cells = Vec::new();
+        for index in 0..row.len() {
+            cells.push(match mysql_text(row.get(index)) {
+                Some(text) => Value::String(text),
+                None => Value::Null,
+            });
+        }
+        rows.push(Value::Array(cells));
+    }
+    let count_result = tokio::time::timeout(Duration::from_secs(3), mysql_async::prelude::Queryable::query::<mysql_async::Row, &str>(&mut conn, count_sql)).await;
+    let tainted = count_result.is_err();
+    let total = match count_result {
+        Ok(Ok(rows)) => rows.first().and_then(|row| mysql_text(row.get(0))).and_then(|text| text.parse::<i64>().ok()),
+        _ => None,
+    };
+    let primary_keys = if tainted {
+        drop(conn);
+        let _ = pool.disconnect().await;
+        mysql_pk_columns(&opts, pk_sql).await.unwrap_or_default()
+    } else {
+        let pk_rows: Vec<mysql_async::Row> = mysql_async::prelude::Queryable::query(&mut conn, pk_sql).await.unwrap_or_default();
+        let _ = pool.disconnect().await;
+        pk_rows.iter().filter_map(|row| mysql_text(row.get(0))).collect()
+    };
+    Ok((columns, rows, total, primary_keys))
+}
+
+async fn mysql_pk_columns(opts: &mysql_async::OptsBuilder, pk_sql: &str) -> Result<Vec<String>, String> {
+    let pool = mysql_async::Pool::new(opts.clone());
+    let mut conn = pool.get_conn().await.map_err(|error| error.to_string())?;
+    let rows: Vec<mysql_async::Row> = mysql_async::prelude::Queryable::query(&mut conn, pk_sql).await.map_err(|error| error.to_string())?;
+    let _ = pool.disconnect().await;
+    Ok(rows.iter().filter_map(|row| mysql_text(row.get(0))).collect())
+}
+
+async fn pg_submit(host: &str, port: u16, user: &str, password: Option<&str>, database: &str, statements: &[String]) -> Result<u64, String> {
+    let mut config = tokio_postgres::Config::new();
+    config.host(host).port(port).user(user).dbname(database);
+    if let Some(password) = password {
+        config.password(password);
+    }
+    let (client, connection) = config.connect(tokio_postgres::NoTls).await.map_err(|error| error.to_string())?;
+    tokio::spawn(async move {
+        let _ = connection.await;
+    });
+    client.simple_query("BEGIN").await.map_err(|error| error.to_string())?;
+    let mut affected: u64 = 0;
+    for statement in statements {
+        match client.simple_query(statement.as_str()).await {
+            Ok(messages) => {
+                for message in messages {
+                    if let tokio_postgres::SimpleQueryMessage::CommandComplete(count) = message {
+                        affected += count;
+                    }
+                }
+            }
+            Err(error) => {
+                let _ = client.simple_query("ROLLBACK").await;
+                return Err(error.to_string());
+            }
+        }
+    }
+    match client.simple_query("COMMIT").await {
+        Ok(_) => Ok(affected),
+        Err(error) => {
+            let _ = client.simple_query("ROLLBACK").await;
+            Err(error.to_string())
+        }
+    }
+}
+
+async fn mysql_submit(host: &str, port: u16, user: &str, password: Option<&str>, database: &str, statements: &[String]) -> Result<u64, String> {
+    let opts = mysql_async::OptsBuilder::default()
+        .ip_or_hostname(host)
+        .tcp_port(port)
+        .user(Some(user))
+        .db_name(Some(database))
+        .pass(password);
+    let pool = mysql_async::Pool::new(opts);
+    let mut conn = pool.get_conn().await.map_err(|error| error.to_string())?;
+    mysql_async::prelude::Queryable::query_drop(&mut conn, "START TRANSACTION").await.map_err(|error| error.to_string())?;
+    let mut affected: u64 = 0;
+    for statement in statements {
+        match mysql_async::prelude::Queryable::query_iter(&mut conn, statement.as_str()).await {
+            Ok(result) => affected += result.affected_rows(),
+            Err(error) => {
+                let _ = mysql_async::prelude::Queryable::query_drop(&mut conn, "ROLLBACK").await;
+                let _ = pool.disconnect().await;
+                return Err(error.to_string());
+            }
+        }
+    }
+    match mysql_async::prelude::Queryable::query_drop(&mut conn, "COMMIT").await {
+        Ok(()) => {
+            let _ = pool.disconnect().await;
+            Ok(affected)
+        }
+        Err(error) => {
+            let _ = mysql_async::prelude::Queryable::query_drop(&mut conn, "ROLLBACK").await;
+            let _ = pool.disconnect().await;
+            Err(error.to_string())
+        }
+    }
+}
+
 fn is_select_sql(sql: &str) -> bool {
     let word = sql.trim().split_whitespace().next().unwrap_or("").to_ascii_lowercase();
     matches!(word.as_str(), "select" | "show" | "explain" | "with")
@@ -498,5 +991,87 @@ mod tests {
         let path = secrets_path();
         assert!(!settings::is_production_path(&path));
         assert_eq!(path.file_name().and_then(|name| name.to_str()), Some("db-secrets.json"));
+    }
+
+    #[test]
+    fn select_sql_pg_quotes_filters_and_order() {
+        let (sql, count_sql) = build_select_sql("public", "t", 10, 20, Some(("b", true)), &[("a", "x")], false);
+        assert_eq!(sql, "SELECT * FROM \"public\".\"t\" WHERE \"a\" = 'x' ORDER BY \"b\" DESC LIMIT 10 OFFSET 20");
+        assert_eq!(count_sql, "SELECT count(*) AS total FROM \"public\".\"t\" WHERE \"a\" = 'x'");
+    }
+
+    #[test]
+    fn select_sql_mysql_backticks_and_plain_limit_offset() {
+        let (sql, count_sql) = build_select_sql("public", "t", 1, 0, None, &[], true);
+        assert_eq!(sql, "SELECT * FROM `public`.`t` LIMIT 1 OFFSET 0");
+        assert_eq!(count_sql, "SELECT count(*) AS total FROM `public`.`t`");
+    }
+
+    #[test]
+    fn sql_literal_mysql_doubles_backslash_and_quote_postgres_only_quote() {
+        assert_eq!(sql_literal(None, false), "NULL");
+        assert_eq!(sql_literal(Some("a'b"), false), "'a''b'");
+        assert_eq!(sql_literal(Some("a\\b"), false), "'a\\b'");
+        assert_eq!(sql_literal(Some("a'b\\c"), true), "'a''b\\\\c'");
+        assert_eq!(sql_literal(Some("42"), false), "'42'");
+    }
+
+    #[test]
+    fn change_statements_text_and_missing_pk_is_null() {
+        let keys = json!({ "id": "7" }).as_object().cloned().unwrap();
+        let empty_keys = Map::new();
+        let mut values = Map::new();
+        values.insert("a".to_string(), json!("x"));
+        values.insert("b".to_string(), Value::Null);
+        let changes = vec![
+            PendingChange { kind: ChangeKind::Delete, keys: keys.clone(), values: Map::new() },
+            PendingChange { kind: ChangeKind::Delete, keys: empty_keys, values: Map::new() },
+            PendingChange { kind: ChangeKind::Insert, keys: Map::new(), values: values.clone() },
+            PendingChange { kind: ChangeKind::Update, keys: keys, values: values },
+        ];
+        let statements = build_change_statements("public", "t", &["id".to_string()], &changes, false);
+        assert_eq!(statements[0], "DELETE FROM \"public\".\"t\" WHERE \"id\" = '7'");
+        assert_eq!(statements[1], "DELETE FROM \"public\".\"t\" WHERE \"id\" = NULL");
+        assert_eq!(statements[2], "INSERT INTO \"public\".\"t\" (\"a\", \"b\") VALUES ('x', NULL)");
+        assert_eq!(statements[3], "UPDATE \"public\".\"t\" SET \"a\" = 'x', \"b\" = NULL WHERE \"id\" = '7'");
+    }
+
+    #[test]
+    fn table_data_guard_rejects_bad_limit_and_offset() {
+        let base = json!({ "connectionId": "c1", "schema": "public", "table": "t", "limit": 10, "offset": 0 });
+        assert!(parse_table_data(&base).is_some());
+        let mut zero = base.clone();
+        zero["limit"] = json!(0);
+        assert!(parse_table_data(&zero).is_none());
+        let mut big = base.clone();
+        big["limit"] = json!(1001);
+        assert!(parse_table_data(&big).is_none());
+        let mut negative = base.clone();
+        negative["offset"] = json!(-1);
+        assert!(parse_table_data(&negative).is_none());
+        let mut empty_id = base.clone();
+        empty_id["connectionId"] = json!("");
+        assert!(parse_table_data(&empty_id).is_none());
+    }
+
+    #[test]
+    fn submit_guard_empty_changes_and_empty_primary_keys() {
+        let change = json!({ "kind": "update", "keys": { "id": "1" }, "values": { "a": "x" } });
+        let empty_changes = json!({ "connectionId": "c1", "schema": "public", "table": "t", "primaryKeys": ["id"], "changes": [] });
+        let input = parse_submit(&empty_changes).expect("valid shape");
+        assert_eq!(submit_reject(&input).and_then(|body| body["error"].as_str().map(str::to_string)).as_deref(), Some("Invalid request"));
+        let empty_pks = json!({ "connectionId": "c1", "schema": "public", "table": "t", "primaryKeys": [], "changes": [change] });
+        let input = parse_submit(&empty_pks).expect("valid shape");
+        assert_eq!(submit_reject(&input).and_then(|body| body["error"].as_str().map(str::to_string)).as_deref(), Some("Table has no primary key"));
+        let bad_value = json!({ "connectionId": "c1", "schema": "public", "table": "t", "primaryKeys": ["id"], "changes": [{ "kind": "update", "keys": { "id": "1" }, "values": { "a": 5 } }] });
+        assert!(parse_submit(&bad_value).is_none());
+    }
+
+    #[test]
+    fn cell_mapper_keeps_null_and_empty_string_apart() {
+        assert_eq!(pg_cell(None), Value::Null);
+        assert_eq!(pg_cell(Some("")), Value::String(String::new()));
+        assert_eq!(mysql_text(Some(mysql_async::Value::NULL)), None);
+        assert_eq!(mysql_text(Some(mysql_async::Value::Bytes(b"".to_vec()))), Some(String::new()));
     }
 }
