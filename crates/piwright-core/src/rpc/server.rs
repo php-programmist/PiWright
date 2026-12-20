@@ -279,6 +279,9 @@ async fn handle_socket<S>(
                             Ok(frame) if frame.channel.starts_with("git:") || frame.channel.starts_with("worktree:") => {
                                 crate::git::invoke(&frame).await
                             }
+                            Ok(frame) if frame.channel.starts_with("gitlab:") => {
+                                crate::gitlab::invoke(&frame, shell.clone()).await
+                            }
                             Ok(frame) if frame.channel.starts_with("kanban:") => {
                                 crate::kanban::invoke(&frame, shell.clone()).await
                             }

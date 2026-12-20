@@ -6,6 +6,7 @@ pub mod daemon;
 pub mod files;
 pub mod notify;
 pub mod git;
+pub mod gitlab;
 pub mod kanban;
 pub mod mcp;
 pub mod models;

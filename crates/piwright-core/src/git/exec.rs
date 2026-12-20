@@ -28,6 +28,7 @@ pub const NO_WSL_DISTRO: &str = "No WSL distro available. Set it in settings.";
 pub struct Project {
     pub kind: String,
     pub dir: String,
+    pub server_id: Option<String>,
 }
 
 pub enum RepoArg {
@@ -46,9 +47,11 @@ pub fn project_of(args: &[Value]) -> Option<Project> {
     let first = args.first()?;
     let kind = first.get("kind")?.as_str()?;
     let dir = first.get("dir")?.as_str()?;
+    let server_id = first.get("serverId").and_then(Value::as_str).map(str::to_string);
     Some(Project {
         kind: kind.to_string(),
         dir: dir.to_string(),
+        server_id,
     })
 }
 
