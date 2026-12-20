@@ -98,6 +98,9 @@ header {
 .dot.idle { background: var(--green); }
 .dot.off { background: var(--red); }
 
+.dot.waiting { animation: pulse 1.1s ease-in-out infinite; }
+.dot-off { visibility: hidden; }
+
 @keyframes pulse { 50% { opacity: .35; } }
 
 main {

@@ -350,7 +350,7 @@ function renderTabs(sessions) {
     tab.dataset.id = session.id;
     tab.title = session.project ? `${session.title} · ${session.project}` : session.title;
     const status = document.createElement("span");
-    status.className = "dot " + (session.status === "idle" && !session.unread ? "" : session.status || "idle");
+    status.className = session.status === "idle" && !session.unread ? "dot dot-off" : "dot " + (session.status || "idle");
     const label = document.createElement("span");
     label.className = "label";
     label.textContent = session.title;
