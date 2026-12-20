@@ -230,6 +230,9 @@ async fn handle_socket(
                             Ok(frame) if frame.channel.starts_with("kanban:") => {
                                 crate::kanban::invoke(&frame, shell.clone()).await
                             }
+                            Ok(frame) if frame.channel.starts_with("mcp:") || frame.channel.starts_with("skills:") => {
+                                crate::mcp::invoke(&frame, shell.clone()).await
+                            }
                             Ok(_) => reply(text.as_str(), &shell, &files),
                             Err(_) => ServerFrame::Error { error: MALFORMED.to_string() },
                         };
