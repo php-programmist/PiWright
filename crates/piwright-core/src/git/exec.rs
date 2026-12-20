@@ -200,7 +200,7 @@ pub async fn nested_repos(project: &Project) -> Vec<String> {
 pub async fn is_root_repo(project: &Project) -> bool {
     if project.kind == "ssh" {
         let dir = project.dir.replace('\\', "/");
-        let result = run_program(project, "test", &["-d", &format!("{dir}/.git")], GIT_TIMEOUT, None, &[]).await;
+        let result = run_program(project, "test", &["-e", &format!("{dir}/.git")], GIT_TIMEOUT, None, &[]).await;
         return result.code == 0;
     }
     Path::new(&project.dir).join(".git").exists()

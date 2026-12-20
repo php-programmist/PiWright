@@ -304,7 +304,8 @@ pub async fn ssh_exec_buffered(
             Some(ChannelMsg::Data { data }) => stdout.extend_from_slice(&data),
             Some(ChannelMsg::ExtendedData { data, ext: 1 }) => stderr.extend_from_slice(&data),
             Some(ChannelMsg::ExitStatus { exit_status }) => code = Some(exit_status),
-            Some(ChannelMsg::Close) | Some(ChannelMsg::Eof) | None => break,
+            Some(ChannelMsg::Eof) => {}
+            Some(ChannelMsg::Close) | None => break,
             _ => {}
         }
     }
