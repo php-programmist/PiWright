@@ -177,10 +177,13 @@ fn main() {
                 &geometry.lock().expect("geometry lock").clone(),
                 &work_area,
             );
+            // Tauri's WebView2 handler swallows HTML5 DnD on Windows; kanban/sessions/files use the
+            // browser API and Tauri file-drop events are unused here.
             let mut builder = tauri::WebviewWindowBuilder::new(app, "main", url)
                 .title("PiWright")
                 .inner_size(restored.width as f64, restored.height as f64)
                 .focused(false)
+                .disable_drag_drop_handler()
                 .initialization_script(&bootstrap);
             if let (Some(x), Some(y)) = (restored.x, restored.y) {
                 builder = builder.position(x as f64, y as f64);
