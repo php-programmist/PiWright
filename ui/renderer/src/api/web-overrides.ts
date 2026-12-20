@@ -46,13 +46,13 @@ export function withWebOverrides(api: PiWrightApi, native: boolean): PiWrightApi
       if (file === null) return cancelledAttachment
       return asResult(async () => api.putAttachment(project, file.name, base64FromBytes(new Uint8Array(await file.arrayBuffer()))), cancelledAttachment)
     },
-    async kanbanThemeImport() {
+    async kanbanThemeImport(project) {
       const file = await pickFile('.json,application/json')
       if (file === null) return cancelledThemes
-      return asResult(async () => api.kanbanThemeImportData(await file.text()), cancelledThemes)
+      return asResult(async () => api.kanbanThemeImportData(await file.text(), project), cancelledThemes)
     },
-    async kanbanThemeExport(id) {
-      const result = await api.kanbanThemeExportData(id)
+    async kanbanThemeExport(id, project) {
+      const result = await api.kanbanThemeExportData(id, project)
       if (!result.ok) return { ok: false, error: result.error, path: '' }
       downloadText(result.name, result.json)
       return { ok: true, error: null, path: result.name }

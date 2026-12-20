@@ -7,7 +7,7 @@ pub mod service;
 
 use std::sync::{Arc, RwLock};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::git::exec::{body, fail, Project};
 use crate::rpc::frames::{ClientFrame, ServerFrame};
@@ -69,22 +69,7 @@ pub fn gitlab_iid(value: &Value) -> Option<i64> {
 }
 
 fn advanced_flag(settings: &Value, project: &Project, key: &str) -> bool {
-    let global = settings.get(key).and_then(Value::as_bool).unwrap_or(false);
-    if project.kind != "native" && project.kind != "wsl" {
-        return global;
-    }
-    let root = crate::git::ops::split_worktree_host_dir(&project.dir)
-        .map(|(root, _)| root)
-        .unwrap_or(project.dir.clone());
-    let id = crate::settings::project_key(&project.kind, &root);
-    settings
-        .get("projectAdvanced")
-        .and_then(Value::as_object)
-        .and_then(|map| map.get(&id))
-        .and_then(Value::as_object)
-        .and_then(|map| map.get(key))
-        .and_then(Value::as_bool)
-        .unwrap_or(global)
+    crate::settings::advanced_flag(settings, &json!({ "kind": project.kind, "dir": project.dir }), key)
 }
 
 fn gitlab_checkout_on(project: &Project) -> bool {

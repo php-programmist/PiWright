@@ -627,6 +627,8 @@ const RU: Record<string, string> = {
   '{imported} imported, {skipped} replaced': 'импортировано {imported}, заменено {skipped}',
   'A theme sets column accents and card tinting. Custom themes live in kanban-themes.json in the settings folder; import accepts a single theme, an array of themes, or { version, themes }.':
     'Тема задаёт акценты колонок и тонировку карточек. Пользовательские темы — в kanban-themes.json в папке настроек; импорт принимает одну тему, массив тем или { version, themes }.',
+  "A theme sets column accents and card tinting. Custom themes live in the project's .piwright/kanban-themes.json; import accepts a single theme, an array of themes, or { version, themes }.":
+    'Тема задаёт акценты колонок и тонировку карточек. Пользовательские темы — в .piwright/kanban-themes.json проекта; импорт принимает одну тему, массив тем или { version, themes }.',
 
   // Настройки — General
   'Chat': 'Чат',

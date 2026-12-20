@@ -65,10 +65,10 @@ import { closeSessionAndSweepWorktree } from './lib/worktree-cleanup'
 import { rearmBackgroundWatchdogs } from './lib/background-watchdog'
 import { applyAppearance, applyKanbanTheme } from './lib/appearance'
 import { useKanbanThemeStore } from './stores/kanban-theme'
-import { KANBAN_DEFAULT_THEME_ID, resolveKanbanTheme } from '../../shared/kanban-theme'
+import { resolveBoardTheme } from './lib/kanban-tree-prefs'
 import { useT } from './lib/i18n'
 import { playNotificationSound } from './lib/sounds'
-import { advancedFlag } from '../../shared/advanced'
+import { advancedFlag, advancedProjectKey } from '../../shared/advanced'
 
 export function App(): React.JSX.Element {
   const t = useT()
@@ -144,18 +144,24 @@ export function App(): React.JSX.Element {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  // Тема канбана: своя палитра колонок/карточек в CSS-переменных; при выключенном канбане — системные цвета.
+  // Тема канбана: оверрайд проекта даёт свою палитру; при выключенном канбане — системные цвета.
   const centerProject = useCenterProject()
   const kanbanEnabled = settings !== null && advancedFlag(settings, centerProject, 'kanbanEnabled')
   const gitlabEnabled = settings !== null && advancedFlag(settings, centerProject, 'gitlabEnabled')
-  const kanbanThemeId = settings?.kanbanTheme ?? KANBAN_DEFAULT_THEME_ID
   const customKanbanThemes = useKanbanThemeStore((s) => s.custom)
+  const centerThemeKey = centerProject !== null ? advancedProjectKey(centerProject) : null
+  const overrideThemeId = settings !== null && centerThemeKey !== null ? settings.projectKanbanTheme[centerThemeKey] : undefined
+  const projectCustomThemes = useKanbanThemeStore((s) => (centerThemeKey !== null ? s.projectCustom[centerThemeKey] : undefined))
+  const projectThemesLoaded = useKanbanThemeStore((s) => (centerThemeKey !== null ? s.projectLoaded[centerThemeKey] === true : false))
   useEffect(() => {
     if (kanbanEnabled && !useKanbanThemeStore.getState().loaded) void useKanbanThemeStore.getState().load()
   }, [kanbanEnabled])
   useEffect(() => {
-    applyKanbanTheme(kanbanEnabled ? resolveKanbanTheme(customKanbanThemes, kanbanThemeId) : null)
-  }, [kanbanEnabled, kanbanThemeId, customKanbanThemes])
+    if (kanbanEnabled && overrideThemeId !== undefined && !projectThemesLoaded && centerProject !== null) void useKanbanThemeStore.getState().loadProject(centerProject)
+  }, [kanbanEnabled, overrideThemeId, projectThemesLoaded, centerProject])
+  useEffect(() => {
+    applyKanbanTheme(kanbanEnabled && settings !== null ? resolveBoardTheme(settings, centerProject, customKanbanThemes, projectCustomThemes) : null)
+  }, [kanbanEnabled, settings, centerProject, customKanbanThemes, projectCustomThemes])
 
   // Канбан выключен — убрать канбан-вкладки из всех проектов.
   useEffect(() => {

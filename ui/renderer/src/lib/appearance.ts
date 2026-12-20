@@ -34,3 +34,15 @@ export function kanbanColumnStyle(theme: KanbanTheme | null, index: number): CSS
   if (theme === null) return {}
   return { '--kb-accent': kanbanThemeAccent(theme, index) } as CSSProperties
 }
+
+/** Палитра темы на элементе доски/панели: два проекта не делят одну палитру :root. */
+export function kanbanThemeVars(theme: KanbanTheme | null): CSSProperties {
+  if (theme === null) return {}
+  return {
+    '--kb-column-tint': theme.columnTint,
+    '--kb-column-border': theme.columnBorder,
+    '--kb-card-tint': theme.cardTint,
+    '--kb-card-border': theme.cardBorder,
+    '--kb-badge': theme.badge
+  } as CSSProperties
+}

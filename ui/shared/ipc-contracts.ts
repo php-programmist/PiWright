@@ -4,7 +4,7 @@ import type { PiModelInfo, PiSlashCommand } from './protocol-types'
 import type { ProjectTabsSnapshot } from './project-tabs'
 import type { KanbanBoard, KanbanCommitRef, KanbanSessionRef } from './kanban'
 import type { KanbanTheme } from './kanban-theme'
-import type { AdvancedOverrides } from './advanced'
+import type { AdvancedOverrides, GitlabSoundsOverride } from './advanced'
 import type { GlabProbeResult } from './glab-probe'
 import type { GitLabCiListResult, GitLabMrListResult } from './gitlab-lists'
 import type { GitLabCiActionResult, GitLabCiArtifactResult, GitLabCiTraceResult, GitLabCiViewResult } from './gitlab-ci'
@@ -297,6 +297,10 @@ export interface Settings {
   dbSqlPreview: boolean
   /** Переопределения расширенных фич по projectKey (native/wsl). Нет ключа — глобальное значение. */
   projectAdvanced: Record<string, AdvancedOverrides>
+  /** Тема канбана на проект (ключ advancedProjectKey; нет ключа — глобальный kanbanTheme). */
+  projectKanbanTheme: Record<string, string>
+  /** Звуки пайплайна GitLab на проект (ключ advancedProjectKey; нет ключа — глобальные sounds). */
+  projectGitlabSounds: Record<string, GitlabSoundsOverride>
 }
 
 /** Зелёная точка на задаче после закрытия сессии: sessions — pi session id с непрочитанным
@@ -1708,17 +1712,17 @@ export interface PiWrightApi {
   kanbanWorkflowImport(project: ProjectEntry, boardId: string): Promise<KanbanMutationResult>
   kanbanAttachmentPut(project: ProjectEntry, name: string, base64: string): Promise<KanbanAttachmentResult>
   kanbanAttachmentGet(project: ProjectEntry, path: string): Promise<KanbanAttachmentGetResult>
-  /** Пользовательские темы досок (без дефолтных — они в коде). */
-  kanbanThemeList(): Promise<KanbanThemeListResult>
+  /** Пользовательские темы досок (без дефолтных — они в коде). Проект — каталог проекта, без проекта — глобальный. */
+  kanbanThemeList(project?: ProjectEntry): Promise<KanbanThemeListResult>
   /** Диалог «Открыть» → импорт JSON-тем (одна тема, массив или { version, themes }). */
-  kanbanThemeImport(): Promise<KanbanThemeImportResult>
+  kanbanThemeImport(project?: ProjectEntry): Promise<KanbanThemeImportResult>
   /** Диалог «Сохранить» → экспорт темы; id `*` — все пользовательские темы. */
-  kanbanThemeExport(id: string): Promise<KanbanThemeExportResult>
+  kanbanThemeExport(id: string, project?: ProjectEntry): Promise<KanbanThemeExportResult>
   /** Веб-режим: импорт JSON-тем из строки (содержимое файла, выбранного в браузере). */
-  kanbanThemeImportData(json: string): Promise<KanbanThemeImportResult>
+  kanbanThemeImportData(json: string, project?: ProjectEntry): Promise<KanbanThemeImportResult>
   /** Веб-режим: экспорт темы строкой (браузер скачивает файл сам). */
-  kanbanThemeExportData(id: string): Promise<KanbanThemeExportDataResult>
-  kanbanThemeDelete(id: string): Promise<KanbanThemeListResult>
+  kanbanThemeExportData(id: string, project?: ProjectEntry): Promise<KanbanThemeExportDataResult>
+  kanbanThemeDelete(id: string, project?: ProjectEntry): Promise<KanbanThemeListResult>
   /** Диалог выбора файла → копия в `.pi/attachments/`. */
   chooseAttachment(project: ProjectEntry): Promise<AttachmentResult>
   soundsRead(path: string): Promise<SoundReadResult>

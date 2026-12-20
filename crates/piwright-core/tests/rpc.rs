@@ -656,3 +656,130 @@ async fn models_reveal_creates_missing_document_and_reveals() {
     std::fs::remove_dir_all(&home).ok();
     drop_server(server).await;
 }
+
+#[test]
+fn advanced_flag_precedence() {
+    let settings = json!({
+        "kanbanEnabled": false,
+        "loopsEnabled": true,
+        "projectAdvanced": {
+            "native\u{0}d:/repo": { "kanbanEnabled": true },
+            "ssh\u{0}/srv/app": { "kanbanEnabled": true }
+        }
+    });
+    assert!(piwright_core::settings::advanced_flag(&settings, &json!({ "kind": "native", "dir": "d:/repo" }), "kanbanEnabled"));
+    assert!(piwright_core::settings::advanced_flag(&settings, &json!({ "kind": "native", "dir": "d:/repo" }), "loopsEnabled"));
+    assert!(!piwright_core::settings::advanced_flag(&settings, &json!({ "kind": "native", "dir": "d:/repo" }), "handoffEnabled"));
+    assert!(!piwright_core::settings::advanced_flag(&settings, &json!({ "kind": "ssh", "dir": "/srv/app", "serverId": "s1" }), "kanbanEnabled"));
+}
+
+#[tokio::test]
+async fn settings_project_maps_roundtrip() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let project = fresh_dir("proj-maps");
+    let project_data = project.join(".piwright");
+    std::fs::create_dir_all(&project_data).expect("project data");
+    std::fs::write(
+        project_data.join("settings.json"),
+        br#"{"version":1,"kanbanTheme":"forest","gitlabSounds":{"pipelineSuccess":"s.wav","pipelineFailure":""}}"#,
+    )
+    .expect("project settings");
+    let user = fresh_dir("proj-maps-user");
+    std::fs::write(
+        user.join("settings.json"),
+        json!({ "projects": [{ "kind": "native", "dir": project.to_string_lossy() }, { "kind": "ssh", "dir": "//srv/share", "serverId": "s1" }] })
+            .to_string()
+            .as_bytes(),
+    )
+    .expect("global settings");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+
+    send_invoke(&mut socket, 1, "settings:get").await;
+    let result = next_frame(&mut socket).await;
+    let value = result["value"].as_object().expect("value");
+    let key = format!("native\u{0}{}", project.to_string_lossy().replace('\\', "/"));
+    assert_eq!(value["projectKanbanTheme"][key.as_str()], json!("forest"));
+    assert_eq!(value["projectGitlabSounds"][key.as_str()]["pipelineSuccess"], json!("s.wav"));
+    assert_eq!(value["projectGitlabSounds"][key.as_str()]["pipelineFailure"], json!(""));
+
+    send_invoke_args(&mut socket, 2, "settings:set", json!([{ "projectKanbanTheme": { key.clone(): "ocean" }, "projectGitlabSounds": {} }])).await;
+    next_frame(&mut socket).await;
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(project_data.join("settings.json")).expect("project settings")).expect("valid json");
+    assert_eq!(saved["kanbanTheme"], json!("ocean"));
+    assert!(saved.get("gitlabSounds").is_none(), "absent project key removes the field");
+
+    send_invoke(&mut socket, 3, "settings:get").await;
+    let fresh = next_frame(&mut socket).await;
+    let fresh_value = fresh["value"].as_object().expect("value");
+    assert_eq!(fresh_value["projectKanbanTheme"][key.as_str()], json!("ocean"));
+    assert!(fresh_value["projectGitlabSounds"].as_object().expect("map").get(key.as_str()).is_none());
+
+    send_invoke_args(&mut socket, 4, "settings:set", json!([{ "projectKanbanTheme": { "ssh\u{0}//srv/share": "mint" } }])).await;
+    next_frame(&mut socket).await;
+    let global_saved: Value = serde_json::from_str(&std::fs::read_to_string(user.join("settings.json")).expect("global settings")).expect("valid json");
+    assert_eq!(global_saved["projectKanbanTheme"]["ssh\u{0}//srv/share"], json!("mint"), "ssh keys stay in the global map");
+
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&project).ok();
+    std::fs::remove_dir_all(&user).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn kanban_theme_project_scope_writes_project_file() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let user = fresh_dir("theme-scope-user");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    let repo = fresh_dir("theme-scope-repo");
+    let project = json!({ "kind": "native", "dir": repo.to_string_lossy() });
+    let theme_doc = json!({
+        "version": 1,
+        "themes": [{
+            "id": "testtheme",
+            "name": "Test",
+            "accents": ["#38bdf8", "#f59e0b"],
+            "columnTint": "#38bdf818",
+            "columnBorder": "#38bdf855",
+            "cardTint": "#38bdf812",
+            "cardBorder": "#38bdf840",
+            "badge": "#38bdf8",
+        }],
+    });
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+
+    send_invoke_args(&mut socket, 1, "kanban:theme-import-data", json!([theme_doc.to_string(), project])).await;
+    let imported = next_frame(&mut socket).await;
+    assert_eq!(imported["ok"], json!(true));
+    assert_eq!(imported["value"]["imported"], json!(1));
+
+    let project_file = repo.join(".piwright").join("kanban-themes.json");
+    assert!(project_file.exists(), "project catalog must live under the project root");
+    let disk: Value = serde_json::from_str(&std::fs::read_to_string(&project_file).expect("theme file")).expect("json");
+    assert_eq!(disk["version"], json!(1));
+    assert_eq!(disk["themes"][0]["id"], json!("testtheme"));
+    assert!(!user.join("kanban-themes.json").exists(), "global catalog untouched");
+
+    send_invoke_args(&mut socket, 2, "kanban:theme-list", json!([project])).await;
+    let listed = next_frame(&mut socket).await;
+    assert_eq!(listed["value"]["themes"].as_array().expect("themes").len(), 1);
+
+    send_invoke_args(&mut socket, 3, "kanban:theme-list", json!([])).await;
+    let global_listed = next_frame(&mut socket).await;
+    assert_eq!(global_listed["value"]["themes"].as_array().expect("themes").len(), 0);
+
+    send_invoke_args(&mut socket, 4, "kanban:theme-delete", json!(["testtheme", project])).await;
+    let deleted = next_frame(&mut socket).await;
+    assert_eq!(deleted["ok"], json!(true));
+    assert_eq!(deleted["value"]["themes"].as_array().expect("themes").len(), 0);
+    assert!(!user.join("kanban-themes.json").exists());
+
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&user).ok();
+    std::fs::remove_dir_all(&repo).ok();
+    drop_server(server).await;
+}

@@ -39,7 +39,7 @@ const BOOL_FIELDS: [&str; 12] = [
     "gitlabAgentMerge",
     "gitlabCheckoutDiff",
 ];
-const OBJECT_MAP_FIELDS: [&str; 14] = [
+const OBJECT_MAP_FIELDS: [&str; 16] = [
     "expandedProjects",
     "kanbanBoardsExpanded",
     "kanbanColumnsCollapsed",
@@ -54,6 +54,8 @@ const OBJECT_MAP_FIELDS: [&str; 14] = [
     "projectBrowserProfiles",
     "projectGitRepos",
     "projectAdvanced",
+    "projectKanbanTheme",
+    "projectGitlabSounds",
 ];
 const ARRAY_FIELDS: [&str; 3] = ["statusGroupOrder", "openSessionTabs", "loops"];
 const PANEL_NAMES: [&str; 10] = [
@@ -69,7 +71,7 @@ const PANEL_NAMES: [&str; 10] = [
     "gitlab",
 ];
 
-const PROJECT_MAPS: [(&str, &str); 9] = [
+const PROJECT_MAPS: [(&str, &str); 11] = [
     ("expandedProjects", "expanded"),
     ("terminalTabs", "terminalTabs"),
     ("projectTabs", "projectTabs"),
@@ -79,6 +81,8 @@ const PROJECT_MAPS: [(&str, &str); 9] = [
     ("projectBrowserProfiles", "browserProfile"),
     ("projectGitRepos", "gitRepo"),
     ("projectAdvanced", "advanced"),
+    ("projectKanbanTheme", "kanbanTheme"),
+    ("projectGitlabSounds", "gitlabSounds"),
 ];
 
 pub fn settings_path() -> PathBuf {
@@ -166,7 +170,9 @@ pub fn defaults() -> Value {
         "projectDeployTargets": {},
         "projectBrowserProfiles": {},
         "projectGitRepos": {},
-        "projectAdvanced": {}
+        "projectAdvanced": {},
+        "projectKanbanTheme": {},
+        "projectGitlabSounds": {}
     })
 }
 
@@ -353,9 +359,16 @@ fn project_overlay(merged: &mut Value) {
             continue;
         }
         let key = project_key(kind, dir);
+        let scoped_key = override_key(kind, dir);
         let raw = read_object(&path.join(".piwright").join(SETTINGS_FILE));
         if let Some(expanded) = raw.get("expanded").filter(|value| value.is_boolean()) {
             set_map_entry(out, "expandedProjects", &key, expanded.clone());
+        }
+        if let Some(value) = raw.get("kanbanTheme").and_then(Value::as_str) {
+            set_map_entry(out, "projectKanbanTheme", &scoped_key, json!(value));
+        }
+        if let Some(value) = raw.get("gitlabSounds").filter(|value| value.is_object()) {
+            set_map_entry(out, "projectGitlabSounds", &scoped_key, value.clone());
         }
         for (field, map_field) in [
             ("terminalTabs", "terminalTabs"),
@@ -392,6 +405,30 @@ fn set_map_entry(out: &mut Map<String, Value>, map_field: &str, key: &str, value
 
 pub fn project_key(kind: &str, dir: &str) -> String {
     format!("{kind}\u{0}{}", normalize_dir(dir))
+}
+
+fn override_key(kind: &str, dir: &str) -> String {
+    let root = crate::git::ops::split_worktree_host_dir(dir)
+        .map(|(root, _)| root)
+        .unwrap_or(dir.to_string());
+    project_key(kind, &root)
+}
+
+pub fn advanced_flag(settings: &Value, project: &Value, key: &str) -> bool {
+    let global = settings.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let kind = project.get("kind").and_then(Value::as_str).unwrap_or("");
+    if kind != "native" && kind != "wsl" {
+        return global;
+    }
+    let dir = project.get("dir").and_then(Value::as_str).unwrap_or("");
+    settings
+        .get("projectAdvanced")
+        .and_then(Value::as_object)
+        .and_then(|map| map.get(&override_key(kind, dir)))
+        .and_then(Value::as_object)
+        .and_then(|map| map.get(key))
+        .and_then(Value::as_bool)
+        .unwrap_or(global)
 }
 
 pub fn normalize_dir(dir: &str) -> String {
@@ -540,9 +577,13 @@ fn sanitize_patch(patch: &Map<String, Value>) -> Map<String, Value> {
     out
 }
 
+fn route_key(project: &(String, String, String), scoped: bool) -> &str {
+    if scoped { &project.1 } else { &project.0 }
+}
+
 fn route_project_maps(base: &mut Value, patch: &Map<String, Value>) {
     let out = base.as_object_mut().expect("object");
-    let projects: Vec<(String, String)> = out
+    let projects: Vec<(String, String, String)> = out
         .get("projects")
         .and_then(Value::as_array)
         .map(|list| {
@@ -553,7 +594,7 @@ fn route_project_maps(base: &mut Value, patch: &Map<String, Value>) {
                         return None;
                     }
                     let dir = project.get("dir").and_then(Value::as_str)?;
-                    Some((project_key(kind, dir), dir.to_string()))
+                    Some((project_key(kind, dir), override_key(kind, dir), dir.to_string()))
                 })
                 .collect()
         })
@@ -562,10 +603,11 @@ fn route_project_maps(base: &mut Value, patch: &Map<String, Value>) {
         let Some(map) = patch.get(map_field).and_then(Value::as_object) else {
             continue;
         };
+        let scoped = map_field == "projectKanbanTheme" || map_field == "projectGitlabSounds";
         let mut global_part = Map::new();
         let mut slices: HashMap<String, Map<String, Value>> = HashMap::new();
         for (key, value) in map {
-            if projects.iter().any(|(project_key, _)| project_key == key) {
+            if projects.iter().any(|project| route_key(project, scoped) == key) {
                 slices
                     .entry(key.clone())
                     .or_default()
@@ -574,8 +616,9 @@ fn route_project_maps(base: &mut Value, patch: &Map<String, Value>) {
                 global_part.insert(key.clone(), value.clone());
             }
         }
-        for (key, _) in &projects {
-            if !slices.contains_key(key) {
+        for project in &projects {
+            let key = route_key(project, scoped).to_string();
+            if !slices.contains_key(&key) {
                 slices
                     .entry(key.clone())
                     .or_default()
@@ -585,10 +628,10 @@ fn route_project_maps(base: &mut Value, patch: &Map<String, Value>) {
         for (key, slice) in slices {
             let dir = match projects
                 .iter()
-                .find(|(project_key, _)| project_key == &key)
-                .map(|(_, dir)| dir)
+                .find(|project| route_key(project, scoped) == key)
+                .map(|project| project.2.clone())
             {
-                Some(dir) => dir.clone(),
+                Some(dir) => dir,
                 None => continue,
             };
             if write_project_file(Path::new(&dir), &slice).is_err() {

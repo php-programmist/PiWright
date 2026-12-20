@@ -6,6 +6,7 @@ import { useT } from '../../lib/i18n'
 import { persistPanel } from '../../stores/panels-prefs'
 import { confirmDialog } from '../../components/ConfirmDialog'
 import { kanbanThemeAccent } from '../../../../shared/kanban-theme'
+import { kanbanThemeVars } from '../../lib/appearance'
 import type { KanbanBoard, KanbanCard, KanbanColumn } from '../../../../shared/kanban'
 import type { KanbanBoardSummary, ProjectEntry } from '../../../../shared/ipc-contracts'
 import { BADGE_CLASS, DOT_LABEL, cardDotOf, useCardDotInputs, type CardDotInputs } from '../../lib/kanban-card-dot'
@@ -49,7 +50,7 @@ function ColumnRow({
   onOpenCard: (cardId: string) => void
 }): React.JSX.Element {
   const t = useT()
-  const theme = useBoardTheme()
+  const theme = useBoardTheme(project)
   const collapsed = useColumnCollapsed(project, boardId, column.id)
   const inputs = useCardDotInputs(project)
   const accent = theme === null ? undefined : kanbanThemeAccent(theme, index)
@@ -243,6 +244,7 @@ function BoardRow({
  *  (переименовать / свернуть все / удалить) и раскрытие дерева задач. */
 export function KanbanPanel(): React.JSX.Element {
   const project = useCenterProject()
+  const boardTheme = useBoardTheme(project)
   const width = useKanbanStore((s) => s.width)
   const boards = useKanbanStore((s) => s.boards)
   const loading = useKanbanStore((s) => s.loading)
@@ -318,7 +320,7 @@ export function KanbanPanel(): React.JSX.Element {
   }
 
   return (
-    <aside className="kanban-panel" style={{ width }}>
+    <aside className="kanban-panel" style={{ width, ...kanbanThemeVars(boardTheme) }}>
       <div className="git-resizer" onMouseDown={startResize} />
       <div className="git-head">
         <span>{t('Kanban')}</span>

@@ -110,3 +110,37 @@ export function clearProjectAdvanced(
   delete map[advancedProjectKey(project)]
   return map
 }
+
+/** Звуки пайплайна GitLab на проект (ключ advancedProjectKey). */
+export interface GitlabSoundsOverride {
+  pipelineSuccess: string
+  pipelineFailure: string
+}
+
+/** Тема канбана на проект: совпадение с глобальной темой снимает ключ (наследование). */
+export function withKanbanThemeOverride(
+  map: Record<string, string>,
+  project: { kind: string; dir: string },
+  id: string,
+  globalId: string
+): Record<string, string> {
+  const next: Record<string, string> = { ...map }
+  const key = advancedProjectKey(project)
+  if (id === globalId) delete next[key]
+  else next[key] = id
+  return next
+}
+
+/** Звуки пайплайна на проект: оба пути равны глобальным — снимаем запись (наследование). */
+export function withGitlabSoundsOverride(
+  map: Record<string, GitlabSoundsOverride>,
+  project: { kind: string; dir: string },
+  value: GitlabSoundsOverride,
+  global: GitlabSoundsOverride
+): Record<string, GitlabSoundsOverride> {
+  const next: Record<string, GitlabSoundsOverride> = { ...map }
+  const key = advancedProjectKey(project)
+  if (value.pipelineSuccess === global.pipelineSuccess && value.pipelineFailure === global.pipelineFailure) delete next[key]
+  else next[key] = { pipelineSuccess: value.pipelineSuccess, pipelineFailure: value.pipelineFailure }
+  return next
+}

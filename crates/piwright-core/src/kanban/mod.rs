@@ -184,8 +184,29 @@ fn themes_file() -> std::path::PathBuf {
     user_data_dir().join("kanban-themes.json")
 }
 
-fn read_themes() -> Vec<Theme> {
-    let text = match std::fs::read_to_string(themes_file()) {
+async fn scope_themes_file(project: Option<&Project>) -> std::path::PathBuf {
+    match project {
+        Some(project) => match kanban_root(project).await {
+            Ok(root) => std::path::Path::new(&root).join(".piwright").join("kanban-themes.json"),
+            Err(_) => themes_file(),
+        },
+        None => themes_file(),
+    }
+}
+
+fn theme_project(args: &[Value], index: usize) -> Option<Project> {
+    let row = args.get(index)?.as_object()?;
+    let kind = row.get("kind")?.as_str()?;
+    if kind != "native" && kind != "wsl" {
+        return None;
+    }
+    let dir = row.get("dir")?.as_str()?;
+    let server_id = row.get("serverId").and_then(Value::as_str).map(str::to_string);
+    Some(Project { kind: kind.to_string(), dir: dir.to_string(), server_id })
+}
+
+fn read_themes(file: &std::path::Path) -> Vec<Theme> {
+    let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(_) => return Vec::new(),
     };
@@ -201,20 +222,19 @@ fn serialize_themes(themes: &[Theme]) -> String {
     format!("{}\n", serde_json::to_string_pretty(&doc).expect("themes serialize"))
 }
 
-fn write_themes(themes: &[Theme]) -> Result<(), String> {
-    let file = themes_file();
+fn write_themes(file: &std::path::Path, themes: &[Theme]) -> Result<(), String> {
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
     if file.exists() {
-        let _ = std::fs::copy(&file, file.with_extension("json.bak"));
+        let _ = std::fs::copy(file, file.with_extension("json.bak"));
     }
     let tmp = file.with_extension("json.tmp");
     std::fs::write(&tmp, serialize_themes(themes)).map_err(|error| error.to_string())?;
-    std::fs::rename(&tmp, &file).map_err(|error| error.to_string())
+    std::fs::rename(&tmp, file).map_err(|error| error.to_string())
 }
 
-fn import_themes_from_json(text: &str) -> Result<(usize, usize), String> {
+fn import_themes_from_json(file: &std::path::Path, text: &str) -> Result<(usize, usize), String> {
     if text.len() > MAX_THEME_FILE_BYTES {
         return Err("Theme file is too large".to_string());
     }
@@ -222,7 +242,7 @@ fn import_themes_from_json(text: &str) -> Result<(usize, usize), String> {
     if incoming.is_empty() {
         return Err("No valid themes in file".to_string());
     }
-    let current = read_themes();
+    let current = read_themes(file);
     let known: Vec<String> = current.iter().map(|theme| theme.id.clone()).collect();
     let mut next = current.clone();
     for theme in &incoming {
@@ -232,7 +252,7 @@ fn import_themes_from_json(text: &str) -> Result<(usize, usize), String> {
         }
     }
     let imported = incoming.iter().filter(|theme| !known.contains(&theme.id)).count();
-    write_themes(&next)?;
+    write_themes(file, &next)?;
     Ok((imported, incoming.len() - imported))
 }
 
@@ -273,12 +293,12 @@ pub async fn invoke(frame: &ClientFrame, shell: ShellSlot) -> ServerFrame {
         "kanban:workflow-import" => workflow_import(id, args, &shell).await,
         "kanban:attachment-put" => attachment_put(id, args).await,
         "kanban:attachment-get" => attachment_get(id, args).await,
-        "kanban:theme-list" => theme_list(id),
-        "kanban:theme-import" => theme_import(id, &shell),
-        "kanban:theme-import-data" => theme_import_data(id, args),
-        "kanban:theme-export" => theme_export(id, args, &shell),
-        "kanban:theme-export-data" => theme_export_data(id, args),
-        "kanban:theme-delete" => theme_delete(id, args),
+        "kanban:theme-list" => theme_list(id, args).await,
+        "kanban:theme-import" => theme_import(id, args, &shell).await,
+        "kanban:theme-import-data" => theme_import_data(id, args).await,
+        "kanban:theme-export" => theme_export(id, args, &shell).await,
+        "kanban:theme-export-data" => theme_export_data(id, args).await,
+        "kanban:theme-delete" => theme_delete(id, args).await,
         _ => ServerFrame::Result {
             id,
             ok: false,
@@ -1007,11 +1027,13 @@ async fn attachment_get(id: u64, args: &[Value]) -> ServerFrame {
     }
 }
 
-fn theme_list(id: u64) -> ServerFrame {
-    body(id, json!({"ok": true, "error": null, "themes": themes_json(&read_themes())}))
+async fn theme_list(id: u64, args: &[Value]) -> ServerFrame {
+    let file = scope_themes_file(theme_project(args, 0).as_ref()).await;
+    body(id, json!({"ok": true, "error": null, "themes": themes_json(&read_themes(&file))}))
 }
 
-fn theme_import(id: u64, shell: &ShellSlot) -> ServerFrame {
+async fn theme_import(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
+    let file = scope_themes_file(theme_project(args, 0).as_ref()).await;
     let host = match shell_host(shell) {
         Some(host) => host,
         None => return fail(id, SHELL_UNAVAILABLE, json!({"themes": [], "imported": 0, "skipped": 0})),
@@ -1025,33 +1047,35 @@ fn theme_import(id: u64, shell: &ShellSlot) -> ServerFrame {
         Ok(text) => text,
         Err(error) => return fail(id, &error.to_string(), json!({"themes": [], "imported": 0, "skipped": 0})),
     };
-    theme_import_result(id, &text)
+    theme_import_result(id, &file, &text).await
 }
 
-fn theme_import_data(id: u64, args: &[Value]) -> ServerFrame {
+async fn theme_import_data(id: u64, args: &[Value]) -> ServerFrame {
     let text = match args.get(0).and_then(Value::as_str) {
         Some(text) if !text.trim().is_empty() => text,
         _ => return fail(id, INVALID_REQUEST, json!({"themes": [], "imported": 0, "skipped": 0})),
     };
-    theme_import_result(id, text)
+    let file = scope_themes_file(theme_project(args, 1).as_ref()).await;
+    theme_import_result(id, &file, text).await
 }
 
-fn theme_import_result(id: u64, text: &str) -> ServerFrame {
-    match import_themes_from_json(text) {
+async fn theme_import_result(id: u64, file: &std::path::Path, text: &str) -> ServerFrame {
+    match import_themes_from_json(file, text) {
         Ok((imported, skipped)) => body(
             id,
-            json!({"ok": true, "error": null, "themes": themes_json(&read_themes()), "imported": imported, "skipped": skipped}),
+            json!({"ok": true, "error": null, "themes": themes_json(&read_themes(file)), "imported": imported, "skipped": skipped}),
         ),
         Err(error) => fail(id, &error, json!({"themes": [], "imported": 0, "skipped": 0})),
     }
 }
 
-fn theme_export(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
+async fn theme_export(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
     let theme_id = match args.get(0).and_then(Value::as_str) {
         Some(theme_id) if !theme_id.trim().is_empty() => theme_id.trim().to_string(),
         _ => return fail(id, INVALID_REQUEST, json!({"path": ""})),
     };
-    let all = read_themes();
+    let file = scope_themes_file(theme_project(args, 1).as_ref()).await;
+    let all = read_themes(&file);
     let payload: Vec<Theme> = if theme_id == "*" {
         all.clone()
     } else {
@@ -1082,12 +1106,13 @@ fn theme_export(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
     }
 }
 
-fn theme_export_data(id: u64, args: &[Value]) -> ServerFrame {
+async fn theme_export_data(id: u64, args: &[Value]) -> ServerFrame {
     let theme_id = match args.get(0).and_then(Value::as_str) {
         Some(theme_id) if !theme_id.trim().is_empty() => theme_id.trim().to_string(),
         _ => return fail(id, INVALID_REQUEST, json!({"name": "", "json": ""})),
     };
-    let all = read_themes();
+    let file = scope_themes_file(theme_project(args, 1).as_ref()).await;
+    let all = read_themes(&file);
     let payload: Vec<Theme> = if theme_id == "*" {
         all.clone()
     } else {
@@ -1105,17 +1130,18 @@ fn theme_export_data(id: u64, args: &[Value]) -> ServerFrame {
     body(id, json!({"ok": true, "error": null, "name": name, "json": serialize_themes(&payload)}))
 }
 
-fn theme_delete(id: u64, args: &[Value]) -> ServerFrame {
+async fn theme_delete(id: u64, args: &[Value]) -> ServerFrame {
     let theme_id = match args.get(0).and_then(Value::as_str) {
         Some(theme_id) if !theme_id.trim().is_empty() => theme_id.trim().to_string(),
         _ => return fail(id, INVALID_REQUEST, json!({"themes": []})),
     };
-    let current = read_themes();
+    let file = scope_themes_file(theme_project(args, 1).as_ref()).await;
+    let current = read_themes(&file);
     let next: Vec<Theme> = current.iter().filter(|theme| theme.id != theme_id).cloned().collect();
     if next.len() == current.len() {
         return fail(id, "Theme not found", json!({"themes": themes_json(&current)}));
     }
-    if let Err(error) = write_themes(&next) {
+    if let Err(error) = write_themes(&file, &next) {
         return fail(id, &error, json!({"themes": themes_json(&next)}));
     }
     body(id, json!({"ok": true, "error": null, "themes": themes_json(&next)}))

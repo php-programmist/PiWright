@@ -9,7 +9,7 @@ import { parentTabKey, useTabsStore } from '../../stores/tabs'
 import { useKanbanStore } from '../../stores/kanban'
 import type { ProjectTab } from '../../stores/tabs'
 import { useT } from '../../lib/i18n'
-import { kanbanColumnStyle } from '../../lib/appearance'
+import { kanbanColumnStyle, kanbanThemeVars } from '../../lib/appearance'
 import { useBoardTheme } from '../../lib/kanban-tree-prefs'
 import { dismissCardAttention } from '../../lib/kanban-attention'
 import { useCardDotInputs } from '../../lib/kanban-card-dot'
@@ -28,7 +28,7 @@ interface DropTarget {
 
 export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
   const t = useT()
-  const boardTheme = useBoardTheme()
+  const boardTheme = useBoardTheme(tab.project)
   const [board, setBoard] = useState<KanbanBoard | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [workflowOpen, setWorkflowOpen] = useState(false)
@@ -181,7 +181,7 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
     }
   }
 
-  if (board === null) return <div className="board-view"><div className="panel-hint">{error ?? t('Board not found')}</div></div>
+  if (board === null) return <div className="board-view" style={kanbanThemeVars(boardTheme)}><div className="panel-hint">{error ?? t('Board not found')}</div></div>
 
   const cardById = (id: string): KanbanCard | undefined => board.cards.find((card) => card.id === id)
 
@@ -516,7 +516,7 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
   }
 
   return (
-    <div className="board-view">
+    <div className="board-view" style={kanbanThemeVars(boardTheme)}>
       <div className="board-head">
         <span className="board-title">{board.name}</span>
         <span className="board-rev">rev {board.rev}</span>

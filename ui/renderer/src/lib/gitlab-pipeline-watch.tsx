@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { advancedFlag } from '../../../shared/advanced'
+import { advancedFlag, advancedProjectKey } from '../../../shared/advanced'
 import type { ProjectEntry, Settings } from '../../../shared/ipc-contracts'
 import { projectKey, useSessionsStore } from '../stores/sessions'
 import { notePipelineStatuses } from './gitlab-pipeline-sounds'
@@ -11,6 +11,8 @@ const POLL_MS = 60000
 interface WatchedProject {
   project: ProjectEntry
   repo: string | undefined
+  success: string
+  failure: string
 }
 
 function watchedProjects(settings: Settings): WatchedProject[] {
@@ -18,19 +20,23 @@ function watchedProjects(settings: Settings): WatchedProject[] {
     .filter((project) => advancedFlag(settings, project, 'gitlabEnabled'))
     .map((project) => {
       const repo = settings.projectGitRepos[projectKey(project)]
-      return { project, repo: repo !== undefined && repo.length > 0 ? repo : undefined }
+      const global = settings.notifications.sounds
+      const override = settings.projectGitlabSounds[advancedProjectKey(project)]
+      return {
+        project,
+        repo: repo !== undefined && repo.length > 0 ? repo : undefined,
+        success: override?.pipelineSuccess ?? global.pipelineSuccess,
+        failure: override?.pipelineFailure ?? global.pipelineFailure
+      }
     })
 }
 
 function watchSignature(settings: Settings | null): string | null {
   if (settings === null) return null
-  const sounds = settings.notifications.sounds
-  if (sounds.pipelineSuccess.trim().length === 0 && sounds.pipelineFailure.trim().length === 0) return null
   const watched = watchedProjects(settings)
   if (watched.length === 0) return null
   return JSON.stringify({
-    paths: [sounds.pipelineSuccess, sounds.pipelineFailure],
-    projects: watched.map(({ project, repo }) => [projectKey(project), repo ?? null])
+    projects: watched.map(({ project, repo, success, failure }) => [projectKey(project), repo ?? null, success, failure])
   })
 }
 
@@ -42,16 +48,13 @@ export function GitLabPipelineWatch(): null {
     if (signature === null) return
     const current = useSessionsStore.getState().settings
     if (current === null) return
-    const { pipelineSuccess, pipelineFailure } = current.notifications.sounds
     const watched = watchedProjects(current)
     const seen = new Map<string, Map<number, string>>()
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | null = null
 
     const tick = async (): Promise<void> => {
-      let success = false
-      let failure = false
-      for (const { project, repo } of watched) {
+      for (const { project, repo, success, failure } of watched) {
         const result = await window.piwright.gitlabPipelines(project, repo).catch(() => null)
         if (cancelled) return
         if (result === null || !result.ok) continue
@@ -62,11 +65,9 @@ export function GitLabPipelineWatch(): null {
           seen.set(key, statuses)
         }
         const outcome = notePipelineStatuses(statuses, result.items)
-        success = success || outcome.success
-        failure = failure || outcome.failure
+        if (outcome.success) playSoundPath(success)
+        if (outcome.failure) playSoundPath(failure)
       }
-      if (success) playSoundPath(pipelineSuccess)
-      if (failure) playSoundPath(pipelineFailure)
       if (!cancelled) timer = setTimeout(() => void tick(), POLL_MS)
     }
 

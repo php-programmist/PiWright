@@ -693,7 +693,7 @@ impl SessionHub {
             }
         }
         if let Some(spec) = &item.loop_spec {
-            if flag("loopsEnabled") {
+            if settings::advanced_flag(&settings::get(), &item.project, "loopsEnabled") {
                 let current = self.get_loop(&item.target_host_id);
                 if current.get("active").and_then(Value::as_bool) != Some(true) {
                     self.start_loop(&item.target_host_id, &item.text, spec.max_iterations, &spec.exit_condition);
@@ -705,11 +705,11 @@ impl SessionHub {
     }
 
     async fn handoff(&self, parent_host: &str, prompt: &str, model: Option<&str>, thinking: Option<&str>, project_name: Option<&str>) {
-        if !flag("handoffEnabled") {
+        let Some(parent) = self.sessions.lock().expect("sessions").get(parent_host).cloned() else { return };
+        if !settings::advanced_flag(&settings::get(), &parent.project, "handoffEnabled") {
             self.emit_pi(parent_host, json!({ "type": "notify", "message": "Handoff is disabled in settings", "isError": true }));
             return;
         }
-        let Some(parent) = self.sessions.lock().expect("sessions").get(parent_host).cloned() else { return };
         let project = match project_name.map(str::trim).filter(|name| !name.is_empty()) {
             Some(name) => match resolve_project(name) {
                 Some(project) => project,
@@ -927,10 +927,6 @@ fn short_circuit(times: &[i64]) -> bool {
     let start = times.len() - 2;
     let window = [times[start], times[start + 1], now];
     window.windows(2).all(|pair| pair[1] - pair[0] < 10_000)
-}
-
-fn flag(name: &str) -> bool {
-    settings::get().get(name).and_then(Value::as_bool).unwrap_or(false)
 }
 
 fn resolve_project(name: &str) -> Option<Value> {

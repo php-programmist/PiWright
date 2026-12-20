@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import { ModelsTab } from './ModelsTab'
 import { SshTab } from './SshTab'
 import { KanbanThemeSection } from './KanbanThemeSection'
+import { useKanbanThemeStore } from '../../stores/kanban-theme'
 import { useSessionsStore } from '../../stores/sessions'
 import { useT } from '../../lib/i18n'
 import { previewSound } from '../../lib/sounds'
 import { isWindows } from '../../lib/platform'
 import { canReveal } from '../../api/web'
+import { KANBAN_BUILTIN_THEMES } from '../../../../shared/kanban-theme'
 import type { TFunc } from '../../lib/i18n'
 import type { NotificationSounds, ProjectEntry, Settings, Theme, UiLanguage } from '../../../../shared/ipc-contracts'
 import type { GlabProbeResult } from '../../../../shared/glab-probe'
@@ -15,6 +17,8 @@ import {
   advancedProjectKey,
   clearProjectAdvanced,
   withAdvancedOverride,
+  withGitlabSoundsOverride,
+  withKanbanThemeOverride,
   type AdvancedKey
 } from '../../../../shared/advanced'
 
@@ -79,11 +83,19 @@ export function SettingsView(): React.JSX.Element {
 
 function SettingsForm({ settings, project, onClose }: { settings: Settings; project: ProjectEntry | null; onClose: () => void }): React.JSX.Element {
   const projectMode = project !== null
+  const projectFileBacked = projectMode && (project.kind === 'native' || project.kind === 'wsl')
+  const kanbanTab = projectFileBacked && advancedFlag(settings, project, 'kanbanEnabled')
+  const gitlabTab = projectFileBacked && advancedFlag(settings, project, 'gitlabEnabled')
   const [tab, setTab] = useState<Tab>(projectMode ? 'advanced' : 'general')
   const [draft, setDraft] = useState<Settings>(settings)
   const [saved, setSaved] = useState(false)
   const dirtyRef = useRef(false)
   const t = useT()
+
+  useEffect(() => {
+    if (tab === 'appearance' && projectFileBacked && !kanbanTab) setTab('advanced')
+    else if (tab === 'notifications' && projectFileBacked && !gitlabTab) setTab('advanced')
+  }, [tab, projectFileBacked, kanbanTab, gitlabTab])
 
   useEffect(() => {
     if (!dirtyRef.current) return
@@ -102,7 +114,11 @@ function SettingsForm({ settings, project, onClose }: { settings: Settings; proj
     setDraft({ ...draft, ...patch })
   }
 
-  const hasOverrides = project !== null && Object.keys(settings.projectAdvanced[advancedProjectKey(project)] ?? {}).length > 0
+  const hasOverrides =
+    project !== null &&
+    (Object.keys(settings.projectAdvanced[advancedProjectKey(project)] ?? {}).length > 0 ||
+      settings.projectKanbanTheme[advancedProjectKey(project)] !== undefined ||
+      settings.projectGitlabSounds[advancedProjectKey(project)] !== undefined)
 
   const toggleProject = (key: AdvancedKey, checked: boolean): void => {
     if (project === null) return
@@ -117,8 +133,15 @@ function SettingsForm({ settings, project, onClose }: { settings: Settings; proj
     if (project === null) return
     const current = useSessionsStore.getState().settings
     if (current === null) return
+    const key = advancedProjectKey(project)
+    const kanbanTheme = { ...current.projectKanbanTheme }
+    delete kanbanTheme[key]
+    const gitlabSounds = { ...current.projectGitlabSounds }
+    delete gitlabSounds[key]
     void window.piwright.setSettings({
-      projectAdvanced: clearProjectAdvanced(current, project)
+      projectAdvanced: clearProjectAdvanced(current, project),
+      projectKanbanTheme: kanbanTheme,
+      projectGitlabSounds: gitlabSounds
     }).then((next) => useSessionsStore.getState().setSettings(next))
   }
 
@@ -137,7 +160,10 @@ function SettingsForm({ settings, project, onClose }: { settings: Settings; proj
       </header>
       <div className="settings-body">
         <nav className="settings-nav">
-          {(projectMode ? TABS.filter((tb) => tb.id === 'advanced') : TABS).map((tb) => (
+          {(projectMode
+            ? TABS.filter((tb) => tb.id === 'advanced' || (tb.id === 'appearance' && kanbanTab) || (tb.id === 'notifications' && gitlabTab))
+            : TABS
+          ).map((tb) => (
             <button key={tb.id} className={tb.id === tab ? 'current' : ''} onClick={() => setTab(tb.id)}>
               {t(tb.key)}
             </button>
@@ -249,7 +275,10 @@ function SettingsForm({ settings, project, onClose }: { settings: Settings; proj
               )}
             </>
           )}
-          {tab === 'appearance' && (
+          {tab === 'appearance' && projectFileBacked && project !== null && (
+            <ProjectKanbanThemeSection project={project} />
+          )}
+          {tab === 'appearance' && !projectMode && (
             <>
               <section className="settings-section">
                 <h3>{t('Chat toolbar')}</h3>
@@ -290,7 +319,10 @@ function SettingsForm({ settings, project, onClose }: { settings: Settings; proj
               {draft.kanbanEnabled && <KanbanThemeSection draft={draft} update={update} />}
             </>
           )}
-          {tab === 'notifications' && (
+          {tab === 'notifications' && projectFileBacked && project !== null && (
+            <ProjectGitlabSoundsSection project={project} settings={settings} />
+          )}
+          {tab === 'notifications' && !projectMode && (
             <NotificationsTab
               draft={draft}
               update={update}
@@ -337,6 +369,163 @@ function SettingsForm({ settings, project, onClose }: { settings: Settings; proj
         </div>
       </div>
     </>
+  )
+}
+
+function ProjectKanbanThemeSection({ project }: { project: ProjectEntry }): React.JSX.Element {
+  const t = useT()
+  const key = advancedProjectKey(project)
+  const settings = useSessionsStore((s) => s.settings)
+  const custom = useKanbanThemeStore((s) => s.projectCustom[key])
+  const loaded = useKanbanThemeStore((s) => s.projectLoaded[key] === true)
+  const [message, setMessage] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!loaded) void useKanbanThemeStore.getState().loadProject(project)
+  }, [loaded, project])
+
+  if (settings === null) return <></>
+  const selected = settings.projectKanbanTheme[key] ?? settings.kanbanTheme
+  const themes = [...KANBAN_BUILTIN_THEMES, ...(custom ?? [])]
+
+  const select = (id: string): void => {
+    const current = useSessionsStore.getState().settings
+    if (current === null) return
+    void window.piwright.setSettings({
+      projectKanbanTheme: withKanbanThemeOverride(current.projectKanbanTheme, project, id, current.kanbanTheme)
+    }).then((next) => useSessionsStore.getState().setSettings(next))
+  }
+
+  const importThemes = async (): Promise<void> => {
+    const result = await useKanbanThemeStore.getState().importThemes(project)
+    if (result === null) return
+    if (result.error === 'cancelled') return
+    setMessage(result.ok ? t('{imported} imported, {skipped} replaced', { imported: result.imported, skipped: result.skipped }) : result.error ?? '')
+  }
+
+  const exportTheme = async (id: string): Promise<void> => {
+    const path = await useKanbanThemeStore.getState().exportTheme(id, project)
+    setMessage(path === null ? useKanbanThemeStore.getState().error ?? '' : path)
+  }
+
+  const removeTheme = async (id: string): Promise<void> => {
+    await useKanbanThemeStore.getState().remove(id, project)
+    const current = useSessionsStore.getState().settings
+    if (current !== null && current.projectKanbanTheme[key] === id) {
+      const map = { ...current.projectKanbanTheme }
+      delete map[key]
+      void window.piwright.setSettings({ projectKanbanTheme: map }).then((next) => useSessionsStore.getState().setSettings(next))
+    }
+    setMessage(t('Theme deleted'))
+  }
+
+  return (
+    <section className="settings-section">
+      <h3>{t('Kanban theme')}</h3>
+      <div className="kanban-theme-list">
+        {themes.map((theme) => (
+          <div key={theme.id} className={theme.id === selected ? 'kanban-theme current' : 'kanban-theme'}>
+            <label className="kanban-theme-pick">
+              <input
+                type="radio"
+                name="kanban-theme"
+                checked={theme.id === selected}
+                onChange={() => select(theme.id)}
+              />
+              <span className="kanban-theme-preview" style={{ background: theme.columnTint, borderColor: theme.columnBorder }}>
+                <span className="kanban-theme-stripe" style={{ background: theme.accents[0] }} />
+                <span className="kanban-theme-card" style={{ background: theme.cardTint, borderColor: theme.cardBorder }}>
+                  <span className="kanban-theme-dot" style={{ background: theme.accents[1 % theme.accents.length] }} />
+                  <span className="kanban-theme-badge" style={{ color: theme.badge }}>💬 3</span>
+                </span>
+              </span>
+              <span className="kanban-theme-name">{theme.name}</span>
+            </label>
+            <span className="spacer" />
+            <button className="ghost" onClick={() => void exportTheme(theme.id)}>{t('Export')}</button>
+            {KANBAN_BUILTIN_THEMES.every((builtin) => builtin.id !== theme.id) && (
+              <button className="ghost" onClick={() => void removeTheme(theme.id)}>{t('Delete')}</button>
+            )}
+          </div>
+        ))}
+      </div>
+      <div className="settings-row">
+        <button className="ghost" onClick={() => void importThemes()}>{t('Import theme (JSON)…')}</button>
+        <button className="ghost" onClick={() => void exportTheme('*')} disabled={(custom ?? []).length === 0}>
+          {t('Export all (JSON)')}
+        </button>
+        {message !== null && <span className="kanban-theme-message">{message}</span>}
+      </div>
+      <div className="panel-hint">
+        {t("A theme sets column accents and card tinting. Custom themes live in the project's .piwright/kanban-themes.json; import accepts a single theme, an array of themes, or { version, themes }.")}
+      </div>
+    </section>
+  )
+}
+
+function ProjectGitlabSoundsSection({ project, settings }: { project: ProjectEntry; settings: Settings }): React.JSX.Element {
+  const t = useT()
+  const key = advancedProjectKey(project)
+  const current = settings.projectGitlabSounds[key] ?? settings.notifications.sounds
+  const [values, setValues] = useState({ pipelineSuccess: current.pipelineSuccess, pipelineFailure: current.pipelineFailure })
+  const dirtyRef = useRef(false)
+
+  useEffect(() => {
+    if (!dirtyRef.current) return
+    const timer = setTimeout(() => {
+      dirtyRef.current = false
+      const live = useSessionsStore.getState().settings
+      if (live === null) return
+      void window.piwright.setSettings({
+        projectGitlabSounds: withGitlabSoundsOverride(live.projectGitlabSounds, project, values, live.notifications.sounds)
+      }).then((next) => useSessionsStore.getState().setSettings(next))
+    }, AUTOSAVE_DEBOUNCE_MS)
+    return () => clearTimeout(timer)
+  }, [values, project])
+
+  const updateValue = (patch: { pipelineSuccess?: string; pipelineFailure?: string }): void => {
+    dirtyRef.current = true
+    setValues((prev) => ({ ...prev, ...patch }))
+  }
+
+  const browseSound = async (field: 'pipelineSuccess' | 'pipelineFailure'): Promise<void> => {
+    const res = await window.piwright.soundsChoose()
+    if (res.ok && res.path.length > 0) updateValue({ [field]: res.path })
+    else if (!res.ok && res.error !== null) window.alert(res.error)
+  }
+
+  const soundField = (field: 'pipelineSuccess' | 'pipelineFailure', label: string): React.JSX.Element => (
+    <label key={field}>
+      {t(label)}
+      <span className="sound-row">
+        <input
+          value={values[field]}
+          placeholder={t('empty = off (wav / aif / aiff / au)')}
+          onChange={(e) => updateValue({ [field]: e.target.value })}
+        />
+        <button className="ghost" title={t('Choose audio file')} onClick={() => void browseSound(field)}>
+          …
+        </button>
+        <button
+          className="ghost"
+          title={t('Play sound')}
+          disabled={values[field].trim().length === 0}
+          onClick={() => previewSound(values[field])}
+        >
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden style={{ display: 'block' }}>
+            <path d="M8 5v14l11-7z" />
+          </svg>
+        </button>
+      </span>
+    </label>
+  )
+
+  return (
+    <section className="settings-section">
+      <h3>{t('GitLab')}</h3>
+      {soundField('pipelineSuccess', 'Pipeline succeeded')}
+      {soundField('pipelineFailure', 'Pipeline failed')}
+    </section>
   )
 }
 

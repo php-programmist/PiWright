@@ -1,9 +1,11 @@
 /** Состояние дерева задач в панели канбана (раскрытые доски, свёрнутые колонки) —
  *  в настройках, переживает перезапуск. */
+import { useEffect } from 'react'
+import { advancedFlag, advancedProjectKey } from '../../../shared/advanced'
 import { projectKey, useSessionsStore } from '../stores/sessions'
-import type { ProjectEntry } from '../../../shared/ipc-contracts'
+import type { ProjectEntry, Settings } from '../../../shared/ipc-contracts'
 import type { KanbanTheme } from '../../../shared/kanban-theme'
-import { resolveKanbanTheme } from '../../../shared/kanban-theme'
+import { findKanbanTheme, resolveKanbanTheme } from '../../../shared/kanban-theme'
 import { useKanbanThemeStore } from '../stores/kanban-theme'
 
 export function boardExpandedKey(project: ProjectEntry, boardId: string): string {
@@ -14,12 +16,34 @@ export function columnCollapsedKey(project: ProjectEntry, boardId: string, colum
   return `${projectKey(project)}\u0000${boardId}\u0000${columnId}`
 }
 
-/** Тема досок из настроек (null — канбан выключен, цвета системные). */
-export function useBoardTheme(): KanbanTheme | null {
+/** Эффективная тема: null — канбан выключен; оверрайд проекта без id в каталоге — глобальная тема. */
+export function resolveBoardTheme(
+  settings: Settings,
+  project: ProjectEntry | null,
+  custom: readonly KanbanTheme[],
+  projectCustom: readonly KanbanTheme[] | undefined
+): KanbanTheme | null {
+  if (!advancedFlag(settings, project, 'kanbanEnabled')) return null
+  const globalTheme = resolveKanbanTheme(custom, settings.kanbanTheme)
+  if (project === null) return globalTheme
+  const overrideId = settings.projectKanbanTheme[advancedProjectKey(project)]
+  if (overrideId === undefined) return globalTheme
+  return projectCustom?.find((theme) => theme.id === overrideId) ?? findKanbanTheme(overrideId) ?? globalTheme
+}
+
+/** Тема досок проекта (null — канбан выключен, цвета системные); каталог проекта грузится по требованию. */
+export function useBoardTheme(project: ProjectEntry | null): KanbanTheme | null {
   const settings = useSessionsStore((s) => s.settings)
   const custom = useKanbanThemeStore((s) => s.custom)
-  if (settings === null || !settings.kanbanEnabled) return null
-  return resolveKanbanTheme(custom, settings.kanbanTheme)
+  const key = project !== null ? advancedProjectKey(project) : null
+  const overrideId = settings !== null && key !== null ? settings.projectKanbanTheme[key] : undefined
+  const projectCustom = useKanbanThemeStore((s) => (key !== null ? s.projectCustom[key] : undefined))
+  const projectLoaded = useKanbanThemeStore((s) => (key !== null ? s.projectLoaded[key] === true : false))
+  useEffect(() => {
+    if (overrideId !== undefined && !projectLoaded && project !== null) void useKanbanThemeStore.getState().loadProject(project)
+  }, [overrideId, projectLoaded, project])
+  if (settings === null) return null
+  return resolveBoardTheme(settings, project, custom, projectCustom)
 }
 
 export function useBoardExpanded(project: ProjectEntry, boardId: string): boolean {
