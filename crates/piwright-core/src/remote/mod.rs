@@ -1,0 +1,716 @@
+use std::collections::{HashMap, HashSet};
+use std::io::Cursor;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use serde_json::{json, Value};
+use sha1::{Digest, Sha1};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+use tokio_tungstenite::WebSocketStream;
+
+use crate::rpc::server::{adopt, Conn};
+use crate::rpc::RPC_MAX_MESSAGE_BYTES;
+
+const COOKIE: &str = "pi_remote";
+const LOCKOUT_FAILS: u32 = 5;
+const LOCKOUT: Duration = Duration::from_secs(30);
+const MAX_HEADER: usize = 16 * 1024;
+const MAX_BODY: usize = 64 * 1024;
+const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+enum Cmd {
+    Sync,
+    Retry,
+}
+
+struct Snap {
+    running: bool,
+    port: u16,
+    pin: String,
+    lan: Vec<String>,
+    error: Option<String>,
+}
+
+struct Auth {
+    pin: Mutex<String>,
+    cookies: Mutex<HashSet<String>>,
+    fails: Mutex<HashMap<String, (u32, Instant)>>,
+    static_root: Arc<Mutex<Option<PathBuf>>>,
+}
+
+pub struct RemoteHub {
+    tx: mpsc::UnboundedSender<Cmd>,
+    snap: Arc<Mutex<Snap>>,
+    root: Arc<Mutex<Option<PathBuf>>>,
+}
+
+pub(crate) fn spawn(conn: Arc<Conn>) -> Arc<RemoteHub> {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let snap = Arc::new(Mutex::new(Snap {
+        running: false,
+        port: 0,
+        pin: String::new(),
+        lan: Vec::new(),
+        error: None,
+    }));
+    let root = Arc::new(Mutex::new(discover_root()));
+    let auth = Arc::new(Auth {
+        pin: Mutex::new(String::new()),
+        cookies: Mutex::new(HashSet::new()),
+        fails: Mutex::new(HashMap::new()),
+        static_root: root.clone(),
+    });
+    let hub = Arc::new(RemoteHub {
+        tx,
+        snap: snap.clone(),
+        root,
+    });
+    let task_auth = auth.clone();
+    if conn.remote.set(hub.clone()).is_err() {
+        panic!("remote hub once");
+    }
+    tokio::spawn(async move {
+        run(rx, conn, task_auth, snap).await;
+    });
+    hub.sync();
+    hub
+}
+
+impl RemoteHub {
+    pub fn sync(&self) {
+        let _ = self.tx.send(Cmd::Sync);
+    }
+
+    pub fn retry(&self) {
+        let _ = self.tx.send(Cmd::Retry);
+    }
+
+    pub fn set_static_root(&self, path: PathBuf) {
+        let root = if path.join("index.html").is_file() {
+            Some(path)
+        } else {
+            None
+        };
+        *self.root.lock().expect("static root") = root;
+    }
+
+    pub fn status_value(&self) -> Value {
+        let snap = self.snap.lock().expect("remote snap");
+        let error = match &snap.error {
+            Some(error) => Value::String(error.clone()),
+            None => Value::Null,
+        };
+        json!({
+            "running": snap.running,
+            "port": snap.port,
+            "pin": snap.pin,
+            "lanAddresses": snap.lan,
+            "error": error
+        })
+    }
+}
+
+pub fn port_busy(port: u64) -> bool {
+    let Ok(port) = u16::try_from(port) else {
+        return true;
+    };
+    if port == 0 {
+        return true;
+    }
+    std::net::TcpListener::bind(("0.0.0.0", port)).is_err()
+}
+
+async fn run(
+    mut rx: mpsc::UnboundedReceiver<Cmd>,
+    conn: Arc<Conn>,
+    auth: Arc<Auth>,
+    snap: Arc<Mutex<Snap>>,
+) {
+    let mut listener: Option<TcpListener> = None;
+    let mut backoff = Duration::from_secs(1);
+    let mut retry = false;
+    loop {
+        tokio::select! {
+            cmd = rx.recv() => {
+                match cmd {
+                    None => return,
+                    Some(Cmd::Sync | Cmd::Retry) => {
+                        listener = apply(&auth, &snap).await;
+                        let failed = listener.is_none() && snap.lock().expect("remote snap").error.is_some();
+                        let enabled = remote_prefs().0;
+                        retry = failed && enabled;
+                        backoff = Duration::from_secs(1);
+                    }
+                }
+            }
+            accepted = accept_next(&mut listener) => {
+                if let Ok((stream, peer)) = accepted {
+                    let auth = auth.clone();
+                    let conn = conn.clone();
+                    tokio::spawn(async move {
+                        let _ = handle_conn(stream, peer, auth, conn).await;
+                    });
+                }
+            }
+            _ = wait_retry(retry, backoff) => {
+                listener = apply(&auth, &snap).await;
+                if listener.is_some() {
+                    retry = false;
+                    backoff = Duration::from_secs(1);
+                } else if snap.lock().expect("remote snap").error.is_some() && remote_prefs().0 {
+                    retry = true;
+                    backoff = (backoff * 2).min(Duration::from_secs(30));
+                } else {
+                    retry = false;
+                }
+            }
+        }
+    }
+}
+
+async fn accept_next(listener: &mut Option<TcpListener>) -> std::io::Result<(TcpStream, SocketAddr)> {
+    match listener.as_mut() {
+        Some(listener) => listener.accept().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn wait_retry(retry: bool, backoff: Duration) {
+    if retry {
+        tokio::time::sleep(backoff).await;
+    } else {
+        std::future::pending::<()>().await;
+    }
+}
+
+async fn apply(auth: &Auth, snap: &Mutex<Snap>) -> Option<TcpListener> {
+    let (enabled, port, static_pin) = remote_prefs();
+    if !enabled {
+        auth.cookies.lock().expect("cookies").clear();
+        let mut snap = snap.lock().expect("remote snap");
+        snap.running = false;
+        snap.port = port;
+        snap.lan.clear();
+        snap.error = None;
+        return None;
+    }
+    let pin = resolve_pin(auth, &static_pin);
+    match TcpListener::bind(("0.0.0.0", port)).await {
+        Ok(listener) => {
+            let bound = listener.local_addr().map(|addr| addr.port()).unwrap_or(port);
+            let mut snap = snap.lock().expect("remote snap");
+            snap.running = true;
+            snap.port = bound;
+            snap.pin = pin;
+            snap.lan = lan_addresses();
+            snap.error = None;
+            Some(listener)
+        }
+        Err(error) => {
+            let mut snap = snap.lock().expect("remote snap");
+            snap.running = false;
+            snap.port = port;
+            snap.pin = pin;
+            snap.lan.clear();
+            snap.error = Some(bind_error(&error));
+            None
+        }
+    }
+}
+
+fn resolve_pin(auth: &Auth, static_pin: &str) -> String {
+    let mut pin = auth.pin.lock().expect("pin");
+    let next = if is_static_pin(static_pin) {
+        static_pin.to_string()
+    } else if static_pin.is_empty() {
+        if pin.is_empty() {
+            random_pin()
+        } else if is_static_pin(&pin) {
+            random_pin()
+        } else {
+            pin.clone()
+        }
+    } else if pin.is_empty() {
+        random_pin()
+    } else {
+        pin.clone()
+    };
+    if *pin != next {
+        auth.cookies.lock().expect("cookies").clear();
+        *pin = next;
+    }
+    pin.clone()
+}
+
+fn remote_prefs() -> (bool, u16, String) {
+    let settings = crate::settings::get();
+    let remote = settings.get("notifications").and_then(|value| value.get("remote"));
+    let enabled = remote
+        .and_then(|value| value.get("enabled"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let port = remote
+        .and_then(|value| value.get("port"))
+        .and_then(Value::as_u64)
+        .unwrap_or(7690);
+    let port = u16::try_from(port).unwrap_or(7690);
+    let pin = remote
+        .and_then(|value| value.get("staticPin"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    (enabled, port, pin)
+}
+
+fn is_static_pin(pin: &str) -> bool {
+    pin.len() == 6 && pin.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn random_pin() -> String {
+    let mut bytes = [0u8; 4];
+    getrandom::fill(&mut bytes).expect("system RNG unavailable");
+    format!("{:06}", u32::from_le_bytes(bytes) % 1_000_000)
+}
+
+fn random_token() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("system RNG unavailable");
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn bind_error(error: &std::io::Error) -> String {
+    match error.kind() {
+        std::io::ErrorKind::AddrInUse => "EADDRINUSE".to_string(),
+        std::io::ErrorKind::PermissionDenied => "EACCES".to_string(),
+        _ => "bind failed".to_string(),
+    }
+}
+
+fn lan_addresses() -> Vec<String> {
+    let socket = match std::net::UdpSocket::bind("0.0.0.0:0") {
+        Ok(socket) => socket,
+        Err(_) => return Vec::new(),
+    };
+    if socket.connect("8.8.8.8:80").is_err() {
+        return Vec::new();
+    }
+    match socket.local_addr() {
+        Ok(addr) if !addr.ip().is_loopback() => vec![addr.ip().to_string()],
+        _ => Vec::new(),
+    }
+}
+
+async fn handle_conn(
+    mut stream: TcpStream,
+    peer: SocketAddr,
+    auth: Arc<Auth>,
+    conn: Arc<Conn>,
+) -> std::io::Result<()> {
+    let (head, extra) = read_head(&mut stream).await?;
+    let request = match parse_request(&head) {
+        Some(request) => request,
+        None => {
+            write_text(&mut stream, 400, "Bad Request", &[], "bad request").await?;
+            return Ok(());
+        }
+    };
+    let body = if request.content_length > extra.len() {
+        let mut body = extra;
+        let need = request.content_length - body.len();
+        if need > MAX_BODY {
+            write_text(&mut stream, 413, "Payload Too Large", &[], "too large").await?;
+            return Ok(());
+        }
+        body.resize(request.content_length, 0);
+        stream.read_exact(&mut body[request.content_length - need..]).await?;
+        body
+    } else {
+        extra
+    };
+    if request.upgrade {
+        if request.path != "/rpc" || !same_origin(&request) || !cookie_ok(&auth, &request) {
+            write_text(&mut stream, 401, "Unauthorized", &[], "unauthorized").await?;
+            return Ok(());
+        }
+        let leftover = if body.len() > request.content_length {
+            body[request.content_length..].to_vec()
+        } else {
+            Vec::new()
+        };
+        upgrade(&mut stream, &request).await?;
+        let wrapped = Prefixed {
+            prefix: Cursor::new(leftover),
+            inner: stream,
+        };
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(RPC_MAX_MESSAGE_BYTES))
+            .max_frame_size(Some(RPC_MAX_MESSAGE_BYTES));
+        let socket = WebSocketStream::from_raw_socket(wrapped, Role::Server, Some(config)).await;
+        adopt(conn, socket, true);
+        return Ok(());
+    }
+    if !same_origin(&request) && request.method == "POST" {
+        write_text(&mut stream, 403, "Forbidden", &[], "forbidden").await?;
+        return Ok(());
+    }
+    route(&mut stream, &request, &body[..request.content_length.min(body.len())], peer, &auth).await?;
+    Ok(())
+}
+
+struct Request {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    content_length: usize,
+    upgrade: bool,
+}
+
+fn parse_request(head: &str) -> Option<Request> {
+    let mut lines = head.split("\r\n");
+    let request = lines.next()?;
+    let mut parts = request.split(' ');
+    let method = parts.next()?.to_string();
+    let target = parts.next()?;
+    let path = target.split('?').next().unwrap_or("/").to_string();
+    let mut headers = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            headers.push((name.trim().to_ascii_lowercase(), value.trim().to_string()));
+        }
+    }
+    let content_length = header(&headers, "content-length")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let upgrade = header(&headers, "upgrade").is_some_and(|value| value.eq_ignore_ascii_case("websocket"));
+    Some(Request {
+        method,
+        path,
+        headers,
+        content_length,
+        upgrade,
+    })
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+}
+
+fn same_origin(request: &Request) -> bool {
+    let Some(host) = header(&request.headers, "host") else {
+        return false;
+    };
+    let Some(origin) = header(&request.headers, "origin") else {
+        return false;
+    };
+    let Some((_, rest)) = origin.split_once("://") else {
+        return false;
+    };
+    let origin_host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    host.eq_ignore_ascii_case(origin_host)
+}
+
+fn cookie_ok(auth: &Auth, request: &Request) -> bool {
+    let Some(cookie) = header(&request.headers, "cookie") else {
+        return false;
+    };
+    let Some(token) = cookie_value(cookie, COOKIE) else {
+        return false;
+    };
+    auth.cookies.lock().expect("cookies").iter().any(|stored| ct_eq(stored, token))
+}
+
+fn cookie_value<'a>(cookie: &'a str, name: &str) -> Option<&'a str> {
+    for part in cookie.split(';') {
+        let part = part.trim();
+        if let Some((key, value)) = part.split_once('=') {
+            if key.trim() == name {
+                return Some(value.trim());
+            }
+        }
+    }
+    None
+}
+
+fn ct_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (left, right) in a.iter().zip(b.iter()) {
+        diff |= left ^ right;
+    }
+    diff == 0
+}
+
+async fn route(
+    stream: &mut TcpStream,
+    request: &Request,
+    body: &[u8],
+    peer: SocketAddr,
+    auth: &Auth,
+) -> std::io::Result<()> {
+    match (request.method.as_str(), request.path.as_str()) {
+        ("GET", "/login") => write_text(stream, 200, "OK", &[], &login_page(false)).await,
+        ("POST", "/login") => login(stream, request, body, peer, auth).await,
+        ("GET", path) => {
+            if !cookie_ok(auth, request) {
+                return redirect(stream, "/login", None).await;
+            }
+            serve(stream, path, auth).await
+        }
+        _ => write_text(stream, 404, "Not Found", &[], "not found").await,
+    }
+}
+
+async fn login(
+    stream: &mut TcpStream,
+    request: &Request,
+    body: &[u8],
+    peer: SocketAddr,
+    auth: &Auth,
+) -> std::io::Result<()> {
+    if !same_origin(request) {
+        return write_text(stream, 403, "Forbidden", &[], "forbidden").await;
+    }
+    let ip = peer.ip().to_string();
+    if locked(auth, &ip) {
+        return write_text(stream, 429, "Too Many Requests", &[], &login_page(true)).await;
+    }
+    let pin = form_pin(body);
+    let expected = auth.pin.lock().expect("pin").clone();
+    if !is_static_pin(&pin) || !ct_eq(&pin, &expected) {
+        note_failure(auth, &ip);
+        return redirect(stream, "/login?e=1", None).await;
+    }
+    auth.fails.lock().expect("fails").remove(&ip);
+    let token = random_token();
+    auth.cookies.lock().expect("cookies").insert(token.clone());
+    let cookie = format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/");
+    redirect(stream, "/", Some(&cookie)).await
+}
+
+fn form_pin(body: &[u8]) -> String {
+    let text = String::from_utf8_lossy(body);
+    for pair in text.split('&') {
+        if let Some((key, value)) = pair.split_once('=') {
+            if key == "pin" {
+                return value.trim().chars().filter(|ch| !ch.is_whitespace()).collect();
+            }
+        }
+    }
+    String::new()
+}
+
+fn locked(auth: &Auth, ip: &str) -> bool {
+    let mut fails = auth.fails.lock().expect("fails");
+    let Some((count, until)) = fails.get(ip).copied() else {
+        return false;
+    };
+    if Instant::now() >= until {
+        fails.remove(ip);
+        return false;
+    }
+    count >= LOCKOUT_FAILS
+}
+
+fn note_failure(auth: &Auth, ip: &str) {
+    let mut fails = auth.fails.lock().expect("fails");
+    let (count, _) = fails.get(ip).copied().unwrap_or((0, Instant::now()));
+    let count = count.saturating_add(1);
+    fails.insert(ip.to_string(), (count, Instant::now() + LOCKOUT));
+}
+
+fn login_page(locked: bool) -> String {
+    let error = if locked { "<p>Too many attempts</p>" } else { "" };
+    format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>PiWright</title></head><body>\
+<form method=\"post\" action=\"/login\"><label>PIN <input name=\"pin\" inputmode=\"numeric\" maxlength=\"6\" autofocus></label>\
+<button type=\"submit\">Open</button></form>{error}</body></html>"
+    )
+}
+
+async fn serve(stream: &mut TcpStream, path: &str, auth: &Auth) -> std::io::Result<()> {
+    let root = auth.static_root.lock().expect("static root").clone();
+    let Some(root) = root else {
+        return write_text(stream, 200, "OK", &[], "<!doctype html><title>PiWright</title>").await;
+    };
+    let rel = if path == "/" { "index.html" } else { path.trim_start_matches('/') };
+    let Some(file) = safe_file(&root, rel) else {
+        return write_text(stream, 404, "Not Found", &[], "not found").await;
+    };
+    match std::fs::read(&file) {
+        Ok(bytes) => write_bytes(stream, &mime_of(&file), &bytes).await,
+        Err(_) => write_text(stream, 404, "Not Found", &[], "not found").await,
+    }
+}
+
+fn safe_file(root: &Path, rel: &str) -> Option<PathBuf> {
+    if rel.is_empty() || rel.contains("..") || rel.contains(':') {
+        return None;
+    }
+    let path = root.join(rel);
+    let root = root.canonicalize().ok()?;
+    let file = path.canonicalize().ok()?;
+    if file.starts_with(&root) && file.is_file() {
+        Some(file)
+    } else {
+        None
+    }
+}
+
+fn mime_of(path: &Path) -> &'static str {
+    match path.extension().and_then(|ext| ext.to_str()).unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "ico" => "image/x-icon",
+        "json" => "application/json",
+        "woff2" => "font/woff2",
+        "map" => "application/json",
+        _ => "application/octet-stream",
+    }
+}
+
+fn discover_root() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("PIWRIGHT_UI_DIST") {
+        let path = PathBuf::from(path);
+        if path.join("index.html").is_file() {
+            return Some(path);
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("ui").join("dist"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent().map(Path::to_path_buf);
+        for _ in 0..6 {
+            let Some(current) = dir else { break };
+            candidates.push(current.join("ui").join("dist"));
+            dir = current.parent().map(Path::to_path_buf);
+        }
+    }
+    candidates.into_iter().find(|path| path.join("index.html").is_file())
+}
+
+async fn read_head(stream: &mut TcpStream) -> std::io::Result<(String, Vec<u8>)> {
+    let mut buf = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        let n = stream.read(&mut byte).await?;
+        if n == 0 {
+            break;
+        }
+        buf.push(byte[0]);
+        if buf.len() > MAX_HEADER {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "header too large"));
+        }
+        if buf.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+    let head = String::from_utf8(buf).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    Ok((head, Vec::new()))
+}
+
+async fn upgrade(stream: &mut TcpStream, request: &Request) -> std::io::Result<()> {
+    let key = header(&request.headers, "sec-websocket-key").unwrap_or("");
+    let mut hasher = Sha1::new();
+    hasher.update(key.as_bytes());
+    hasher.update(WS_GUID.as_bytes());
+    let accept = base64::engine::general_purpose::STANDARD.encode(hasher.finalize());
+    let response = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n"
+    );
+    stream.write_all(response.as_bytes()).await
+}
+
+async fn redirect(stream: &mut TcpStream, location: &str, cookie: Option<&str>) -> std::io::Result<()> {
+    let mut extra = vec![format!("Location: {location}")];
+    if let Some(cookie) = cookie {
+        extra.push(format!("Set-Cookie: {cookie}"));
+    }
+    let joined: Vec<&str> = extra.iter().map(String::as_str).collect();
+    write_text(stream, 303, "See Other", &joined, "").await
+}
+
+async fn write_text(
+    stream: &mut TcpStream,
+    code: u16,
+    reason: &str,
+    extra: &[&str],
+    body: &str,
+) -> std::io::Result<()> {
+    write_bytes_typed(stream, code, reason, "text/html; charset=utf-8", extra, body.as_bytes()).await
+}
+
+async fn write_bytes(stream: &mut TcpStream, mime: &str, body: &[u8]) -> std::io::Result<()> {
+    write_bytes_typed(stream, 200, "OK", mime, &[], body).await
+}
+
+async fn write_bytes_typed(
+    stream: &mut TcpStream,
+    code: u16,
+    reason: &str,
+    mime: &str,
+    extra: &[&str],
+    body: &[u8],
+) -> std::io::Result<()> {
+    let mut head = format!(
+        "HTTP/1.1 {code} {reason}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
+    for line in extra {
+        head.push_str(line);
+        head.push_str("\r\n");
+    }
+    head.push_str("\r\n");
+    stream.write_all(head.as_bytes()).await?;
+    stream.write_all(body).await
+}
+
+struct Prefixed<S> {
+    prefix: Cursor<Vec<u8>>,
+    inner: S,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Prefixed<S> {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        if (this.prefix.position() as usize) < this.prefix.get_ref().len() {
+            return Pin::new(&mut this.prefix).poll_read(cx, buf);
+        }
+        Pin::new(&mut this.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}

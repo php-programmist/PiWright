@@ -271,12 +271,17 @@ pub fn telegram_set_token(token: &str) -> Result<(), String> {
 }
 
 pub fn telegram_token_status() -> bool {
-    match fs::read(telegram_token_path()) {
-        Ok(bytes) => String::from_utf8(bytes)
-            .ok()
-            .and_then(|text| decrypt(&text).ok())
-            .is_some_and(|token| !token.trim().is_empty()),
-        Err(_) => false,
+    telegram_token().is_some()
+}
+
+pub fn telegram_token() -> Option<String> {
+    let bytes = fs::read(telegram_token_path()).ok()?;
+    let text = String::from_utf8(bytes).ok()?;
+    let token = decrypt(&text).ok()?.trim().to_string();
+    if token.is_empty() {
+        None
+    } else {
+        Some(token)
     }
 }
 

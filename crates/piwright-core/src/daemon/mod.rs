@@ -62,6 +62,7 @@ pub fn probe(user_data: &Path) -> Probe {
 }
 
 pub fn run() {
+    crate::notify::set_daemon(true);
     let server = RpcServer::start().expect("daemon rpc server");
     let info = json!({
         "port": server.local_addr().port(),

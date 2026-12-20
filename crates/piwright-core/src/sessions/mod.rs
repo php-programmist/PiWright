@@ -44,6 +44,7 @@ struct Session {
     own_prompt: AtomicBool,
     turn_ended: AtomicBool,
     streaming: AtomicBool,
+    telegram: AtomicBool,
     meta: Mutex<Meta>,
 }
 
@@ -111,6 +112,13 @@ impl SessionHub {
         }
         self.call(&entry, command, Some(&json!({ "message": text }))).await?;
         Ok(json!({ "ok": true, "error": null }))
+    }
+
+    pub async fn set_telegram(&self, host_id: &str, enabled: bool) -> Result<(), String> {
+        let entry = self.entry(host_id).await.ok_or_else(|| "unknown host".to_string())?;
+        entry.telegram.store(enabled, Ordering::SeqCst);
+        self.emit_status(&entry).await;
+        Ok(())
     }
 
     pub async fn abort(&self, host_id: &str) -> Result<Value, String> {
@@ -208,6 +216,7 @@ impl SessionHub {
             own_prompt: AtomicBool::new(false),
             turn_ended: AtomicBool::new(false),
             streaming: AtomicBool::new(false),
+            telegram: AtomicBool::new(false),
             meta: Mutex::new(Meta {
                 title: title.unwrap_or("New Chat").to_string(),
                 model: None,
@@ -220,7 +229,13 @@ impl SessionHub {
         });
         self.sessions.lock().expect("sessions lock").insert(host_id.clone(), entry.clone());
         tokio::spawn(writer_task(stdin, outbound_rx));
-        tokio::spawn(reader_task(entry.clone(), stdout, self.events.clone(), self.sessions.clone()));
+        tokio::spawn(reader_task(
+            entry.clone(),
+            stdout,
+            self.events.clone(),
+            self.sessions.clone(),
+            self.clients.clone(),
+        ));
         self.emit_status(&entry).await;
         if let Err(error) = self.handshake(&entry).await {
             self.remove(&entry).await;
@@ -386,6 +401,7 @@ impl Session {
             "thinkingLevel": meta.thinking_level,
             "project": self.project,
             "title": meta.title,
+            "telegram": self.telegram.load(Ordering::SeqCst),
             "dot": if self.streaming.load(Ordering::SeqCst) { "busy" } else { "idle" }
         })
     }
@@ -425,6 +441,7 @@ async fn reader_task(
     stdout: ChildStdout,
     events: broadcast::Sender<ServerFrame>,
     sessions: Sessions,
+    clients: Arc<AtomicU64>,
 ) {
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
@@ -454,7 +471,7 @@ async fn reader_task(
         if kind == "extension_ui_request" {
             continue;
         }
-        translate(&entry, &events, &value, kind);
+        translate(&entry, &events, &value, kind, clients.load(Ordering::SeqCst));
     }
     entry.state.store(STATE_DISCONNECTED, Ordering::SeqCst);
     entry.streaming.store(false, Ordering::SeqCst);
@@ -465,7 +482,7 @@ async fn reader_task(
     });
 }
 
-fn translate(entry: &Session, events: &broadcast::Sender<ServerFrame>, value: &Value, kind: &str) {
+fn translate(entry: &Session, events: &broadcast::Sender<ServerFrame>, value: &Value, kind: &str, clients: u64) {
     match kind {
         "agent_start" => {
             let external = !entry.own_prompt.swap(false, Ordering::SeqCst);
@@ -481,6 +498,12 @@ fn translate(entry: &Session, events: &broadcast::Sender<ServerFrame>, value: &V
             entry.streaming.store(false, Ordering::SeqCst);
             entry.state.store(STATE_IDLE, Ordering::SeqCst);
             emit_event(events, &entry.host_id, json!({ "type": "turn_end" }));
+            crate::notify::from_owner(
+                &entry.host_id,
+                "turn_end",
+                entry.telegram.load(Ordering::SeqCst),
+                clients,
+            );
         }
         "message_update" => {
             let Some(event) = value.get("assistantMessageEvent") else {

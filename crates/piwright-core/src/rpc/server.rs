@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use futures_util::{SinkExt, StreamExt};
+use tokio::io::{AsyncRead, AsyncWrite};
 use serde_json::{json, Value};
-use tokio::net::{TcpListener as TokioListener, TcpStream};
+use tokio::net::TcpListener as TokioListener;
 use tokio::runtime::Builder;
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -17,6 +18,8 @@ use super::{frames::ClientFrame, frames::ServerFrame, platform, RPC_MAX_MESSAGE_
 use crate::files;
 use crate::files::FileHub;
 use crate::models;
+use crate::notify;
+use crate::remote::{self, RemoteHub};
 use crate::secrets;
 use crate::sessions::SessionHub;
 use crate::settings;
@@ -33,9 +36,22 @@ type ShellSlot = std::sync::Arc<std::sync::RwLock<Option<std::sync::Arc<dyn Shel
 type Waiters = Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<ServerFrame>>>>;
 type UpstreamSlot = Arc<std::sync::Mutex<Option<Arc<UpstreamHandle>>>>;
 
-struct UpstreamHandle {
+pub(crate) struct UpstreamHandle {
     tx: mpsc::Sender<Value>,
     waiters: Waiters,
+}
+
+pub(crate) struct Conn {
+    pub events: broadcast::Sender<ServerFrame>,
+    pub hello: ServerFrame,
+    pub shell: ShellSlot,
+    pub hub: Arc<SessionHub>,
+    pub files: Arc<FileHub>,
+    pub terminal: Arc<TerminalHub>,
+    pub clients: Arc<AtomicU64>,
+    pub upstream: UpstreamSlot,
+    pub next_upstream_id: Arc<AtomicU64>,
+    pub remote: OnceLock<Arc<RemoteHub>>,
 }
 
 pub struct RpcServer {
@@ -47,6 +63,7 @@ pub struct RpcServer {
     #[allow(dead_code)]
     files: Arc<FileHub>,
     upstream: UpstreamSlot,
+    remote: Arc<RemoteHub>,
 }
 
 impl RpcServer {
@@ -74,19 +91,23 @@ impl RpcServer {
         let terminal = Arc::new(TerminalHub::new(events.clone()));
         let upstream = Arc::new(std::sync::Mutex::new(None));
         let next_upstream_id = Arc::new(AtomicU64::new(0));
-        runtime.spawn(accept_loop(
-            listener,
-            events.clone(),
-            secret.clone(),
+        let conn = Arc::new(Conn {
+            events: events.clone(),
             hello,
-            shell.clone(),
+            shell: shell.clone(),
             hub,
-            files.clone(),
-            terminal.clone(),
+            files: files.clone(),
+            terminal,
             clients,
-            upstream.clone(),
+            upstream: upstream.clone(),
             next_upstream_id,
-        ));
+            remote: OnceLock::new(),
+        });
+        let remote = {
+            let _guard = runtime.enter();
+            remote::spawn(conn.clone())
+        };
+        runtime.spawn(accept_loop(listener, conn, secret.clone(), remote.clone()));
         Ok(Self {
             runtime,
             local_addr,
@@ -95,7 +116,12 @@ impl RpcServer {
             shell,
             files,
             upstream,
+            remote,
         })
+    }
+
+    pub fn set_static_root(&self, path: std::path::PathBuf) {
+        self.remote.set_static_root(path);
     }
 
     pub fn set_shell(&self, shell: std::sync::Arc<dyn ShellHost>) {
@@ -142,19 +168,7 @@ impl RpcServer {
     }
 }
 
-async fn accept_loop(
-    listener: TokioListener,
-    events: broadcast::Sender<ServerFrame>,
-    secret: String,
-    hello: ServerFrame,
-    shell: ShellSlot,
-    hub: Arc<SessionHub>,
-    files: Arc<FileHub>,
-    terminal: Arc<TerminalHub>,
-    clients: Arc<AtomicU64>,
-    upstream: UpstreamSlot,
-    next_upstream_id: Arc<AtomicU64>,
-) {
+async fn accept_loop(listener: TokioListener, conn: Arc<Conn>, secret: String, remote: Arc<RemoteHub>) {
     let config = WebSocketConfig::default()
         .max_message_size(Some(RPC_MAX_MESSAGE_BYTES))
         .max_frame_size(Some(RPC_MAX_MESSAGE_BYTES));
@@ -163,17 +177,10 @@ async fn accept_loop(
             Ok(pair) => pair,
             Err(_) => return,
         };
-        let events = events.clone();
         let secret = secret.clone();
-        let hello = hello.clone();
-        let shell = shell.clone();
-        let hub = hub.clone();
-        let files = files.clone();
-        let terminal = terminal.clone();
-        let clients = clients.clone();
-        let upstream = upstream.clone();
-        let next_upstream_id = next_upstream_id.clone();
-        clients.fetch_add(1, Ordering::SeqCst);
+        let conn = conn.clone();
+        let remote = remote.clone();
+        conn.clients.fetch_add(1, Ordering::SeqCst);
         tokio::spawn(async move {
             let socket = accept_hdr_async_with_config(
                 stream,
@@ -190,15 +197,57 @@ async fn accept_loop(
             )
             .await;
             if let Ok(socket) = socket {
-                handle_socket(socket, events.subscribe(), hello, shell, hub, files, terminal, upstream, next_upstream_id).await;
+                handle_socket(
+                    socket,
+                    conn.events.subscribe(),
+                    conn.hello.clone(),
+                    conn.shell.clone(),
+                    conn.hub.clone(),
+                    conn.files.clone(),
+                    conn.terminal.clone(),
+                    conn.upstream.clone(),
+                    conn.next_upstream_id.clone(),
+                    remote,
+                )
+                .await;
             }
-            clients.fetch_sub(1, Ordering::SeqCst);
+            conn.clients.fetch_sub(1, Ordering::SeqCst);
         });
     }
 }
 
-async fn handle_socket(
-    mut socket: WebSocketStream<TcpStream>,
+pub(crate) fn adopt<S>(conn: Arc<Conn>, socket: WebSocketStream<S>, phone: bool)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let remote = conn.remote.get().expect("remote hub").clone();
+    conn.clients.fetch_add(1, Ordering::SeqCst);
+    if phone {
+        notify::phone_inc();
+    }
+    tokio::spawn(async move {
+        handle_socket(
+            socket,
+            conn.events.subscribe(),
+            conn.hello.clone(),
+            conn.shell.clone(),
+            conn.hub.clone(),
+            conn.files.clone(),
+            conn.terminal.clone(),
+            conn.upstream.clone(),
+            conn.next_upstream_id.clone(),
+            remote,
+        )
+        .await;
+        if phone {
+            notify::phone_dec();
+        }
+        conn.clients.fetch_sub(1, Ordering::SeqCst);
+    });
+}
+
+async fn handle_socket<S>(
+    mut socket: WebSocketStream<S>,
     mut events: broadcast::Receiver<ServerFrame>,
     hello: ServerFrame,
     shell: ShellSlot,
@@ -207,7 +256,10 @@ async fn handle_socket(
     terminal: Arc<TerminalHub>,
     upstream: UpstreamSlot,
     next_upstream_id: Arc<AtomicU64>,
-) {
+    remote: Arc<RemoteHub>,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     if send_frame(&mut socket, &hello).await.is_err() {
         return;
     }
@@ -233,7 +285,12 @@ async fn handle_socket(
                             Ok(frame) if frame.channel.starts_with("mcp:") || frame.channel.starts_with("skills:") => {
                                 crate::mcp::invoke(&frame, shell.clone()).await
                             }
-                            Ok(_) => reply(text.as_str(), &shell, &files),
+                            Ok(frame) if frame.channel == "telegram:test" => {
+                                let chat_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
+                                let token = frame.args.get(1).and_then(Value::as_str).unwrap_or("");
+                                value_result(frame.id, notify::test_message(chat_id, token).await)
+                            }
+                            Ok(_) => reply(text.as_str(), &shell, &files, &remote),
                             Err(_) => ServerFrame::Error { error: MALFORMED.to_string() },
                         };
                         if send_frame(&mut socket, &reply).await.is_err() {
@@ -268,6 +325,7 @@ fn is_session_channel(channel: &str) -> bool {
             | "sessions:list"
             | "session:prompt"
             | "session:abort"
+            | "telegram:toggle-session"
             | "daemon:status"
             | "daemon:stop-background"
     )
@@ -368,6 +426,17 @@ async fn local_session_frame(frame: &ClientFrame, hub: &SessionHub) -> ServerFra
                 None => value_result(frame.id, json!({ "ok": false, "error": "Invalid request" })),
             }
         }
+        "telegram:toggle-session" => {
+            let host_id = frame.args.first().and_then(Value::as_str);
+            let enabled = frame.args.get(1).and_then(Value::as_bool).unwrap_or(false);
+            match host_id {
+                Some(host_id) => match hub.set_telegram(host_id, enabled).await {
+                    Ok(()) => value_result(frame.id, json!({ "ok": true, "error": null })),
+                    Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
+                },
+                None => value_result(frame.id, json!({ "ok": false, "error": "Invalid request" })),
+            }
+        }
         "daemon:status" => value_result(frame.id, hub.daemon_status().await),
         "daemon:stop-background" => value_result(
             frame.id,
@@ -419,6 +488,12 @@ async fn upstream_task(
                                         value.get("channel").and_then(Value::as_str),
                                         value.get("value"),
                                     ) {
+                                        if channel == "pi:status" {
+                                            notify::note_status(event);
+                                        }
+                                        if channel == "pi:event" {
+                                            notify::from_proxy(event);
+                                        }
                                         let _ = events.send(ServerFrame::Event {
                                             channel: channel.to_string(),
                                             value: event.clone(),
@@ -455,6 +530,7 @@ async fn upstream_task(
 
 const CHOOSE_DIR_CHANNEL: &str = "sessions:choose-dir";
 const SOUNDS_CHOOSE_CHANNEL: &str = "sounds:choose";
+const SOUNDS_READ_CHANNEL: &str = "sounds:read";
 const OPEN_EXTERNAL_CHANNEL: &str = "shell:open-external";
 const PROJECTS_REVEAL_CHANNEL: &str = "projects:reveal";
 const FILES_REVEAL_CHANNEL: &str = "files:reveal";
@@ -472,7 +548,7 @@ const SHELL_UNAVAILABLE: &str = "shell unavailable";
 const SSH_NO_LOCAL_DIR: &str = "SSH project has no local folder";
 const INVALID_URL: &str = "Invalid url";
 
-fn reply(text: &str, shell: &ShellSlot, files: &FileHub) -> ServerFrame {
+fn reply(text: &str, shell: &ShellSlot, files: &FileHub, remote: &RemoteHub) -> ServerFrame {
     let frame = match serde_json::from_str::<super::frames::ClientFrame>(text) {
         Ok(frame) => frame,
         Err(_) => return ServerFrame::Error { error: MALFORMED.to_string() },
@@ -494,7 +570,18 @@ fn reply(text: &str, shell: &ShellSlot, files: &FileHub) -> ServerFrame {
         FILES_REVEAL_CHANNEL => files_reveal(frame.id, &frame.args, shell),
         SETTINGS_REVEAL_CHANNEL => settings_reveal(frame.id, shell),
         SETTINGS_GET_CHANNEL => value_result(frame.id, settings::get()),
-        SETTINGS_SET_CHANNEL => settings_set(frame.id, &frame.args),
+        SETTINGS_SET_CHANNEL => settings_set(frame.id, &frame.args, remote),
+        SOUNDS_READ_CHANNEL => sounds_read(frame.id, &frame.args),
+        "remote:status" => value_result(frame.id, remote.status_value()),
+        "remote:check-port" => value_result(
+            frame.id,
+            json!({ "busy": remote::port_busy(frame.args.first().and_then(Value::as_u64).unwrap_or(0)) }),
+        ),
+        "remote:retry" => {
+            remote.retry();
+            value_result(frame.id, json!({ "ok": true }))
+        }
+        "remote:share-session" => value_result(frame.id, json!({ "ok": true })),
         SSH_SET_SECRET_CHANNEL => ssh_set_secret(frame.id, &frame.args),
         SSH_SECRET_STATUS_CHANNEL => ssh_secret_status(frame.id, &frame.args),
         TELEGRAM_SET_TOKEN_CHANNEL => telegram_set_token(frame.id, &frame.args),
@@ -540,6 +627,31 @@ fn choose_dir(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
         Ok(Some(dir)) => value_result(id, json!({ "ok": true, "dir": dir })),
         Ok(None) | Err(_) => denied,
     }
+}
+
+fn sounds_read(id: u64, args: &[Value]) -> ServerFrame {
+    let empty = json!({ "ok": false, "error": "unsupported sound", "mime": "", "base64": "" });
+    let Some(path) = args.first().and_then(Value::as_str) else {
+        return value_result(id, empty);
+    };
+    let path = std::path::Path::new(path);
+    let mime = match path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("wav") => "audio/wav",
+        Some("aif") | Some("aiff") => "audio/aiff",
+        Some("au") => "audio/basic",
+        _ => return value_result(id, empty),
+    };
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return value_result(id, json!({ "ok": false, "error": error.to_string(), "mime": "", "base64": "" }));
+        }
+    };
+    if bytes.len() > 2 * 1024 * 1024 {
+        return value_result(id, json!({ "ok": false, "error": "sound file is too large", "mime": "", "base64": "" }));
+    }
+    let base64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
+    value_result(id, json!({ "ok": true, "error": null, "mime": mime, "base64": base64 }))
 }
 
 fn sounds_choose(id: u64, shell: &ShellSlot) -> ServerFrame {
@@ -655,10 +767,13 @@ fn settings_reveal(id: u64, shell: &ShellSlot) -> ServerFrame {
     }
 }
 
-fn settings_set(id: u64, args: &[Value]) -> ServerFrame {
+fn settings_set(id: u64, args: &[Value], remote: &RemoteHub) -> ServerFrame {
     match args.first() {
         Some(patch) => match settings::set(patch) {
-            Ok(merged) => value_result(id, merged),
+            Ok(merged) => {
+                remote.sync();
+                value_result(id, merged)
+            }
             Err(error) => ServerFrame::Result {
                 id,
                 ok: false,
@@ -725,10 +840,13 @@ fn models_reveal(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
     value_result(id, models::reveal(args.first().and_then(Value::as_str).unwrap_or(""), shell_host(shell)))
 }
 
-async fn send_frame(
-    socket: &mut WebSocketStream<TcpStream>,
+async fn send_frame<S>(
+    socket: &mut WebSocketStream<S>,
     frame: &ServerFrame,
-) -> Result<(), tokio_tungstenite::tungstenite::Error> {
+) -> Result<(), tokio_tungstenite::tungstenite::Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let text = serde_json::to_string(frame).expect("frame serializes");
     socket.send(Message::text(text)).await?;
     socket.flush().await
