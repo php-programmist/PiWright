@@ -3,12 +3,19 @@ import { useT } from '../lib/i18n'
 
 /** Todo-виджет расширения (порт `TodoPanel.kt` без прогресс-полосы пиксель-в-пиксель):
  *  шапка «Todo done/total» + строки ✓/▶/○. */
-export function TodoPanel({ items }: { items: TodoItem[] }): React.JSX.Element | null {
+export function TodoPanel({ items, open, onOpenChange }: { items: TodoItem[]; open: boolean; onOpenChange: (open: boolean) => void }): React.JSX.Element | null {
   const t = useT()
   if (items.length === 0) return null
   const done = items.filter((item) => item.status === 'completed').length
   return (
-    <details className="todo-panel" open>
+    <details
+      className="todo-panel"
+      open={open}
+      onToggle={(e) => {
+        const next = (e.currentTarget as HTMLDetailsElement).open
+        if (next !== open) onOpenChange(next)
+      }}
+    >
       <summary>
         <span className="todo-title">{t('Todo')}</span>
         <span className="todo-count">

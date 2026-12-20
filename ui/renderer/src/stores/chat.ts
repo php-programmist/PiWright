@@ -121,6 +121,9 @@ export const atBottomMap = new Map<string, boolean>()
 /** Черновик промпта по hostId (вне reactive-стора: пишет и читает только ChatView). */
 export const draftMap = new Map<string, string>()
 
+/** Открыт ли TODO-блок сессии (по hostId, вне reactive-стора, как draftMap); нет записи = свёрнут. */
+export const todoOpenMap = new Map<string, boolean>()
+
 /** Черновик условия выхода петли по hostId (вне reactive-стора, как draftMap). */
 export const loopExitMap = new Map<string, string>()
 

@@ -13,7 +13,7 @@ import { ThinkingLevelControl } from '../../components/ThinkingLevelControl'
 import { HandoffDialog, type HandoffSubmit } from '../../components/HandoffDialog'
 import { handoffPromptText } from '../../lib/handoff'
 import { ContextBreakdownControl } from '../../components/ContextBreakdownControl'
-import { useChatStore, atBottomMap, draftMap, loopExitMap, pendingImagesMap } from '../../stores/chat'
+import { useChatStore, atBottomMap, draftMap, loopExitMap, pendingImagesMap, todoOpenMap } from '../../stores/chat'
 import { useScheduledStore } from '../../stores/scheduled'
 import type { Entry, HostChat, PendingImage, RetryWait } from '../../stores/chat'
 import { useFeedWindow } from './useFeedWindow'
@@ -375,6 +375,10 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
   useEffect(() => {
     if (activeHostId !== null) loopExitMap.set(activeHostId, loopExit)
   }, [loopExit, activeHostId])
+  const [todoOpen, setTodoOpen] = useState(() => (activeHostId !== null ? todoOpenMap.get(activeHostId) ?? false : false))
+  useEffect(() => {
+    if (activeHostId !== null) todoOpenMap.set(activeHostId, todoOpen)
+  }, [todoOpen, activeHostId])
   const [pendingImages, setPendingImages] = useState<PendingImage[]>(() =>
     activeHostId !== null ? pendingImagesMap.get(activeHostId) ?? [] : []
   )
@@ -1336,7 +1340,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
         />
       )}
       <ScheduledPanel items={scheduledForHost} onCancel={(id) => void useScheduledStore.getState().cancel(id)} />
-      {todoItems.length > 0 && <TodoPanel items={todoItems} />}
+      {todoItems.length > 0 && <TodoPanel items={todoItems} open={todoOpen} onOpenChange={setTodoOpen} />}
       <main
         className="transcript"
         ref={transcriptRef}
