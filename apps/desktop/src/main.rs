@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod webview2;
+
 use std::sync::{Arc, Mutex};
 
 use piwright_core::window_state::{sanitize, user_data_dir, WorkArea, WindowState, STATE_FILE};
@@ -119,6 +121,7 @@ fn main() {
         piwright_core::daemon::run();
         return;
     }
+    webview2::require_or_exit();
     let server = piwright_core::RpcServer::start().expect("rpc server failed");
     if piwright_core::settings::get()
         .get("backgroundSessions")
