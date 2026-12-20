@@ -184,6 +184,7 @@ async fn run_glab(project: Option<&Project>, args: &[&str]) -> ProbeRun {
         None | Some("native") => {
             let cwd = project.map(probe_cwd);
             let mut cmd = Command::new(glab_program());
+            hide_console(&mut cmd);
             cmd.args(args)
                 .kill_on_drop(true)
                 .stdin(Stdio::null())

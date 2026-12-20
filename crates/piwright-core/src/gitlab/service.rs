@@ -404,6 +404,7 @@ fn spawn_child(project: &Project, args: &[String], cwd: &Path) -> Result<tokio::
         }
         _ => {
             let mut cmd = Command::new(glab_program());
+            hide_console(&mut cmd);
             cmd.args(args)
                 .kill_on_drop(true)
                 .stdin(Stdio::null())

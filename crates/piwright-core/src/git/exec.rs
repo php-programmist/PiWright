@@ -297,6 +297,7 @@ async fn run_native(
     env: &[(&str, &str)],
 ) -> ExecResult {
     let mut cmd = Command::new(program);
+    hide_console(&mut cmd);
     cmd.args(args)
         .kill_on_drop(true)
         .stdin(Stdio::null())

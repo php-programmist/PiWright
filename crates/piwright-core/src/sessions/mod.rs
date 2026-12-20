@@ -9,6 +9,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::rpc::frames::ServerFrame;
 use crate::settings;
+use crate::win_spawn::hide_console;
 
 mod plan;
 
@@ -254,6 +255,7 @@ impl SessionHub {
             .and_then(Value::as_str)
             .ok_or_else(|| "invalid project".to_string())?;
         let mut command = Command::new(&program);
+        hide_console(&mut command);
         command.args(pi_args());
         if let Some(file) = session_file {
             command.arg("--session").arg(file);

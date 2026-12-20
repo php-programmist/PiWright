@@ -128,6 +128,7 @@ async fn probe_stdio(project: &Project, command: &str, config: &Map<String, Valu
         command
     } else {
         let mut command = Command::new(command);
+        hide_console(&mut command);
         command.args(&args);
         if !env.is_empty() {
             command.envs(env);

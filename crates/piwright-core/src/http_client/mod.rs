@@ -9,6 +9,7 @@ mod oauth;
 use crate::rpc::frames::{ClientFrame, ServerFrame};
 use crate::settings::{self, is_production_path, project_key};
 use crate::window_state::user_data_dir;
+use crate::win_spawn::hide_console;
 
 pub struct HttpStore {
     dir: PathBuf,
@@ -518,7 +519,9 @@ fn substitute(text: &str, vars: &Map<String, Value>, tokens: &HashMap<String, St
 
 async fn run_script(code: &str, vars: &serde_json::Map<String, Value>) -> Result<serde_json::Map<String, Value>, String> {
     let payload = json!({ "code": code, "variables": vars });
-    let mut child = tokio::process::Command::new("node")
+    let mut node_command = tokio::process::Command::new("node");
+    hide_console(&mut node_command);
+    let mut child = node_command
         .arg("-e")
         .arg(NODE_RUNNER)
         .stdin(std::process::Stdio::piped())

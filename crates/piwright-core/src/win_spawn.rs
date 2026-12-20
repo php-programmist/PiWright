@@ -1,6 +1,6 @@
-//! Spawn helper for console-subsystem children (e.g. `wsl.exe`) launched from
-//! a GUI process. Without `CREATE_NO_WINDOW` every child gets its own console,
-//! which flashes on screen and steals focus.
+//! Spawn helper: console-subsystem children (wsl, git, glab, node, pi) launched
+//! from a GUI process get CREATE_NO_WINDOW so they don't flash a console and
+//! steal focus. Piped stdio and exit codes are unaffected.
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -54,5 +54,16 @@ mod tests {
         hide_console(&mut std_command);
         let mut tokio_command = tokio::process::Command::new("wsl.exe");
         hide_console(&mut tokio_command);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn hide_console_keeps_piped_stdout_and_exit_code() {
+        let output = hide_console(&mut std::process::Command::new("cmd.exe"))
+            .args(["/c", "echo ok"])
+            .output()
+            .expect("cmd.exe spawn failed");
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("ok"));
     }
 }
