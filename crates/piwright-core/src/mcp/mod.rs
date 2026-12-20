@@ -7,27 +7,32 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
-use crate::git::exec::{body, fail, project_of, Project, INVALID_REQUEST};
+use crate::deploy::{lookup_server, parent_posix, resolve_auth};
+use crate::files::{FileHub, RemoteFs};
+use crate::git::exec::{body, fail, project_of, Project, ssh_exec_override, SshExecRequest, INVALID_REQUEST};
 use crate::kanban::ShellSlot;
+use crate::pi::ssh::{ssh_exec_buffered, SshServer};
 use crate::rpc::frames::{ClientFrame, ServerFrame};
+use crate::secrets;
 use crate::settings;
 use crate::shell::ShellHost;
+use crate::window_state;
 
 pub(crate) const SSH_NOT_PORTED: &str = "SSH MCP is not ported";
 pub(crate) const MCP_RESOLVE_ERROR: &str = "Cannot resolve mcp.json path";
 pub(crate) const AGENT_RESOLVE_ERROR: &str = "Cannot resolve agent directory";
 pub(crate) const SHELL_UNAVAILABLE: &str = "shell is not available";
 
-pub async fn invoke(frame: &ClientFrame, shell: ShellSlot) -> ServerFrame {
+pub async fn invoke(frame: &ClientFrame, shell: ShellSlot, hub: &FileHub) -> ServerFrame {
     let id = frame.id;
     let args = &frame.args;
     match frame.channel.as_str() {
-        "mcp:list" => list(id, args).await,
-        "mcp:save" => save(id, args).await,
-        "mcp:probe" => probe::probe(id, args).await,
+        "mcp:list" => list(id, args, hub).await,
+        "mcp:save" => save(id, args, hub).await,
+        "mcp:probe" => probe::probe(id, args, hub).await,
         "mcp:reveal" => reveal(id, args, &shell).await,
-        "skills:list" => skills::list(id, args).await,
-        "skills:toggle" => skills::toggle(id, args).await,
+        "skills:list" => skills::list(id, args, hub).await,
+        "skills:toggle" => skills::toggle(id, args, hub).await,
         "skills:reveal" => skills::reveal(id, args, &shell).await,
         _ => ServerFrame::Result {
             id,
@@ -130,18 +135,138 @@ pub(crate) async fn mcp_file(project: &Project, scope: Scope) -> Option<PathBuf>
     }
 }
 
-async fn list(id: u64, args: &[Value]) -> ServerFrame {
+fn ssh_server_id(project: &Project) -> Result<String, String> {
+    project
+        .server_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "SSH server is not set".to_string())
+}
+
+fn join_posix(dir: &str, rest: &str) -> String {
+    let trimmed = dir.trim_end_matches('/');
+    if trimmed.is_empty() {
+        format!("/{rest}")
+    } else {
+        format!("{trimmed}/{rest}")
+    }
+}
+
+fn clean_home(stdout: &str) -> Option<String> {
+    let home = stdout.trim();
+    if !home.starts_with('/') || home.contains('\n') {
+        return None;
+    }
+    Some(home.to_string())
+}
+
+async fn ssh_home(project: &Project) -> Result<Option<String>, String> {
+    if let Some(hook) = ssh_exec_override() {
+        let request = SshExecRequest {
+            cwd: String::new(),
+            argv: vec!["bash".to_string(), "-lc".to_string(), "printf %s \"$HOME\"".to_string()],
+            env: vec![],
+            stdin: vec![],
+        };
+        let result = hook(request).await;
+        return Ok((result.code == 0).then(|| clean_home(&result.stdout)).flatten());
+    }
+    let server_id = ssh_server_id(project)?;
+    let settings = settings::get();
+    let cfg = lookup_server(&settings, &server_id).ok_or_else(|| "SSH server not found in settings".to_string())?;
+    let auth = resolve_auth(&cfg, secrets::ssh_secret)?;
+    let server = SshServer {
+        host: cfg.host.clone(),
+        port: cfg.port,
+        user: cfg.user.clone(),
+    };
+    let known_hosts = window_state::user_data_dir().join("ssh-known-hosts.json");
+    let result = ssh_exec_buffered(&server, auth, &known_hosts, "printf %s \"$HOME\"", &[]).await?;
+    if result.code != 0 {
+        let detail = result.stderr.trim();
+        return Err(if detail.is_empty() {
+            AGENT_RESOLVE_ERROR.to_string()
+        } else {
+            detail.to_string()
+        });
+    }
+    Ok(clean_home(&result.stdout))
+}
+
+pub(crate) async fn ssh_agent_dir(project: &Project) -> Result<Option<String>, String> {
+    Ok(ssh_home(project).await?.map(|home| format!("{home}/.pi/agent")))
+}
+
+async fn ssh_open(hub: &FileHub, server_id: &str) -> Result<Box<dyn RemoteFs>, String> {
+    hub.remote_factory()(server_id.to_string()).await
+}
+
+async fn ssh_mcp_file(project: &Project, scope: Scope) -> Result<String, String> {
+    match scope {
+        Scope::Project => Ok(join_posix(&project.dir, ".pi/mcp.json")),
+        Scope::User => {
+            let agent = ssh_agent_dir(project)
+                .await?
+                .ok_or_else(|| MCP_RESOLVE_ERROR.to_string())?;
+            Ok(format!("{agent}/mcp.json"))
+        }
+    }
+}
+
+async fn ssh_read_json(fs: &mut Box<dyn RemoteFs>, path: &str) -> Option<Value> {
+    let bytes = fs.read(path).await.ok()?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    serde_json::from_str::<Value>(text).ok()
+}
+
+async fn ssh_read_object(fs: &mut Box<dyn RemoteFs>, path: &str) -> Map<String, Value> {
+    ssh_read_json(fs, path)
+        .await
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default()
+}
+
+async fn ssh_write_json(fs: &mut Box<dyn RemoteFs>, path: &str, value: &Value) -> Result<(), String> {
+    if let Some(parent) = parent_posix(path) {
+        fs.mkdir_p(parent).await?;
+    }
+    let mut text = serde_json::to_string_pretty(value).map_err(|error| error.to_string())?;
+    text.push('\n');
+    fs.write(path, text.as_bytes()).await
+}
+
+fn servers_map(entries: &[Value]) -> Result<Map<String, Value>, String> {
+    let mut map = Map::new();
+    for entry in entries {
+        let record = entry.as_object().ok_or("Invalid server entry")?;
+        let name = record
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| is_server_name(name))
+            .ok_or_else(|| format!("Invalid server name: {}", display_of(record.get("name"))))?;
+        let config = record
+            .get("config")
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("Invalid config for {name}"))?;
+        map.insert(name.to_string(), Value::Object(config.clone()));
+    }
+    Ok(map)
+}
+
+async fn list(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"file": "", "exists": false, "servers": []})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_NOT_PORTED, json!({"file": "", "exists": false, "servers": []}));
-    }
     let scope = match scope_of(args) {
         Some(scope) => scope,
         None => return fail(id, INVALID_REQUEST, json!({"file": "", "exists": false, "servers": []})),
     };
+    if project.kind == "ssh" {
+        return ssh_list(id, &project, scope, hub).await;
+    }
     let file = match mcp_file(&project, scope).await {
         Some(file) => file,
         None => return fail(id, MCP_RESOLVE_ERROR, json!({"file": "", "exists": false, "servers": []})),
@@ -173,6 +298,43 @@ async fn list(id: u64, args: &[Value]) -> ServerFrame {
     }
 }
 
+async fn ssh_list(id: u64, project: &Project, scope: Scope, hub: &FileHub) -> ServerFrame {
+    let server_id = match ssh_server_id(project) {
+        Ok(server_id) => server_id,
+        Err(error) => return fail(id, &error, json!({"file": "", "exists": false, "servers": []})),
+    };
+    let file = match ssh_mcp_file(project, scope).await {
+        Ok(file) => file,
+        Err(error) => return fail(id, &error, json!({"file": "", "exists": false, "servers": []})),
+    };
+    let mut fs = match ssh_open(hub, &server_id).await {
+        Ok(fs) => fs,
+        Err(error) => return fail(id, &error, json!({"file": "", "exists": false, "servers": []})),
+    };
+    match ssh_read_json(&mut fs, &file).await {
+        Some(doc) => body(
+            id,
+            json!({
+                "ok": true,
+                "error": null,
+                "file": file,
+                "exists": true,
+                "servers": servers_of(&doc)
+            }),
+        ),
+        None => body(
+            id,
+            json!({
+                "ok": true,
+                "error": null,
+                "file": file,
+                "exists": false,
+                "servers": []
+            }),
+        ),
+    }
+}
+
 fn servers_of(doc: &Value) -> Vec<Value> {
     doc.get("mcpServers")
         .and_then(Value::as_object)
@@ -185,18 +347,18 @@ fn servers_of(doc: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-async fn save(id: u64, args: &[Value]) -> ServerFrame {
+async fn save(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_NOT_PORTED, json!({}));
-    }
     let scope = match scope_of(args) {
         Some(scope) => scope,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
+    if project.kind == "ssh" {
+        return ssh_save(id, &project, scope, args, hub).await;
+    }
     let file = match mcp_file(&project, scope).await {
         Some(file) => file,
         None => return fail(id, MCP_RESOLVE_ERROR, json!({})),
@@ -205,29 +367,44 @@ async fn save(id: u64, args: &[Value]) -> ServerFrame {
         Some(entries) => entries,
         None => return fail(id, "Invalid servers list", json!({})),
     };
-    let mut map = Map::new();
-    for entry in entries {
-        let record = match entry.as_object() {
-            Some(record) => record,
-            None => return fail(id, "Invalid server entry", json!({})),
-        };
-        let name = match record.get("name").and_then(Value::as_str) {
-            Some(name) if is_server_name(name) => name,
-            _ => {
-                return fail(id, &format!("Invalid server name: {}", display_of(record.get("name"))), json!({}))
-            }
-        };
-        let config = match record.get("config").and_then(Value::as_object) {
-            Some(config) => config,
-            None => return fail(id, &format!("Invalid config for {name}"), json!({})),
-        };
-        map.insert(name.to_string(), Value::Object(config.clone()));
-    }
+    let map = match servers_map(entries) {
+        Ok(map) => map,
+        Err(error) => return fail(id, &error, json!({})),
+    };
     let mut doc = read_object(&file);
     doc.insert("mcpServers".to_string(), Value::Object(map));
     match settings::write_json_atomic(&file, &Value::Object(doc), false) {
         Ok(()) => body(id, json!({"ok": true, "error": null})),
         Err(error) => fail(id, &error.to_string(), json!({})),
+    }
+}
+
+async fn ssh_save(id: u64, project: &Project, scope: Scope, args: &[Value], hub: &FileHub) -> ServerFrame {
+    let server_id = match ssh_server_id(project) {
+        Ok(server_id) => server_id,
+        Err(error) => return fail(id, &error, json!({})),
+    };
+    let file = match ssh_mcp_file(project, scope).await {
+        Ok(file) => file,
+        Err(error) => return fail(id, &error, json!({})),
+    };
+    let entries = match args.get(2).and_then(Value::as_array) {
+        Some(entries) => entries,
+        None => return fail(id, "Invalid servers list", json!({})),
+    };
+    let map = match servers_map(entries) {
+        Ok(map) => map,
+        Err(error) => return fail(id, &error, json!({})),
+    };
+    let mut fs = match ssh_open(hub, &server_id).await {
+        Ok(fs) => fs,
+        Err(error) => return fail(id, &error, json!({})),
+    };
+    let mut doc = ssh_read_object(&mut fs, &file).await;
+    doc.insert("mcpServers".to_string(), Value::Object(map));
+    match ssh_write_json(&mut fs, &file, &Value::Object(doc)).await {
+        Ok(()) => body(id, json!({"ok": true, "error": null})),
+        Err(error) => fail(id, &error, json!({})),
     }
 }
 

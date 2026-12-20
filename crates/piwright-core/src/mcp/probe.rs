@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -8,20 +7,27 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
+use crate::deploy::{lookup_server, resolve_auth};
+use crate::files::FileHub;
 use crate::git::exec::{body, fail, project_of, Project, INVALID_REQUEST};
+use crate::pi::ssh::{
+    login_shell_command, remote_command, ssh_exec_stdio, ssh_stdio_override, ProbeStdio, SshServer,
+};
 use crate::pi::wsl::{build_wsl_bash_command, build_wsl_spawn_args};
 use crate::rpc::frames::ServerFrame;
+use crate::secrets;
+use crate::settings;
+use crate::window_state;
 
-use super::{mcp_file, scope_of, strip_wsl_unc, wsl_distro, SSH_NOT_PORTED};
+use super::{
+    mcp_file, scope_of, ssh_mcp_file, ssh_open, ssh_read_json, ssh_server_id, strip_wsl_unc, wsl_distro, Scope,
+};
 
-pub async fn probe(id: u64, args: &[Value]) -> ServerFrame {
+pub async fn probe(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"toolCount": 0, "serverError": null})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_NOT_PORTED, json!({"toolCount": 0, "serverError": null}));
-    }
     let scope = match scope_of(args) {
         Some(scope) => scope,
         None => return fail(id, INVALID_REQUEST, json!({"toolCount": 0, "serverError": null})),
@@ -30,13 +36,16 @@ pub async fn probe(id: u64, args: &[Value]) -> ServerFrame {
         Some(name) => name,
         None => return fail(id, INVALID_REQUEST, json!({"toolCount": 0, "serverError": null})),
     };
-    let file = match mcp_file(&project, scope).await {
-        Some(file) => file,
-        None => return fail(id, "Server not found", json!({"toolCount": 0, "serverError": null})),
-    };
-    let config = match load_config(&file, name) {
-        Some(config) => config,
-        None => return fail(id, "Server not found", json!({"toolCount": 0, "serverError": null})),
+    let not_found = json!({"toolCount": 0, "serverError": null});
+    if project.kind == "ssh" {
+        if let Err(error) = ssh_server_id(&project) {
+            return fail(id, &error, not_found);
+        }
+    }
+    let config = match load_config(&project, scope, name, hub).await {
+        Ok(Some(config)) => config,
+        Ok(None) => return fail(id, "Server not found", not_found),
+        Err(error) => return fail(id, &error, not_found),
     };
     let url = config.get("url").and_then(Value::as_str).filter(|url| !url.is_empty());
     if url.is_some() {
@@ -44,17 +53,51 @@ pub async fn probe(id: u64, args: &[Value]) -> ServerFrame {
     }
     let command = config.get("command").and_then(Value::as_str).filter(|command| !command.is_empty());
     match command {
-        Some(command) => body(id, probe_stdio(&project, command, &config, timeout_ms()).await),
-        None => fail(id, "Server has neither command nor url", json!({"toolCount": 0, "serverError": null})),
+        Some(command) => {
+            if project.kind == "ssh" {
+                return body(id, probe_stdio_ssh(&project, command, &config, timeout_ms()).await);
+            }
+            body(id, probe_stdio(&project, command, &config, timeout_ms()).await)
+        }
+        None => fail(id, "Server has neither command nor url", not_found),
     }
 }
 
-fn load_config(file: &Path, name: &str) -> Option<Map<String, Value>> {
-    let doc = std::fs::read_to_string(file)
+async fn load_config(
+    project: &Project,
+    scope: Scope,
+    name: &str,
+    hub: &FileHub,
+) -> Result<Option<Map<String, Value>>, String> {
+    if project.kind == "ssh" {
+        let file = ssh_mcp_file(project, scope).await?;
+        let server_id = ssh_server_id(project)?;
+        let mut fs = ssh_open(hub, &server_id).await?;
+        let Some(doc) = ssh_read_json(&mut fs, &file).await else {
+            return Ok(None);
+        };
+        return Ok(doc
+            .get("mcpServers")
+            .and_then(Value::as_object)
+            .and_then(|servers| servers.get(name))
+            .and_then(Value::as_object)
+            .cloned());
+    }
+    let Some(file) = mcp_file(project, scope).await else {
+        return Ok(None);
+    };
+    let Some(doc) = std::fs::read_to_string(file)
         .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())?;
-    let servers = doc.get("mcpServers")?.as_object()?;
-    servers.get(name)?.as_object().cloned()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    else {
+        return Ok(None);
+    };
+    Ok(doc
+        .get("mcpServers")
+        .and_then(Value::as_object)
+        .and_then(|servers| servers.get(name))
+        .and_then(Value::as_object)
+        .cloned())
 }
 
 fn timeout_ms() -> u64 {
@@ -193,6 +236,104 @@ async fn probe_stdio(project: &Project, command: &str, config: &Map<String, Valu
             }
         }
     }
+}
+
+async fn probe_stdio_ssh(project: &Project, command: &str, config: &Map<String, Value>, timeout_ms: u64) -> Value {
+    let args: Vec<String> = config
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|args| args.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default();
+    let env: Vec<(String, String)> = string_pairs(config.get("env"));
+    let inner = build_wsl_bash_command(if env.is_empty() { None } else { Some(&env) }, command, &args);
+    let cwd = config
+        .get("cwd")
+        .and_then(Value::as_str)
+        .filter(|cwd| !cwd.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| project.dir.clone());
+    let remote = login_shell_command(&remote_command(&inner, Some(&cwd)));
+    let mut io = match open_probe_stdio(project, &remote).await {
+        Ok(io) => io,
+        Err(error) => return json!({"ok": false, "error": error, "toolCount": 0, "serverError": null}),
+    };
+    ssh_handshake(&mut io, timeout_ms).await
+}
+
+async fn open_probe_stdio(project: &Project, command: &str) -> Result<Box<dyn ProbeStdio>, String> {
+    if let Some(hook) = ssh_stdio_override() {
+        return hook(command.to_string()).await;
+    }
+    let server_id = ssh_server_id(project)?;
+    let settings = settings::get();
+    let cfg = lookup_server(&settings, &server_id).ok_or_else(|| "SSH server not found in settings".to_string())?;
+    let auth = resolve_auth(&cfg, secrets::ssh_secret)?;
+    let server = SshServer {
+        host: cfg.host.clone(),
+        port: cfg.port,
+        user: cfg.user.clone(),
+    };
+    let known_hosts = window_state::user_data_dir().join("ssh-known-hosts.json");
+    ssh_exec_stdio(&server, auth, &known_hosts, command)
+        .await
+        .map(|io| Box::new(io) as Box<dyn ProbeStdio>)
+}
+
+async fn ssh_handshake(io: &mut Box<dyn ProbeStdio>, timeout_ms: u64) -> Value {
+    write_io_line(io, &initialize_payload()).await;
+    let deadline = tokio::time::sleep(Duration::from_millis(timeout_ms));
+    tokio::pin!(deadline);
+    loop {
+        tokio::select! {
+            line = io.next_line() => {
+                let line = match line {
+                    Ok(Some(line)) => line,
+                    Ok(None) | Err(_) => {
+                        let code = io
+                            .exit_code()
+                            .map(|code| code.to_string())
+                            .unwrap_or_else(|| "?".to_string());
+                        return json!({"ok": false, "error": format!("server exited (code {code})"), "toolCount": 0, "serverError": stderr_tail_str(&io.stderr_tail())});
+                    }
+                };
+                let parsed = match serde_json::from_str::<Value>(line.trim()) {
+                    Ok(parsed) => parsed,
+                    Err(_) => continue,
+                };
+                match parsed.get("id").and_then(Value::as_u64) {
+                    Some(1) => {
+                        if let Some(message) = rpc_error_message(&parsed) {
+                            return json!({"ok": false, "error": message, "toolCount": 0, "serverError": null});
+                        }
+                        write_io_line(io, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+                        write_io_line(io, &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})).await;
+                    }
+                    Some(2) => {
+                        if let Some(message) = rpc_error_message(&parsed) {
+                            return json!({"ok": true, "error": null, "toolCount": 0, "serverError": message});
+                        }
+                        return json!({"ok": true, "error": null, "toolCount": tool_count(parsed.get("result").unwrap_or(&Value::Null)), "serverError": null});
+                    }
+                    _ => {}
+                }
+            }
+            _ = &mut deadline => {
+                return json!({"ok": false, "error": format!("timed out after {}s", timeout_ms / 1000), "toolCount": 0, "serverError": stderr_tail_str(&io.stderr_tail())});
+            }
+        }
+    }
+}
+
+async fn write_io_line(io: &mut Box<dyn ProbeStdio>, payload: &Value) {
+    let _ = io.send_line(&payload.to_string()).await;
+}
+
+fn stderr_tail_str(text: &str) -> Option<String> {
+    let chars = text.chars().count();
+    if chars == 0 {
+        return None;
+    }
+    Some(text.chars().skip(chars.saturating_sub(200)).collect())
 }
 
 fn initialize_payload() -> Value {

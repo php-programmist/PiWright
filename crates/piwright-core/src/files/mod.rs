@@ -538,7 +538,7 @@ impl FileHub {
         *self.opener.lock().expect("files opener") = Some(opener);
     }
 
-    fn remote_factory(&self) -> RemoteFactory {
+    pub(crate) fn remote_factory(&self) -> RemoteFactory {
         self.opener
             .lock()
             .expect("files opener")

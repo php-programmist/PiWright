@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -267,6 +269,128 @@ pub async fn ssh_exec(
         handle,
         out_tx,
         lines_rx,
+    })
+}
+
+pub trait ProbeStdio: Send {
+    fn send_line(&mut self, line: &str) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>>;
+    fn next_line(&mut self) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send + '_>>;
+    fn stderr_tail(&self) -> String;
+    fn exit_code(&self) -> Option<u32>;
+}
+
+pub struct SshStdio {
+    _handle: client::Handle<HostKeyHandler>,
+    out_tx: mpsc::Sender<Vec<u8>>,
+    lines_rx: mpsc::Receiver<String>,
+    stderr: Arc<Mutex<String>>,
+    exit: Arc<Mutex<Option<u32>>>,
+}
+
+impl ProbeStdio for SshStdio {
+    fn send_line(&mut self, line: &str) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+        let mut bytes = line.as_bytes().to_vec();
+        bytes.push(b'\n');
+        Box::pin(async move {
+            self.out_tx.send(bytes).await.map_err(|_| "ssh channel is closed".to_string())
+        })
+    }
+
+    fn next_line(&mut self) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send + '_>> {
+        Box::pin(async move { Ok(self.lines_rx.recv().await) })
+    }
+
+    fn stderr_tail(&self) -> String {
+        self.stderr.lock().expect("ssh stderr").clone()
+    }
+
+    fn exit_code(&self) -> Option<u32> {
+        *self.exit.lock().expect("ssh exit")
+    }
+}
+
+pub type SshStdioHook =
+    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<Box<dyn ProbeStdio>, String>> + Send>> + Send + Sync>;
+
+static SSH_STDIO_OVERRIDE: OnceLock<Mutex<Option<SshStdioHook>>> = OnceLock::new();
+
+fn ssh_stdio_override_slot() -> &'static Mutex<Option<SshStdioHook>> {
+    SSH_STDIO_OVERRIDE.get_or_init(|| Mutex::new(None))
+}
+
+pub fn set_ssh_stdio_override(hook: Option<SshStdioHook>) {
+    *ssh_stdio_override_slot().lock().expect("ssh stdio override lock") = hook;
+}
+
+pub(crate) fn ssh_stdio_override() -> Option<SshStdioHook> {
+    ssh_stdio_override_slot().lock().expect("ssh stdio override lock").clone()
+}
+
+pub async fn ssh_exec_stdio(
+    server: &SshServer,
+    auth: Auth,
+    known_hosts_path: &Path,
+    command: &str,
+) -> Result<SshStdio, String> {
+    let handle = connect_and_auth(server, auth, known_hosts_path).await?;
+    let mut channel = handle
+        .channel_open_session()
+        .await
+        .map_err(|error| format!("ssh channel open failed: {error}"))?;
+    channel
+        .exec(false, command)
+        .await
+        .map_err(|error| format!("ssh exec failed: {error}"))?;
+    let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(32);
+    let (lines_tx, lines_rx) = mpsc::channel::<String>(256);
+    let stderr = Arc::new(Mutex::new(String::new()));
+    let exit = Arc::new(Mutex::new(None));
+    let task_stderr = Arc::clone(&stderr);
+    let task_exit = Arc::clone(&exit);
+    tokio::spawn(async move {
+        let mut buffer: Vec<u8> = Vec::new();
+        loop {
+            tokio::select! {
+                chunk = out_rx.recv() => {
+                    let Some(bytes) = chunk else { break };
+                    if channel.data_bytes(bytes).await.is_err() {
+                        break;
+                    }
+                }
+                message = channel.wait() => {
+                    match message {
+                        Some(ChannelMsg::Data { data }) => {
+                            buffer.extend_from_slice(&data);
+                            while let Some(line) = take_line(&mut buffer) {
+                                if lines_tx.send(line).await.is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                        Some(ChannelMsg::ExtendedData { data, ext: 1 }) => {
+                            let mut tail = task_stderr.lock().expect("ssh stderr");
+                            tail.push_str(&String::from_utf8_lossy(&data));
+                            let chars = tail.chars().count();
+                            if chars > 400 {
+                                *tail = tail.chars().skip(chars - 400).collect();
+                            }
+                        }
+                        Some(ChannelMsg::ExitStatus { exit_status }) => {
+                            *task_exit.lock().expect("ssh exit") = Some(exit_status);
+                        }
+                        Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    });
+    Ok(SshStdio {
+        _handle: handle,
+        out_tx,
+        lines_rx,
+        stderr,
+        exit,
     })
 }
 

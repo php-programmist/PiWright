@@ -311,7 +311,7 @@ async fn handle_socket<S>(
                                 crate::kanban::invoke(&frame, shell.clone()).await
                             }
                             Ok(frame) if frame.channel.starts_with("mcp:") || frame.channel.starts_with("skills:") => {
-                                crate::mcp::invoke(&frame, shell.clone()).await
+                                crate::mcp::invoke(&frame, shell.clone(), &files).await
                             }
                             Ok(frame) if frame.channel == "telegram:test" => {
                                 let chat_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
