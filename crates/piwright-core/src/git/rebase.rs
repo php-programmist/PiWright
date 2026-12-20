@@ -1,7 +1,8 @@
 use std::path::Path;
 use std::path::PathBuf;
 
-use crate::git::exec::{run_git, ExecResult, GIT_TIMEOUT, Project};
+use crate::git::exec::{run_git, run_program, run_ssh_command, ssh_exec_override, ExecResult, GIT_TIMEOUT, Project};
+use crate::pi::shell::shell_quote;
 
 pub async fn has_parent(project: &Project, cwd: &Path, hash: &str) -> bool {
     let result = run_git(
@@ -149,6 +150,10 @@ pub async fn rebase_squash(project: &Project, cwd: &Path, resolved: &str, messag
     if grandparent.code != 0 {
         return grandparent;
     }
+    // The override runs git locally, so its temp files must be local too.
+    if project.kind == "ssh" && ssh_exec_override().is_none() {
+        return rebase_squash_remote(project, cwd, parent, grandparent.stdout.trim().to_string(), resolved, message).await;
+    }
     let tag = unique_tag();
     let index_path = temp_file(&format!("{tag}.index"));
     let patch_path = temp_file(&format!("{tag}.patch"));
@@ -245,4 +250,67 @@ pub async fn rebase_squash(project: &Project, cwd: &Path, resolved: &str, messag
     let branch = current_branch(project, cwd).await;
     let branch = branch.filter(|name| name != "HEAD");
     rebase_onto(project, cwd, new_parent.stdout.trim(), resolved, branch.as_deref()).await
+}
+
+async fn rebase_squash_remote(
+    project: &Project,
+    cwd: &Path,
+    parent: &str,
+    grandparent: String,
+    resolved: &str,
+    message: &str,
+) -> ExecResult {
+    let index = match run_program(project, "mktemp", &[], GIT_TIMEOUT, None, &[]).await {
+        result if result.code == 0 => result.stdout.trim().to_string(),
+        result => return result,
+    };
+    let patch = match run_program(project, "mktemp", &[], GIT_TIMEOUT, None, &[]).await {
+        result if result.code == 0 => result.stdout.trim().to_string(),
+        result => return result,
+    };
+    let index_env = [("GIT_INDEX_FILE", index.as_str())];
+    let read = run_git(project, &["read-tree", parent], GIT_TIMEOUT, Some(cwd), &index_env).await;
+    if read.code != 0 {
+        remove_remote_temp(project, &index, &patch).await;
+        return read;
+    }
+    let diff = run_git(project, &["diff", parent, resolved], GIT_TIMEOUT, Some(cwd), &[]).await;
+    if diff.code != 0 {
+        remove_remote_temp(project, &index, &patch).await;
+        return diff;
+    }
+    let write = run_ssh_command(project, &format!("cat > {}", shell_quote(&patch)), diff.stdout.as_bytes(), GIT_TIMEOUT).await;
+    if write.code != 0 {
+        remove_remote_temp(project, &index, &patch).await;
+        return write;
+    }
+    let apply = run_git(project, &["apply", "--cached", patch.as_str()], GIT_TIMEOUT, Some(cwd), &index_env).await;
+    if apply.code != 0 {
+        remove_remote_temp(project, &index, &patch).await;
+        return apply;
+    }
+    let tree = run_git(project, &["write-tree"], GIT_TIMEOUT, Some(cwd), &index_env).await;
+    remove_remote_temp(project, &index, &patch).await;
+    if tree.code != 0 {
+        return tree;
+    }
+    let new_parent = run_git(
+        project,
+        &["commit-tree", tree.stdout.trim(), "-p", grandparent.as_str(), "-m", message],
+        GIT_TIMEOUT,
+        Some(cwd),
+        &[],
+    )
+    .await;
+    if new_parent.code != 0 {
+        return new_parent;
+    }
+    let branch = current_branch(project, cwd).await;
+    let branch = branch.filter(|name| name != "HEAD");
+    rebase_onto(project, cwd, new_parent.stdout.trim(), resolved, branch.as_deref()).await
+}
+
+async fn remove_remote_temp(project: &Project, index: &str, patch: &str) {
+    let command = format!("rm -f {} {}", shell_quote(index), shell_quote(patch));
+    let _ = run_ssh_command(project, &command, &[], GIT_TIMEOUT).await;
 }

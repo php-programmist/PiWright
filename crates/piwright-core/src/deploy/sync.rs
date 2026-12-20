@@ -299,7 +299,7 @@ async fn collect_changes(project: &Project, checkout: bool) -> Result<Vec<Change
         }
     }
     let mut repos = vec![None];
-    for name in crate::git::exec::nested_repos(project) {
+    for name in crate::git::exec::nested_repos(project).await {
         repos.push(Some(name));
     }
     let mut saw = false;

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use crate::git::exec::{arg_str, body, error_of, fail, project_of, run_git, GIT_TIMEOUT, INVALID_REQUEST, INVALID_WORKTREE, SSH_ERROR};
+use crate::git::exec::{arg_str, body, error_of, fail, project_of, run_git, GIT_TIMEOUT, INVALID_REQUEST, INVALID_WORKTREE};
 use crate::git::ops::{has_worktree_named, is_uncommitted_changes_error, split_worktree_host_dir, validate_worktree_name, worktree_host_dir, worktree_path_for};
 use crate::rpc::frames::ServerFrame;
 
@@ -11,9 +11,6 @@ pub async fn worktree_create(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"dir": null, "name": "", "branch": null})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({"dir": null, "name": "", "branch": null}));
-    }
     let name = arg_str(args, 1).trim().to_string();
     if !validate_worktree_name(&name) {
         return fail(id, INVALID_WORKTREE, json!({"dir": null, "name": name, "branch": null}));
@@ -57,9 +54,6 @@ pub async fn worktree_remove(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"uncommitted": false})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({"uncommitted": false}));
-    }
     let name = arg_str(args, 1).trim().to_string();
     if !validate_worktree_name(&name) {
         return fail(id, INVALID_WORKTREE, json!({"uncommitted": false}));

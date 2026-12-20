@@ -1,11 +1,16 @@
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 use tokio::process::Command;
 
+use crate::deploy::{lookup_server, resolve_auth};
 use crate::pi::shell::{bash_command, shell_quote};
+use crate::pi::ssh::{ssh_exec_buffered, SshServer};
 use crate::pi::wsl::{build_wsl_spawn_args, parse_wsl_distros};
 use crate::rpc::frames::ServerFrame;
 use crate::settings;
@@ -35,6 +40,46 @@ pub enum RepoArg {
     Root,
     One(String),
     Bad(&'static str),
+}
+
+#[derive(Clone)]
+pub struct SshExecRequest {
+    pub cwd: String,
+    pub argv: Vec<String>,
+    pub env: Vec<(String, String)>,
+    pub stdin: Vec<u8>,
+}
+
+pub type SshExecHook = Arc<dyn Fn(SshExecRequest) -> Pin<Box<dyn Future<Output = ExecResult> + Send>> + Send + Sync>;
+
+static SSH_EXEC_OVERRIDE: OnceLock<Mutex<Option<SshExecHook>>> = OnceLock::new();
+
+fn override_slot() -> &'static Mutex<Option<SshExecHook>> {
+    SSH_EXEC_OVERRIDE.get_or_init(|| Mutex::new(None))
+}
+
+pub fn set_ssh_exec_override(hook: Option<SshExecHook>) {
+    *override_slot().lock().expect("ssh exec override lock") = hook;
+}
+
+pub(crate) fn ssh_exec_override() -> Option<SshExecHook> {
+    override_slot().lock().expect("ssh exec override lock").clone()
+}
+
+pub fn ssh_exec_command(request: &SshExecRequest) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !request.cwd.is_empty() {
+        parts.push(format!("cd {}", shell_quote(&request.cwd)));
+    }
+    let mut command = String::from("GIT_TERMINAL_PROMPT=0");
+    for (key, value) in &request.env {
+        command.push_str(&format!(" {key}={}", shell_quote(value)));
+    }
+    let head = request.argv.first().map(String::as_str).unwrap_or("");
+    command.push(' ');
+    command.push_str(&bash_command(head, &request.argv[1..]));
+    parts.push(command);
+    parts.join(" && ")
 }
 
 pub struct ExecResult {
@@ -108,7 +153,30 @@ pub fn arg_str_list(args: &[Value], idx: usize) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub fn nested_repos(project: &Project) -> Vec<String> {
+pub async fn nested_repos(project: &Project) -> Vec<String> {
+    if project.kind == "ssh" {
+        let dir = project.dir.replace('\\', "/");
+        let result = run_program(
+            project,
+            "find",
+            &[dir.as_str(), "-mindepth", "2", "-maxdepth", "2", "-name", ".git", "-type", "d"],
+            GIT_TIMEOUT,
+            None,
+            &[],
+        )
+        .await;
+        if result.code != 0 {
+            return Vec::new();
+        }
+        return result
+            .stdout
+            .lines()
+            .filter_map(|line| line.strip_suffix("/.git"))
+            .filter_map(|parent| parent.rsplit_once('/').map(|(_, name)| name))
+            .filter(|name| !name.is_empty() && !name.starts_with('.'))
+            .map(str::to_string)
+            .collect();
+    }
     let read = match std::fs::read_dir(&project.dir) {
         Ok(entries) => entries,
         Err(_) => return Vec::new(),
@@ -129,7 +197,12 @@ pub fn nested_repos(project: &Project) -> Vec<String> {
     names
 }
 
-pub fn is_root_repo(project: &Project) -> bool {
+pub async fn is_root_repo(project: &Project) -> bool {
+    if project.kind == "ssh" {
+        let dir = project.dir.replace('\\', "/");
+        let result = run_program(project, "test", &["-d", &format!("{dir}/.git")], GIT_TIMEOUT, None, &[]).await;
+        return result.code == 0;
+    }
     Path::new(&project.dir).join(".git").exists()
 }
 
@@ -181,19 +254,48 @@ pub async fn run_git(
     cwd: Option<&Path>,
     env: &[(&str, &str)],
 ) -> ExecResult {
-    match project.kind.as_str() {
-        "wsl" => run_wsl(project, args, timeout, cwd, env).await,
-        _ => run_native(args, timeout, cwd, env).await,
+    run_program(project, "git", args, timeout, cwd, env).await
+}
+
+pub async fn run_ssh_command(project: &Project, command: &str, stdin: &[u8], timeout: Duration) -> ExecResult {
+    match tokio::time::timeout(timeout, ssh_run(project.server_id.as_deref(), command, stdin)).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => ExecResult {
+            code: -1,
+            stdout: String::new(),
+            stderr: error,
+        },
+        Err(_) => ExecResult {
+            code: -1,
+            stdout: String::new(),
+            stderr: format!("{command} timed out after {}s", timeout.as_secs()),
+        },
     }
 }
 
-async fn run_native(
+pub(crate) async fn run_program(
+    project: &Project,
+    program: &str,
     args: &[&str],
     timeout: Duration,
     cwd: Option<&Path>,
     env: &[(&str, &str)],
 ) -> ExecResult {
-    let mut cmd = Command::new("git");
+    match project.kind.as_str() {
+        "wsl" => run_wsl(project, program, args, timeout, cwd, env).await,
+        "ssh" => run_ssh(project, program, args, timeout, cwd, env).await,
+        _ => run_native(program, args, timeout, cwd, env).await,
+    }
+}
+
+async fn run_native(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    cwd: Option<&Path>,
+    env: &[(&str, &str)],
+) -> ExecResult {
+    let mut cmd = Command::new(program);
     cmd.args(args)
         .kill_on_drop(true)
         .stdin(Stdio::null())
@@ -218,6 +320,7 @@ async fn run_native(
 
 async fn run_wsl(
     project: &Project,
+    program: &str,
     args: &[&str],
     timeout: Duration,
     cwd: Option<&Path>,
@@ -242,7 +345,7 @@ async fn run_wsl(
         command.push_str(&format!("{key}={} ", shell_quote(value)));
     }
     let owned: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-    command.push_str(&bash_command("git", &owned));
+    command.push_str(&bash_command(program, &owned));
     let spawn_args = build_wsl_spawn_args(&distro, posix.as_deref(), &command);
     let mut cmd = Command::new("wsl.exe");
     cmd.args(&spawn_args)
@@ -282,6 +385,64 @@ async fn wait_child(child: tokio::process::Child, args: &[&str], timeout: Durati
             ),
         },
     }
+}
+
+async fn run_ssh(
+    project: &Project,
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    cwd: Option<&Path>,
+    env: &[(&str, &str)],
+) -> ExecResult {
+    let request = SshExecRequest {
+        cwd: ssh_posix(cwd.map(|path| path.to_string_lossy().into_owned()).as_deref().unwrap_or(&project.dir)),
+        argv: std::iter::once(program.to_string()).chain(args.iter().map(|arg| arg.to_string())).collect(),
+        env: env.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect(),
+        stdin: Vec::new(),
+    };
+    let outcome = async {
+        if let Some(hook) = ssh_exec_override() {
+            return hook(request).await;
+        }
+        match ssh_run(project.server_id.as_deref(), &ssh_exec_command(&request), &request.stdin).await {
+            Ok(result) => result,
+            Err(error) => ExecResult {
+                code: -1,
+                stdout: String::new(),
+                stderr: error,
+            },
+        }
+    };
+    match tokio::time::timeout(timeout, outcome).await {
+        Ok(result) => result,
+        Err(_) => ExecResult {
+            code: -1,
+            stdout: String::new(),
+            stderr: format!("{} {} timed out after {}s", program, args.first().copied().unwrap_or(""), timeout.as_secs()),
+        },
+    }
+}
+
+async fn ssh_run(server_id: Option<&str>, command: &str, stdin: &[u8]) -> Result<ExecResult, String> {
+    let id = server_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| "SSH server is not set".to_string())?;
+    let settings = settings::get();
+    let cfg = lookup_server(&settings, id).ok_or_else(|| "SSH server not found in settings".to_string())?;
+    let auth = resolve_auth(&cfg, crate::secrets::ssh_secret)?;
+    let server = SshServer {
+        host: cfg.host.clone(),
+        port: cfg.port,
+        user: cfg.user.clone(),
+    };
+    let known_hosts = crate::window_state::user_data_dir().join("ssh-known-hosts.json");
+    ssh_exec_buffered(&server, auth, &known_hosts, command, stdin).await
+}
+
+fn ssh_posix(dir: &str) -> String {
+    dir.replace('\\', "/")
 }
 
 pub fn wsl_distro() -> Option<String> {
@@ -347,4 +508,36 @@ pub fn wsl_cwd_for(distro: &str, dir: &str) -> Option<String> {
 
 pub fn build_wsl_unc(distro: &str, wsl_path: &str) -> String {
     format!("//wsl.localhost/{distro}/{}", wsl_path.trim_start_matches('/'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ssh_exec_command, SshExecRequest};
+
+    #[test]
+    fn ssh_command_quotes_cwd_args_and_env_and_skips_stdin() {
+        let request = SshExecRequest {
+            cwd: "/srv/my app".to_string(),
+            argv: vec!["git".to_string(), "commit".to_string(), "-m".to_string(), "it's".to_string()],
+            env: vec![("GIT_INDEX_FILE".to_string(), "/tmp/idx file".to_string())],
+            stdin: b"patch bytes".to_vec(),
+        };
+        let command = ssh_exec_command(&request);
+        assert_eq!(
+            command,
+            "cd '/srv/my app' && GIT_TERMINAL_PROMPT=0 GIT_INDEX_FILE='/tmp/idx file' 'git' 'commit' '-m' 'it'\\''s'"
+        );
+        assert!(!command.contains("patch bytes"));
+    }
+
+    #[test]
+    fn ssh_command_without_cwd_has_no_cd() {
+        let request = SshExecRequest {
+            cwd: String::new(),
+            argv: vec!["find".to_string(), "/srv".to_string()],
+            env: vec![],
+            stdin: vec![],
+        };
+        assert_eq!(ssh_exec_command(&request), "GIT_TERMINAL_PROMPT=0 'find' '/srv'");
+    }
 }

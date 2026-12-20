@@ -1,12 +1,18 @@
 use futures_util::{SinkExt, StreamExt};
+use piwright_core::git::exec::{ExecResult, SshExecHook, SshExecRequest};
 use piwright_core::RpcServer;
 use serde_json::{json, Value};
 use std::path::Path;
+use std::process::Stdio;
+use std::sync::Arc;
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+static HOOK_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn fresh_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("pwr-git-{tag}-{}", std::process::id()));
@@ -193,15 +199,136 @@ async fn non_repo_status_fails() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+fn ssh_project(dir: &std::path::Path) -> Value {
+    json!({ "kind": "ssh", "dir": dir })
+}
+
+async fn run_local_git(request: &SshExecRequest) -> ExecResult {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.args(&request.argv[1..])
+        .current_dir(&request.cwd)
+        .stdin(if request.stdin.is_empty() { Stdio::null() } else { Stdio::piped() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in &request.env {
+        cmd.env(key, value);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return ExecResult {
+                code: -1,
+                stdout: String::new(),
+                stderr: error.to_string(),
+            };
+        }
+    };
+    if !request.stdin.is_empty() {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(&request.stdin).await;
+        }
+    }
+    match child.wait_with_output().await {
+        Ok(output) => ExecResult {
+            code: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        },
+        Err(error) => ExecResult {
+            code: -1,
+            stdout: String::new(),
+            stderr: error.to_string(),
+        },
+    }
+}
+
+fn local_git_hook() -> SshExecHook {
+    Arc::new(|request: SshExecRequest| {
+        Box::pin(async move {
+            if request.argv.first().map(String::as_str) != Some("git") {
+                return ExecResult {
+                    code: 0,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                };
+            }
+            run_local_git(&request).await
+        })
+    })
+}
+
 #[tokio::test]
-async fn ssh_project_returns_not_ported() {
-    let dir = fresh_dir("ssh-git");
+async fn ssh_status_runs_git_through_exec_hook() {
+    let _guard = HOOK_LOCK.lock().await;
+    let dir = fresh_dir("ssh-status");
+    init_repo(&dir);
+    std::fs::write(dir.join("a.txt"), b"hello").expect("write");
+    piwright_core::git::exec::set_ssh_exec_override(Some(local_git_hook()));
     let server = RpcServer::start().expect("start");
     let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
     next_frame(&mut socket).await;
-    let status = invoke(&mut socket, 1, "git:status", json!([{ "kind": "ssh", "dir": "/srv" }])).await;
-    assert_eq!(status, json!({ "ok": false, "error": "SSH git is not ported", "status": null }));
-    let generated = invoke(&mut socket, 2, "git:generate-message", json!([{ "kind": "native", "dir": dir }])).await;
+    let status = invoke(&mut socket, 1, "git:status", json!([ssh_project(&dir)])).await;
+    assert_eq!(status["ok"], json!(true));
+    assert_eq!(status["status"]["branch"], json!("main"));
+    let entries = status["status"]["entries"].as_array().expect("entries").clone();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["path"], json!("a.txt"));
+    assert_eq!(entries[0]["untracked"], json!(true));
+    drop_server(server).await;
+    piwright_core::git::exec::set_ssh_exec_override(None);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn ssh_git_failure_stderr_reaches_rpc_and_host_survives() {
+    let _guard = HOOK_LOCK.lock().await;
+    let dir = fresh_dir("ssh-fail");
+    init_repo(&dir);
+    let hook: SshExecHook = Arc::new(|request: SshExecRequest| {
+        Box::pin(async move {
+            if request.argv.get(1).map(String::as_str) == Some("commit") {
+                return ExecResult {
+                    code: 128,
+                    stdout: "stdout-a\nstdout-b\n".to_string(),
+                    stderr: "err-a\nfatal: refuse to update\nerr-c\n".to_string(),
+                };
+            }
+            if request.argv.first().map(String::as_str) != Some("git") {
+                return ExecResult {
+                    code: 0,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                };
+            }
+            run_local_git(&request).await
+        })
+    });
+    piwright_core::git::exec::set_ssh_exec_override(Some(hook));
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let commit = invoke(&mut socket, 1, "git:commit", json!([ssh_project(&dir), "msg"])).await;
+    assert_eq!(commit["ok"], json!(false));
+    let error = commit["error"].as_str().expect("error").to_string();
+    assert!(error.contains("err-a"), "error missing err-a: {error}");
+    assert!(error.contains("fatal: refuse to update"), "error missing fatal line: {error}");
+    assert!(error.contains("err-c"), "error missing err-c: {error}");
+    let status = invoke(&mut socket, 2, "git:status", json!([ssh_project(&dir)])).await;
+    assert_eq!(status["ok"], json!(true));
+    assert_eq!(status["status"]["branch"], json!("main"));
+    drop_server(server).await;
+    piwright_core::git::exec::set_ssh_exec_override(None);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn generate_message_stays_not_ported() {
+    let dir = fresh_dir("ssh-gen");
+    init_repo(&dir);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let generated = invoke(&mut socket, 1, "git:generate-message", json!([project(&dir)])).await;
     assert_eq!(generated, json!({ "ok": false, "error": "Commit message generation is not ported", "message": "" }));
     drop_server(server).await;
     std::fs::remove_dir_all(&dir).ok();

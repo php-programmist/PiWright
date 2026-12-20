@@ -11,6 +11,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
+use crate::git::exec::ExecResult;
 use crate::pi::ndjson::{take_line, PiIo};
 use crate::pi::shell::shell_quote;
 
@@ -266,6 +267,51 @@ pub async fn ssh_exec(
         handle,
         out_tx,
         lines_rx,
+    })
+}
+
+pub async fn ssh_exec_buffered(
+    server: &SshServer,
+    auth: Auth,
+    known_hosts_path: &Path,
+    command: &str,
+    stdin: &[u8],
+) -> Result<ExecResult, String> {
+    let handle = connect_and_auth(server, auth, known_hosts_path).await?;
+    let mut channel = handle
+        .channel_open_session()
+        .await
+        .map_err(|error| format!("ssh channel open failed: {error}"))?;
+    channel
+        .exec(false, command)
+        .await
+        .map_err(|error| format!("ssh exec failed: {error}"))?;
+    if !stdin.is_empty() {
+        channel
+            .data_bytes(stdin.to_vec())
+            .await
+            .map_err(|error| format!("ssh stdin failed: {error}"))?;
+    }
+    channel
+        .eof()
+        .await
+        .map_err(|error| format!("ssh stdin eof failed: {error}"))?;
+    let mut stdout: Vec<u8> = Vec::new();
+    let mut stderr: Vec<u8> = Vec::new();
+    let mut code: Option<u32> = None;
+    loop {
+        match channel.wait().await {
+            Some(ChannelMsg::Data { data }) => stdout.extend_from_slice(&data),
+            Some(ChannelMsg::ExtendedData { data, ext: 1 }) => stderr.extend_from_slice(&data),
+            Some(ChannelMsg::ExitStatus { exit_status }) => code = Some(exit_status),
+            Some(ChannelMsg::Close) | Some(ChannelMsg::Eof) | None => break,
+            _ => {}
+        }
+    }
+    Ok(ExecResult {
+        code: code.map(|value| value as i32).unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
     })
 }
 

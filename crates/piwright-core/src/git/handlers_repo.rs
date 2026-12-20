@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-use crate::git::exec::{arg_bool, arg_str, body, error_of, fail, is_root_repo, nested_repos, project_of, repo_arg, repo_cwd, repo_name, run_git, GIT_TIMEOUT, INVALID_BRANCH, INVALID_HASH, INVALID_REQUEST, INVALID_TAG, SSH_ERROR};
+use crate::git::exec::{arg_bool, arg_str, body, error_of, fail, is_root_repo, nested_repos, project_of, repo_arg, repo_cwd, repo_name, run_git, GIT_TIMEOUT, INVALID_BRANCH, INVALID_HASH, INVALID_REQUEST, INVALID_TAG};
 use crate::git::ops::smart_checkout;
 use crate::git::parse::parse_name_status;
 use crate::git::push::hash_regex;
@@ -11,9 +11,6 @@ pub async fn git_repos(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"repos": []})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({"repos": []}));
-    }
     let base = project
         .dir
         .split(['/', '\\'])
@@ -22,10 +19,10 @@ pub async fn git_repos(id: u64, args: &[Value]) -> ServerFrame {
         .unwrap_or(project.dir.as_str())
         .to_string();
     let mut repos = Vec::new();
-    if is_root_repo(&project) {
+    if is_root_repo(&project).await {
         repos.push(json!({"rel": "", "name": base}));
     }
-    for name in nested_repos(&project) {
+    for name in nested_repos(&project).await {
         repos.push(json!({"rel": name.clone(), "name": name}));
     }
     body(id, json!({"ok": true, "error": null, "repos": repos}))
@@ -36,9 +33,6 @@ pub async fn git_commit_files(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"files": []})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({"files": []}));
-    }
     let hash = arg_str(args, 1);
     if !hash_regex(&hash) {
         return fail(id, INVALID_HASH, json!({"files": []}));
@@ -89,9 +83,6 @@ pub async fn git_commit_file_diff(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, empty()),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, empty());
-    }
     let hash = arg_str(args, 1);
     if !hash_regex(&hash) {
         return fail(id, INVALID_HASH, empty());
@@ -163,9 +154,6 @@ pub async fn git_branches(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"branches": []})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({"branches": []}));
-    }
     let all = arg_bool(args, 1);
     let repo = repo_arg(args, 2);
     if let crate::git::exec::RepoArg::Bad(text) = &repo {
@@ -197,9 +185,6 @@ pub async fn git_checkout(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let name = arg_str(args, 1).trim().to_string();
     if name.is_empty() || name.chars().any(|ch| ch.is_whitespace()) {
         return fail(id, INVALID_BRANCH, json!({}));
@@ -252,9 +237,6 @@ pub async fn git_branch_rename(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let from = arg_str(args, 1).trim().to_string();
     let to = arg_str(args, 2).trim().to_string();
     if from.is_empty() || from.chars().any(|ch| ch.is_whitespace()) {
@@ -280,9 +262,6 @@ pub async fn git_branch_delete(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let name = arg_str(args, 1).trim().to_string();
     if name.is_empty() || name.chars().any(|ch| ch.is_whitespace()) {
         return fail(id, INVALID_BRANCH, json!({}));
@@ -304,9 +283,6 @@ pub async fn git_cherry_pick(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let hash = arg_str(args, 1);
     if !hash_regex(&hash) {
         return fail(id, INVALID_HASH, json!({}));
@@ -328,9 +304,6 @@ pub async fn git_revert(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let hash = arg_str(args, 1);
     if !hash_regex(&hash) {
         return fail(id, INVALID_HASH, json!({}));
@@ -352,9 +325,6 @@ pub async fn git_reset(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let hash = arg_str(args, 1);
     if !hash_regex(&hash) {
         return fail(id, INVALID_HASH, json!({}));
@@ -385,9 +355,6 @@ pub async fn git_tag_create(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let name = arg_str(args, 1).trim().to_string();
     if !tag_name_ok(&name) {
         return fail(id, INVALID_TAG, json!({}));
@@ -413,9 +380,6 @@ pub async fn git_tag_rename(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let from = arg_str(args, 1).trim().to_string();
     let to = arg_str(args, 2).trim().to_string();
     if !tag_name_ok(&from) || !tag_name_ok(&to) {
@@ -454,9 +418,6 @@ pub async fn git_tag_delete(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let name = arg_str(args, 1).trim().to_string();
     if !tag_name_ok(&name) {
         return fail(id, INVALID_TAG, json!({}));

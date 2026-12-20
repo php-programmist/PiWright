@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-use crate::git::exec::{arg_bool, arg_str, arg_str_list, body, error_of, fail, project_of, repo_arg, repo_cwd, repo_name, run_git, GIT_TIMEOUT, INVALID_BRANCH, INVALID_REQUEST, LONG_TIMEOUT, SSH_ERROR};
+use crate::git::exec::{arg_bool, arg_str, arg_str_list, body, error_of, fail, project_of, repo_arg, repo_cwd, repo_name, run_git, GIT_TIMEOUT, INVALID_BRANCH, INVALID_REQUEST, LONG_TIMEOUT};
 use crate::git::graph::attach_graph_marks;
 use crate::git::parse::{parse_log_rich, LogEntry};
 use crate::git::push::{branch_arg, force_args, hash_regex, parse_push_tags, remote_name, revs_without_upstream, tag_refspecs, tags_missing_on_remote, upstream_of};
@@ -11,9 +11,6 @@ pub async fn git_push(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let repo = repo_arg(args, 1);
     if let crate::git::exec::RepoArg::Bad(text) = &repo {
         return fail(id, text, json!({}));
@@ -48,9 +45,6 @@ pub async fn git_push_branch(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let branch = match branch_arg(&arg_str(args, 1)) {
         Some(branch) => branch,
         None => return fail(id, INVALID_BRANCH, json!({})),
@@ -87,9 +81,6 @@ pub async fn git_pull_branch(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let branch = match branch_arg(&arg_str(args, 1)) {
         Some(branch) => branch,
         None => return fail(id, INVALID_BRANCH, json!({})),
@@ -142,9 +133,6 @@ pub async fn git_branch_sync(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"branches": []})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({"branches": []}));
-    }
     let repo = repo_arg(args, 1);
     if let crate::git::exec::RepoArg::Bad(text) = &repo {
         return fail(id, text, json!({"branches": []}));
@@ -194,9 +182,6 @@ pub async fn git_fetch(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let repo = repo_arg(args, 1);
     if let crate::git::exec::RepoArg::Bad(text) = &repo {
         return fail(id, text, json!({}));
@@ -215,9 +200,6 @@ pub async fn git_log(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, empty()),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, empty());
-    }
     let page = args
         .get(1)
         .and_then(Value::as_i64)
@@ -331,9 +313,6 @@ pub async fn git_first_commit_subject(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, empty()),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, empty());
-    }
     let source = match branch_arg(&arg_str(args, 1)) {
         Some(source) => source,
         None => return fail(id, INVALID_BRANCH, empty()),
@@ -391,9 +370,6 @@ pub async fn git_push_preview(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, empty()),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, empty());
-    }
     let name = args
         .get(1)
         .and_then(Value::as_str)

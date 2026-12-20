@@ -116,7 +116,7 @@ pub async fn worktree_host_dir(project: &Project, backend_path: &str) -> String 
 
 pub async fn conflict_state(project: &Project) -> (String, Option<String>) {
     let mut dirs: Vec<(String, Option<String>)> = vec![(project.dir.clone(), None)];
-    for name in nested_repos(project) {
+    for name in nested_repos(project).await {
         let root = Path::new(&project.dir).join(&name);
         dirs.push((root.to_string_lossy().into_owned(), Some(root.to_string_lossy().into_owned())));
     }

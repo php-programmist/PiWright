@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-use crate::git::exec::{arg_bool, arg_str, arg_str_list, body, error_of, fail, nested_repos, project_of, repo_arg, repo_cwd, repo_name, run_git, GIT_TIMEOUT, INVALID_REQUEST, SSH_ERROR};
+use crate::git::exec::{arg_bool, arg_str, arg_str_list, body, error_of, fail, nested_repos, project_of, repo_arg, repo_cwd, repo_name, run_git, run_program, GIT_TIMEOUT, INVALID_REQUEST};
 use crate::git::repo::{clean_binary, disk_file, group_stage, head_file, status_json, status_parsed};
 use crate::rpc::frames::ServerFrame;
 
@@ -12,9 +12,6 @@ pub async fn git_status(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"status": null})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({"status": null}));
-    }
     let repo = repo_arg(args, 1);
     if let crate::git::exec::RepoArg::Bad(text) = &repo {
         return fail(id, text, json!({"status": null}));
@@ -30,11 +27,8 @@ pub async fn git_file_diff(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"original": "", "modified": ""})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({"original": "", "modified": ""}));
-    }
     let path = arg_str(args, 1);
-    let nested = nested_repos(&project);
+    let nested = nested_repos(&project).await;
     let repo = nested
         .iter()
         .find(|name| path.starts_with(format!("{name}/").as_str()))
@@ -58,7 +52,7 @@ pub async fn git_file_diff(id: u64, args: &[Value]) -> ServerFrame {
         Some(entry) if entry.untracked || entry.index == "A" => String::new(),
         _ => head_file(&project, &rel, &repo_dir).await,
     };
-    let modified = disk_file(&repo_dir, &rel);
+    let modified = disk_file(&project, &repo_dir, &rel).await;
     body(id, json!({"ok": true, "error": null, "original": clean_binary(&original), "modified": clean_binary(&modified)}))
 }
 
@@ -67,9 +61,6 @@ pub async fn git_stage(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let paths = arg_str_list(args, 1);
     if paths.is_empty() {
         return fail(id, "No files to stage", json!({}));
@@ -85,14 +76,11 @@ pub async fn git_unstage(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let paths = arg_str_list(args, 1);
     if paths.is_empty() {
         return fail(id, "No files to unstage", json!({}));
     }
-    let nested = nested_repos(&project);
+    let nested = nested_repos(&project).await;
     let mut groups: Vec<(PathBuf, Vec<String>)> = Vec::new();
     for path in &paths {
         let repo = nested
@@ -127,14 +115,11 @@ pub async fn git_discard(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let paths = arg_str_list(args, 1);
     if paths.is_empty() {
         return fail(id, "No files to discard", json!({}));
     }
-    let nested = nested_repos(&project);
+    let nested = nested_repos(&project).await;
     let mut status_cache: std::collections::HashMap<String, Vec<crate::git::parse::StatusEntry>> =
         std::collections::HashMap::new();
     let mut restores: Vec<(PathBuf, Vec<String>)> = Vec::new();
@@ -159,6 +144,15 @@ pub async fn git_discard(id: u64, args: &[Value]) -> ServerFrame {
             .get(&key)
             .and_then(|entries| entries.iter().find(|entry| entry.path == path.as_str()));
         if entry.is_some_and(|entry| entry.untracked) {
+            if project.kind == "ssh" {
+                let base = repo_dir.to_string_lossy().replace('\\', "/");
+                let path = format!("{}/{}", base, rel);
+                let result = run_program(&project, "rm", &["-f", "--", path.as_str()], GIT_TIMEOUT, None, &[]).await;
+                if result.code != 0 {
+                    return fail(id, &error_of(&result, "rm"), json!({}));
+                }
+                continue;
+            }
             if let Err(error) = std::fs::remove_file(crate::git::repo::split_rel(&repo_dir.to_string_lossy(), &rel)) {
                 return fail(id, &error.to_string(), json!({}));
             }
@@ -203,9 +197,6 @@ pub async fn git_commit(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let message = arg_str(args, 1);
     let amend = arg_bool(args, 2);
     let repo = repo_arg(args, 3);
@@ -231,9 +222,6 @@ pub async fn git_head_message(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"message": ""})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({"message": ""}));
-    }
     let repo = repo_arg(args, 1);
     if let crate::git::exec::RepoArg::Bad(text) = &repo {
         return fail(id, text, json!({"message": ""}));

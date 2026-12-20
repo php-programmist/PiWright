@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-use crate::git::exec::{arg_str, body, error_of, fail, nested_repos, project_of, repo_arg, repo_cwd, repo_name, run_git, GIT_TIMEOUT, INVALID_BRANCH, INVALID_HASH, INVALID_REQUEST, LONG_TIMEOUT, SSH_ERROR};
+use crate::git::exec::{arg_str, body, error_of, fail, nested_repos, project_of, repo_arg, repo_cwd, repo_name, run_git, GIT_TIMEOUT, INVALID_BRANCH, INVALID_HASH, INVALID_REQUEST, LONG_TIMEOUT};
 use crate::git::ops::conflict_state;
 use crate::git::push::hash_regex;
 use crate::git::rebase::{has_parent, rebase_onto, rebase_reword, rebase_squash};
@@ -13,9 +13,6 @@ pub async fn git_drop_commit(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let hash = arg_str(args, 1);
     if !hash_regex(&hash) {
         return fail(id, INVALID_HASH, json!({}));
@@ -47,9 +44,6 @@ pub async fn git_edit_message(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let hash = arg_str(args, 1);
     if !hash_regex(&hash) {
         return fail(id, INVALID_HASH, json!({}));
@@ -92,9 +86,6 @@ pub async fn git_squash_into(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let hash = arg_str(args, 1);
     if !hash_regex(&hash) {
         return fail(id, INVALID_HASH, json!({}));
@@ -129,9 +120,6 @@ pub async fn git_conflict_state(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"state": "none", "repoRoot": null})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({"state": "none", "repoRoot": null}));
-    }
     let (state, repo_root) = conflict_state(&project).await;
     body(id, json!({"ok": true, "error": null, "state": state, "repoRoot": repo_root}))
 }
@@ -141,9 +129,6 @@ pub async fn git_conflict_resolve(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let path = arg_str(args, 1);
     if path.is_empty() {
         return fail(id, INVALID_REQUEST, json!({}));
@@ -152,7 +137,7 @@ pub async fn git_conflict_resolve(id: u64, args: &[Value]) -> ServerFrame {
     if side != "ours" && side != "theirs" {
         return fail(id, INVALID_REQUEST, json!({}));
     }
-    let nested = nested_repos(&project);
+    let nested = nested_repos(&project).await;
     let repo = nested.iter().find(|name| path.starts_with(format!("{name}/").as_str())).cloned();
     let cwd = repo_cwd(&project, repo.as_deref());
     let rel = match &repo {
@@ -175,9 +160,6 @@ pub async fn git_conflict_continue(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let (state, repo_root) = conflict_state(&project).await;
     if state == "none" {
         return fail(id, "No rebase or merge in progress", json!({}));
@@ -205,9 +187,6 @@ pub async fn git_conflict_abort(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let (state, repo_root) = conflict_state(&project).await;
     if state == "none" {
         return fail(id, "No rebase or merge in progress", json!({}));
@@ -234,9 +213,6 @@ pub async fn git_rebase(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let onto = arg_str(args, 1);
     if onto.trim().is_empty() || onto.trim().chars().any(|ch| ch.is_whitespace()) {
         return fail(id, INVALID_BRANCH, json!({}));
@@ -258,9 +234,6 @@ pub async fn git_checkout_rebase(id: u64, args: &[Value]) -> ServerFrame {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, SSH_ERROR, json!({}));
-    }
     let branch = arg_str(args, 1).trim().to_string();
     if branch.is_empty() || branch.chars().any(|ch| ch.is_whitespace()) {
         return fail(id, INVALID_BRANCH, json!({}));
