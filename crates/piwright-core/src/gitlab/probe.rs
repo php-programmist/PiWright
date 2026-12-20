@@ -10,7 +10,7 @@ use crate::pi::shell::bash_command;
 use crate::pi::wsl::build_wsl_spawn_args;
 use crate::settings;
 
-use super::service::{glab_json_format_unsupported, glab_program, is_repo_rel, ssh_refusal, GLAB_NO_SSH};
+use super::service::{glab_json_format_unsupported, glab_program, is_repo_rel, run, ssh_refusal};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 const OUTPUT_LIMIT: usize = 256 * 1024;
@@ -146,14 +146,18 @@ pub async fn probe(args: &[Value]) -> Value {
 }
 
 async fn run_probe(project: Option<&Project>) -> Value {
-    match project.map(|project| project.kind.as_str()) {
+    let kind = project.map(|project| project.kind.as_str());
+    match kind {
         None | Some("native") | Some("wsl") => {}
         Some("ssh") => {
-            return error_value(project.and_then(ssh_refusal).unwrap_or(GLAB_NO_SSH));
+            let project = project.unwrap();
+            if let Some(error) = ssh_refusal(project) {
+                return error_value(error);
+            }
         }
         Some(_) => return error_value(GLAB_BAD_PROJECT),
     }
-    let os = match project.map(|project| project.kind.as_str()) {
+    let os = match kind {
         Some("wsl") => "linux",
         _ => crate::rpc::platform(),
     };
@@ -200,6 +204,20 @@ async fn run_glab(project: Option<&Project>, args: &[&str]) -> ProbeRun {
                         failed: if not_found { None } else { Some(error.to_string()) },
                     }
                 }
+            }
+        }
+        Some("ssh") => {
+            let project = project.unwrap();
+            let owned: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            let result = run(project, None, &owned, TIMEOUT).await;
+            let timed_out = result.stderr.contains("timed out after");
+            ProbeRun {
+                code: result.code,
+                stdout: cap(result.stdout),
+                stderr: cap(result.stderr),
+                not_found: result.code == 127,
+                timed_out,
+                failed: None,
             }
         }
         _ => {

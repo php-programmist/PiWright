@@ -10,7 +10,7 @@ use tokio::process::Command;
 
 use crate::deploy::{lookup_server, resolve_auth};
 use crate::pi::shell::{bash_command, shell_quote};
-use crate::pi::ssh::{ssh_exec_buffered, SshServer};
+use crate::pi::ssh::{ssh_exec_buffered, ssh_exec_raw, Auth, SshServer};
 use crate::pi::wsl::{build_wsl_spawn_args, parse_wsl_distros};
 use crate::rpc::frames::ServerFrame;
 use crate::settings;
@@ -387,7 +387,7 @@ async fn wait_child(child: tokio::process::Child, args: &[&str], timeout: Durati
     }
 }
 
-async fn run_ssh(
+pub(crate) async fn run_ssh(
     project: &Project,
     program: &str,
     args: &[&str],
@@ -424,7 +424,7 @@ async fn run_ssh(
     }
 }
 
-async fn ssh_run(server_id: Option<&str>, command: &str, stdin: &[u8]) -> Result<ExecResult, String> {
+fn ssh_parts(server_id: Option<&str>) -> Result<(SshServer, Auth, PathBuf), String> {
     let id = server_id
         .map(str::trim)
         .filter(|id| !id.is_empty())
@@ -438,7 +438,21 @@ async fn ssh_run(server_id: Option<&str>, command: &str, stdin: &[u8]) -> Result
         user: cfg.user.clone(),
     };
     let known_hosts = crate::window_state::user_data_dir().join("ssh-known-hosts.json");
+    Ok((server, auth, known_hosts))
+}
+
+async fn ssh_run(server_id: Option<&str>, command: &str, stdin: &[u8]) -> Result<ExecResult, String> {
+    let (server, auth, known_hosts) = ssh_parts(server_id)?;
     ssh_exec_buffered(&server, auth, &known_hosts, command, stdin).await
+}
+
+pub(crate) async fn ssh_exec_bytes(
+    server_id: Option<&str>,
+    command: &str,
+    stdin: &[u8],
+) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+    let (server, auth, known_hosts) = ssh_parts(server_id)?;
+    ssh_exec_raw(&server, auth, &known_hosts, command, stdin).await
 }
 
 fn ssh_posix(dir: &str) -> String {

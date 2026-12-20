@@ -394,13 +394,13 @@ pub async fn ssh_exec_stdio(
     })
 }
 
-pub async fn ssh_exec_buffered(
+pub async fn ssh_exec_raw(
     server: &SshServer,
     auth: Auth,
     known_hosts_path: &Path,
     command: &str,
     stdin: &[u8],
-) -> Result<ExecResult, String> {
+) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
     let handle = connect_and_auth(server, auth, known_hosts_path).await?;
     let mut channel = handle
         .channel_open_session()
@@ -433,8 +433,19 @@ pub async fn ssh_exec_buffered(
             _ => {}
         }
     }
+    Ok((code.map(|value| value as i32).unwrap_or(-1), stdout, stderr))
+}
+
+pub async fn ssh_exec_buffered(
+    server: &SshServer,
+    auth: Auth,
+    known_hosts_path: &Path,
+    command: &str,
+    stdin: &[u8],
+) -> Result<ExecResult, String> {
+    let (code, stdout, stderr) = ssh_exec_raw(server, auth, known_hosts_path, command, stdin).await?;
     Ok(ExecResult {
-        code: code.map(|value| value as i32).unwrap_or(-1),
+        code,
         stdout: String::from_utf8_lossy(&stdout).into_owned(),
         stderr: String::from_utf8_lossy(&stderr).into_owned(),
     })

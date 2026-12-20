@@ -1,7 +1,10 @@
 use piwright_core::gitlab::invoke;
 use piwright_core::gitlab::parse;
 use piwright_core::gitlab::probe::{glab_auth_ok, glab_missing_lines};
-use piwright_core::gitlab::service::{is_repo_rel, GLAB_NO_SSH, SSH_GLAB_NOT_PORTED};
+use piwright_core::git::exec::{set_ssh_exec_override, ExecResult, SshExecHook, SshExecRequest};
+use piwright_core::gitlab::service::{is_repo_rel, set_ssh_bytes_override, GLAB_NO_SSH};
+use piwright_core::shell::ShellHost;
+use std::sync::{Arc, Mutex};
 
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -21,6 +24,42 @@ impl EnvVar {
 impl Drop for EnvVar {
     fn drop(&mut self) {
         std::env::remove_var(self.0);
+    }
+}
+
+struct GitHookGuard;
+
+impl Drop for GitHookGuard {
+    fn drop(&mut self) {
+        set_ssh_exec_override(None);
+    }
+}
+
+struct BytesHookGuard;
+
+impl Drop for BytesHookGuard {
+    fn drop(&mut self) {
+        set_ssh_bytes_override(None);
+    }
+}
+
+struct DirShell(String);
+
+impl ShellHost for DirShell {
+    fn choose_directory(&self) -> Result<Option<String>, String> {
+        Ok(Some(self.0.clone()))
+    }
+    fn choose_open_file(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn save_file(&self, _default_name: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    fn open_external(&self, _url: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn reveal(&self, _path: &str) -> Result<(), String> {
+        Ok(())
     }
 }
 use piwright_core::rpc::frames::{ClientFrame, ServerFrame};
@@ -386,21 +425,92 @@ async fn unknown_channel_is_not_ported() {
 }
 
 #[tokio::test]
-async fn configured_ssh_server_is_explicitly_not_ported() {
+async fn configured_ssh_server_runs_glab_on_host() {
     let _lock = env_lock();
     let dir = std::env::temp_dir().join(format!("pwr-gitlab-ssh-known-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("dir");
     std::fs::write(dir.join("settings.json"), r#"{"sshServers":[{"id":"s"}]}"#).expect("settings");
     let _user = EnvVar::set("PIWRIGHT_RUST_USER_DATA", &dir);
-    let (ok, value, error) = result(
-        invoke(&frame("gitlab:mr-list", json!([{"kind": "ssh", "serverId": "s", "dir": "/tmp/p"}])), empty_shell()).await,
-    );
+    let missing = std::env::temp_dir().join(format!("pwr-no-glab-ssh-{}", std::process::id()));
+    let _bin = EnvVar::set("PIWRIGHT_GLAB_BIN", &missing);
+    let args = json!([{"kind": "ssh", "serverId": "s", "dir": "/tmp/p"}, 4, null]);
+    let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let hook_seen = Arc::clone(&seen);
+    let hook: SshExecHook = Arc::new(move |request: SshExecRequest| {
+        let seen = Arc::clone(&hook_seen);
+        Box::pin(async move {
+            seen.lock().unwrap().push(request.argv.first().cloned().unwrap_or_default());
+            ExecResult { code: 7, stdout: "OUT".to_string(), stderr: "ERR".to_string() }
+        })
+    });
+    set_ssh_exec_override(Some(hook));
+    let _guard = GitHookGuard;
+    let (ok, value, error) = result(invoke(&frame("gitlab:ci-retry", args), empty_shell()).await);
     assert!(ok);
     assert_eq!(error, None);
     let value = value.expect("value");
     assert_eq!(value["ok"], json!(false));
-    assert_eq!(value["error"], json!(SSH_GLAB_NOT_PORTED));
+    assert_eq!(value["error"], json!("ERR"));
+    assert_eq!(value["stdout"], json!("OUT"));
+    assert_eq!(value["stderr"], json!("ERR"));
+    assert!(!value.to_string().contains("SSH glab is not ported"));
+    assert_eq!(*seen.lock().unwrap(), vec!["glab".to_string()]);
+}
+
+#[tokio::test]
+async fn ssh_artifacts_keep_raw_bytes_and_clean_failures() {
+    let _lock = env_lock();
+    let dir = std::env::temp_dir().join(format!("pwr-gitlab-ssh-artifacts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(dir.join("settings.json"), r#"{"sshServers":[{"id":"s"}]}"#).expect("settings");
+    let _user = EnvVar::set("PIWRIGHT_RUST_USER_DATA", &dir);
+    let shell: piwright_core::gitlab::ShellSlot =
+        Arc::new(std::sync::RwLock::new(Some(Arc::new(DirShell(dir.to_string_lossy().into_owned())))));
+    let text_hook: SshExecHook = Arc::new(|request: SshExecRequest| {
+        Box::pin(async move {
+            if request.argv.iter().any(|arg| arg == "ci") && request.argv.iter().any(|arg| arg == "get") {
+                return ExecResult {
+                    code: 0,
+                    stdout: r#"{"id":5,"status":"success","web_url":"https://gitlab.example/group/proj/-/pipelines/5","jobs":[]}"#.to_string(),
+                    stderr: String::new(),
+                };
+            }
+            ExecResult { code: 1, stdout: String::new(), stderr: String::new() }
+        })
+    });
+    set_ssh_exec_override(Some(text_hook));
+    let _text_guard = GitHookGuard;
+    let project = json!({"kind": "ssh", "serverId": "s", "dir": "/tmp/p"});
+    let args = json!([project, 5, 9, null]);
+    let ok_bytes: piwright_core::gitlab::service::SshBytesHook = Arc::new(|_request: SshExecRequest| {
+        Box::pin(async move { (0, vec![0x50u8, 0x4b, 0x03, 0x04, 0xff, 0xfe], String::new()) })
+    });
+    set_ssh_bytes_override(Some(ok_bytes));
+    let _bytes_guard = BytesHookGuard;
+    let dest = dir.join("job-9-artifacts.zip");
+    let (ok, value, error) = result(invoke(&frame("gitlab:ci-artifacts", args.clone()), shell.clone()).await);
+    assert!(ok);
+    assert_eq!(error, None);
+    let value = value.expect("value");
+    assert_eq!(value["ok"], json!(true), "{value}");
+    assert_eq!(value["canceled"], json!(false));
+    assert_eq!(value["path"], json!(dest.to_string_lossy()));
+    assert_eq!(std::fs::read(&dest).expect("zip bytes"), vec![0x50, 0x4b, 0x03, 0x04, 0xff, 0xfe]);
+    let fail_bytes: piwright_core::gitlab::service::SshBytesHook = Arc::new(|_request: SshExecRequest| {
+        Box::pin(async move { (2, Vec::new(), "nope".to_string()) })
+    });
+    set_ssh_bytes_override(Some(fail_bytes));
+    let (ok, value, error) = result(invoke(&frame("gitlab:ci-artifacts", args), shell).await);
+    assert!(ok);
+    assert_eq!(error, None);
+    let value = value.expect("value");
+    assert_eq!(value["ok"], json!(false));
+    assert_eq!(value["canceled"], json!(false));
+    assert_eq!(value["path"], json!(Value::Null));
+    assert!(value["error"].as_str().unwrap_or_default().contains("nope"), "{value}");
+    assert!(!dest.exists());
 }
 
 #[tokio::test]

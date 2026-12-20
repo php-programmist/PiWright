@@ -1,11 +1,17 @@
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
 use tokio::process::Command;
 
-use crate::git::exec::{wsl_cwd_for, wsl_distro, ExecResult, Project, NO_WSL_DISTRO};
+use crate::git::exec::{
+    run_ssh, ssh_exec_bytes, ssh_exec_command, wsl_cwd_for, wsl_distro, ExecResult, Project, SshExecRequest,
+    NO_WSL_DISTRO,
+};
 use crate::pi::shell::bash_command;
 use crate::pi::wsl::build_wsl_spawn_args;
 
@@ -17,8 +23,24 @@ use super::probe::glab_auth_hosts;
 pub const GLAB_TIMEOUT: Duration = Duration::from_secs(30);
 pub const ARTIFACT_TIMEOUT: Duration = Duration::from_secs(300);
 pub const GLAB_NO_SSH: &str = "SSH server for this project is missing. Check settings.";
-pub const SSH_GLAB_NOT_PORTED: &str = "SSH glab is not ported";
 pub const INVALID_REPOSITORY: &str = "Invalid repository.";
+
+pub type SshBytesHook =
+    Arc<dyn Fn(SshExecRequest) -> Pin<Box<dyn Future<Output = (i32, Vec<u8>, String)> + Send>> + Send + Sync>;
+
+static SSH_BYTES_OVERRIDE: OnceLock<Mutex<Option<SshBytesHook>>> = OnceLock::new();
+
+fn ssh_bytes_override_slot() -> &'static Mutex<Option<SshBytesHook>> {
+    SSH_BYTES_OVERRIDE.get_or_init(|| Mutex::new(None))
+}
+
+pub fn set_ssh_bytes_override(hook: Option<SshBytesHook>) {
+    *ssh_bytes_override_slot().lock().expect("ssh bytes override lock") = hook;
+}
+
+fn ssh_bytes_override() -> Option<SshBytesHook> {
+    ssh_bytes_override_slot().lock().expect("ssh bytes override lock").clone()
+}
 
 pub struct GlabJson {
     pub ok: bool,
@@ -162,6 +184,10 @@ pub async fn run(project: &Project, repo: Option<&str>, args: &[String], timeout
     if let Some(error) = ssh_refusal(project) {
         return ExecResult { code: -1, stdout: String::new(), stderr: error.to_string() };
     }
+    if project.kind == "ssh" {
+        let owned: Vec<&str> = args.iter().map(String::as_str).collect();
+        return run_ssh(project, "glab", &owned, timeout, Some(&cwd), &[]).await;
+    }
     spawn_and_wait(project, args, &cwd, timeout).await
 }
 
@@ -183,7 +209,11 @@ pub fn ssh_refusal(project: &Project) -> Option<&'static str> {
     let found = settings.get("sshServers").and_then(Value::as_array).is_some_and(|list| {
         list.iter().any(|row| row.get("id").and_then(Value::as_str) == Some(id))
     });
-    Some(if found { SSH_GLAB_NOT_PORTED } else { GLAB_NO_SSH })
+    if found {
+        None
+    } else {
+        Some(GLAB_NO_SSH)
+    }
 }
 
 pub async fn run_json(project: &Project, repo: Option<&str>, args: &[String], timeout: Duration) -> GlabJson {
@@ -238,6 +268,9 @@ pub async fn run_to_file(project: &Project, repo: Option<&str>, args: &[String],
     };
     if let Some(error) = ssh_refusal(project) {
         return ExecResult { code: -1, stdout: String::new(), stderr: error.to_string() };
+    }
+    if project.kind == "ssh" {
+        return run_ssh_to_file(project, &cwd, args, dest, timeout).await;
     }
     let mut file = match tokio::fs::File::create(dest).await {
         Ok(file) => tokio::io::BufWriter::new(file),
@@ -300,6 +333,52 @@ pub async fn run_to_file(project: &Project, repo: Option<&str>, args: &[String],
             }
         }
     }
+}
+
+async fn run_ssh_to_file(project: &Project, cwd: &Path, args: &[String], dest: &Path, timeout: Duration) -> ExecResult {
+    let mut argv = vec!["glab".to_string()];
+    argv.extend(args.iter().cloned());
+    let request = SshExecRequest {
+        cwd: cwd.to_string_lossy().replace('\\', "/"),
+        argv,
+        env: Vec::new(),
+        stdin: Vec::new(),
+    };
+    let outcome = async {
+        if let Some(hook) = ssh_bytes_override() {
+            return Ok(hook(request).await);
+        }
+        match ssh_exec_bytes(project.server_id.as_deref(), &ssh_exec_command(&request), &request.stdin).await {
+            Ok((code, stdout, stderr)) => Ok((code, stdout, String::from_utf8_lossy(&stderr).into_owned())),
+            Err(error) => Err(error),
+        }
+    };
+    let (code, stdout, stderr) = match tokio::time::timeout(timeout, outcome).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(error)) => return ExecResult { code: -1, stdout: String::new(), stderr: error },
+        Err(_) => {
+            drop(std::fs::remove_file(dest));
+            return ExecResult {
+                code: -1,
+                stdout: String::new(),
+                stderr: format!("glab timed out after {}s", timeout.as_secs()),
+            };
+        }
+    };
+    if code != 0 {
+        drop(std::fs::remove_file(dest));
+        return ExecResult { code, stdout: String::new(), stderr };
+    }
+    if let Err(error) = tokio::fs::write(dest, &stdout).await {
+        drop(std::fs::remove_file(dest));
+        let stderr = if stderr.trim().is_empty() {
+            error.to_string()
+        } else {
+            format!("{stderr}\n{error}")
+        };
+        return ExecResult { code: -1, stdout: String::new(), stderr };
+    }
+    ExecResult { code: 0, stdout: String::new(), stderr }
 }
 
 fn spawn_child(project: &Project, args: &[String], cwd: &Path) -> Result<tokio::process::Child, std::io::Error> {
