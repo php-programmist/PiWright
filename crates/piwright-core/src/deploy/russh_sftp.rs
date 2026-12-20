@@ -2,12 +2,13 @@ use std::time::SystemTime;
 
 use russh::client;
 use russh_sftp::client::SftpSession;
+use russh_sftp::protocol::FileAttributes;
 
 use crate::files::{RemoteEntry, RemoteFs, RemoteMeta, RemoteBoxFuture};
 use crate::pi::ssh::{connect_and_auth, Auth, HostKeyHandler, SshServer};
 use crate::window_state::user_data_dir;
 
-use super::service::SftpOps;
+use super::service::{epoch_millis, RemoteDirEntry, RemoteStat, SftpOps};
 
 pub struct RusshSftp {
     _handle: client::Handle<HostKeyHandler>,
@@ -63,6 +64,60 @@ impl SftpOps for RusshSftp {
 
     async fn remove(&mut self, path: &str) -> Result<(), String> {
         self.session.remove_file(path).await.map_err(|error| error.to_string())
+    }
+
+    async fn remove_tree(&mut self, path: &str) -> Result<(), String> {
+        remove_tree(&self.session, path).await
+    }
+
+    async fn list_dir(&mut self, path: &str) -> Result<Vec<(String, bool)>, String> {
+        let entries = self.session.read_dir(path).await.map_err(|error| error.to_string())?;
+        Ok(entries
+            .map(|entry| (entry.file_name().to_string(), entry.file_type().is_dir()))
+            .collect())
+    }
+
+    async fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String> {
+        self.session.read(path).await.map_err(|error| error.to_string())
+    }
+
+    async fn file_size(&mut self, path: &str) -> Result<u64, String> {
+        let meta = self.session.metadata(path).await.map_err(|error| error.to_string())?;
+        Ok(meta.len())
+    }
+
+    async fn chmod(&mut self, path: &str, mode: u32) -> Result<(), String> {
+        let attrs = FileAttributes { permissions: Some(mode), ..FileAttributes::default() };
+        self.session.set_metadata(path, attrs).await.map_err(|error| error.to_string())
+    }
+
+    async fn stat(&mut self, path: &str) -> Result<RemoteStat, String> {
+        let meta = self.session.metadata(path).await.map_err(|error| error.to_string())?;
+        Ok(RemoteStat {
+            is_dir: meta.is_dir(),
+            size: meta.len(),
+            mtime_ms: epoch_millis(meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)),
+        })
+    }
+
+    async fn read_dir_meta(&mut self, path: &str) -> Result<Vec<RemoteDirEntry>, String> {
+        let entries = self.session.read_dir(path).await.map_err(|error| error.to_string())?;
+        let mut out = Vec::new();
+        for entry in entries {
+            let meta = entry.metadata();
+            out.push(RemoteDirEntry {
+                name: entry.file_name().to_string(),
+                is_dir: entry.file_type().is_dir(),
+                is_symlink: entry.file_type().is_symlink(),
+                size: meta.len(),
+                mtime_ms: epoch_millis(meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)),
+            });
+        }
+        Ok(out)
+    }
+
+    async fn canonicalize(&mut self, path: &str) -> Result<String, String> {
+        self.session.canonicalize(path).await.map(|path| path.to_string()).map_err(|error| error.to_string())
     }
 }
 

@@ -108,6 +108,11 @@ impl RpcServer {
             remote::spawn(conn.clone())
         };
         runtime.spawn(accept_loop(listener, conn, secret.clone(), remote.clone()));
+        {
+            let _guard = runtime.enter();
+            crate::deploy::watch::init(events.clone());
+            crate::deploy::watch::reconcile();
+        }
         Ok(Self {
             runtime,
             local_addr,
@@ -169,6 +174,12 @@ impl RpcServer {
 
     pub fn emit(&self, channel: &str, value: Value) {
         let _ = self.events.send(ServerFrame::Event { channel: channel.to_string(), value });
+    }
+}
+
+impl Drop for RpcServer {
+    fn drop(&mut self) {
+        crate::deploy::watch::shutdown();
     }
 }
 
@@ -848,6 +859,7 @@ fn settings_set(id: u64, args: &[Value], remote: &RemoteHub) -> ServerFrame {
         Some(patch) => match settings::set(patch) {
             Ok(merged) => {
                 remote.sync();
+                crate::deploy::watch::reconcile();
                 value_result(id, merged)
             }
             Err(error) => ServerFrame::Result {

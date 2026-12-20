@@ -329,7 +329,7 @@ async fn collect_changes(project: &Project, checkout: bool) -> Result<Vec<Change
     Ok(changes)
 }
 
-fn project_label(project: &Value) -> String {
+pub(super) fn project_label(project: &Value) -> String {
     if let Some(name) = project.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()) {
         return name.to_string();
     }

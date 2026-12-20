@@ -1,18 +1,51 @@
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde_json::{json, Value};
 
 use crate::pi::ssh::{Auth, SshServer};
 use crate::rpc::frames::{ClientFrame, ServerFrame};
 
-use super::{upload_remote, Mapping, TargetPlan};
+use super::{is_deploy_excluded, map_deploy_path, upload_remote, Mapping, TargetPlan};
+
+#[derive(Clone, Copy)]
+pub struct RemoteStat {
+    pub is_dir: bool,
+    pub size: u64,
+    pub mtime_ms: u64,
+}
+
+#[derive(Clone)]
+pub struct RemoteDirEntry {
+    pub name: String,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub size: u64,
+    pub mtime_ms: u64,
+}
+
+#[derive(Clone, Copy)]
+struct WalkEntry {
+    is_dir: bool,
+    size: u64,
+    mtime_ms: u64,
+}
 
 pub trait SftpOps {
     async fn is_dir(&mut self, path: &str) -> Result<bool, String>;
     async fn mkdir_p(&mut self, path: &str) -> Result<(), String>;
     async fn put(&mut self, path: &str, bytes: &[u8]) -> Result<(), String>;
     async fn remove(&mut self, path: &str) -> Result<(), String>;
+    async fn remove_tree(&mut self, path: &str) -> Result<(), String>;
+    async fn list_dir(&mut self, path: &str) -> Result<Vec<(String, bool)>, String>;
+    async fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String>;
+    async fn file_size(&mut self, path: &str) -> Result<u64, String>;
+    async fn chmod(&mut self, path: &str, mode: u32) -> Result<(), String>;
+    async fn stat(&mut self, path: &str) -> Result<RemoteStat, String>;
+    async fn read_dir_meta(&mut self, path: &str) -> Result<Vec<RemoteDirEntry>, String>;
+    async fn canonicalize(&mut self, path: &str) -> Result<String, String>;
 }
 
 pub struct ServerCfg {
@@ -162,6 +195,11 @@ where
         "deploy:sync-status" | "deploy:sync-checkout" => {
             super::sync::sync_project(frame, settings, secret, connect, events).await
         }
+        "deploy:list-dir" => deploy_list_dir(frame.id, &frame.args, settings, secret, connect).await,
+        "deploy:read-file" => deploy_read_file(frame.id, &frame.args, settings, secret, connect).await,
+        "deploy:chmod" => deploy_chmod(frame.id, &frame.args, settings, secret, connect).await,
+        "deploy:compare" => deploy_compare(frame.id, &frame.args, settings, secret, connect).await,
+        "deploy:sync-apply" => super::apply::apply(frame.id, &frame.args, settings, secret, connect, events).await,
         _ => not_ported(frame.id),
     }
 }
@@ -310,7 +348,494 @@ where
     }
 }
 
-async fn open_target<F, Fut, S, Sec>(
+pub(super) fn target_entry(value: &Value) -> Option<()> {
+    if !value.is_object() {
+        return None;
+    }
+    if value.get("id").and_then(Value::as_str).is_none() {
+        return None;
+    }
+    if value.get("serverId").and_then(Value::as_str).is_none_or(|id| id.is_empty()) {
+        return None;
+    }
+    if value.get("name").and_then(Value::as_str).is_none() {
+        return None;
+    }
+    if !matches!(value.get("deployMode").and_then(Value::as_str), Some("off") | Some("save") | Some("auto")) {
+        return None;
+    }
+    if !matches!(value.get("watchMode").and_then(Value::as_str), Some("watcher") | Some("events")) {
+        return None;
+    }
+    if value.get("deleteRemote").and_then(Value::as_bool).is_none() {
+        return None;
+    }
+    let mappings = value.get("mappings").and_then(Value::as_array)?;
+    if mappings.is_empty() {
+        return None;
+    }
+    for mapping in mappings {
+        mapping.get("local").and_then(Value::as_str)?;
+        let remote = mapping.get("remote").and_then(Value::as_str)?;
+        if !remote.starts_with('/') {
+            return None;
+        }
+    }
+    if let Some(exclusions) = value.get("exclusions") {
+        let items = exclusions.as_array()?;
+        if !items.iter().all(|item| item.as_str().is_some()) {
+            return None;
+        }
+    }
+    Some(())
+}
+
+const MAX_EDIT_BYTES: u64 = 2 * 1024 * 1024;
+const COMPARE_IGNORED: [&str; 3] = [".git", "node_modules", ".piwright"];
+const MAX_COMPARE_ENTRIES: usize = 20000;
+const MAX_COMPARE_CONTENT_BYTES: u64 = 5 * 1024 * 1024;
+
+pub(super) fn epoch_millis(time: SystemTime) -> u64 {
+    time.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+fn local_mtime(meta: &std::fs::Metadata) -> u64 {
+    meta.modified().ok().map(epoch_millis).unwrap_or(0)
+}
+
+pub(super) fn join_remote(dir: &str, name: &str) -> String {
+    if name.is_empty() {
+        return dir.to_string();
+    }
+    if dir.ends_with('/') { format!("{dir}{name}") } else { format!("{dir}/{name}") }
+}
+
+async fn deploy_list_dir<F, Fut, S, Sec>(
+    id: u64,
+    args: &[Value],
+    settings: &Value,
+    secret: Sec,
+    connect: F,
+) -> ServerFrame
+where
+    F: FnOnce(SshServer, Auth) -> Fut,
+    Fut: Future<Output = Result<S, String>>,
+    S: SftpOps,
+    Sec: Fn(&str, &str) -> Option<String>,
+{
+    let (Some(target), Some(path)) = (args.first(), args.get(1).and_then(Value::as_str)) else {
+        return list_dir_result(id, false, "Invalid deploy target", "", Vec::new());
+    };
+    if target_entry(target).is_none() {
+        return list_dir_result(id, false, "Invalid deploy target", "", Vec::new());
+    }
+    let Some(plan) = target_plan(target) else {
+        return list_dir_result(id, false, "Invalid deploy target", "", Vec::new());
+    };
+    if path.is_empty() || !remote_allowed(&plan.mappings, path) {
+        return list_dir_result(id, false, "Path is outside deploy mappings", path, Vec::new());
+    }
+    let mut sftp = match open_target(target, settings, secret, connect).await {
+        Ok(sftp) => sftp,
+        Err(error) => return list_dir_result(id, false, &error, path, Vec::new()),
+    };
+    match sftp.list_dir(path).await {
+        Ok(entries) => {
+            let mut sorted = entries;
+            sorted.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            let items: Vec<Value> = sorted
+                .into_iter()
+                .map(|(name, is_dir)| json!({ "name": name, "isDir": is_dir }))
+                .collect();
+            value_frame(id, json!({ "ok": true, "error": null, "path": path, "entries": items }))
+        }
+        Err(error) => list_dir_result(id, false, &error, path, Vec::new()),
+    }
+}
+
+async fn deploy_read_file<F, Fut, S, Sec>(
+    id: u64,
+    args: &[Value],
+    settings: &Value,
+    secret: Sec,
+    connect: F,
+) -> ServerFrame
+where
+    F: FnOnce(SshServer, Auth) -> Fut,
+    Fut: Future<Output = Result<S, String>>,
+    S: SftpOps,
+    Sec: Fn(&str, &str) -> Option<String>,
+{
+    let (Some(target), Some(path)) = (args.first(), args.get(1).and_then(Value::as_str)) else {
+        return read_file_result(id, false, "Invalid deploy target", "");
+    };
+    if target_entry(target).is_none() {
+        return read_file_result(id, false, "Invalid deploy target", "");
+    }
+    let Some(plan) = target_plan(target) else {
+        return read_file_result(id, false, "Invalid deploy target", "");
+    };
+    if path.is_empty() || !remote_allowed(&plan.mappings, path) {
+        return read_file_result(id, false, "Path is outside deploy mappings", "");
+    }
+    let mut sftp = match open_target(target, settings, secret, connect).await {
+        Ok(sftp) => sftp,
+        Err(error) => return read_file_result(id, false, &error, ""),
+    };
+    if sftp.is_dir(path).await.unwrap_or(false) {
+        return read_file_result(id, false, "Not a regular file", "");
+    }
+    if sftp.file_size(path).await.unwrap_or(0) > MAX_EDIT_BYTES {
+        return read_file_result(id, false, "File is too large to edit", "");
+    }
+    let bytes = match sftp.read_file(path).await {
+        Ok(bytes) => bytes,
+        Err(error) => return read_file_result(id, false, &error, ""),
+    };
+    if bytes.contains(&0) {
+        return read_file_result(id, false, "Binary file cannot be edited", "");
+    }
+    value_frame(id, json!({ "ok": true, "error": null, "content": String::from_utf8_lossy(&bytes) }))
+}
+
+async fn deploy_chmod<F, Fut, S, Sec>(
+    id: u64,
+    args: &[Value],
+    settings: &Value,
+    secret: Sec,
+    connect: F,
+) -> ServerFrame
+where
+    F: FnOnce(SshServer, Auth) -> Fut,
+    Fut: Future<Output = Result<S, String>>,
+    S: SftpOps,
+    Sec: Fn(&str, &str) -> Option<String>,
+{
+    let (Some(target), Some(path)) = (args.first(), args.get(1).and_then(Value::as_str)) else {
+        return bare_result(id, false, "Invalid deploy target");
+    };
+    let Some(mode) = args.get(2).and_then(Value::as_f64) else {
+        return bare_result(id, false, "Invalid deploy target");
+    };
+    if target_entry(target).is_none() {
+        return bare_result(id, false, "Invalid deploy target");
+    }
+    let Some(plan) = target_plan(target) else {
+        return bare_result(id, false, "Invalid deploy target");
+    };
+    if path.is_empty() || !remote_allowed(&plan.mappings, path) {
+        return bare_result(id, false, "Path is outside deploy mappings");
+    }
+    let mut sftp = match open_target(target, settings, secret, connect).await {
+        Ok(sftp) => sftp,
+        Err(error) => return bare_result(id, false, &error),
+    };
+    match sftp.chmod(path, mode as u32).await {
+        Ok(()) => bare_result(id, true, ""),
+        Err(error) => bare_result(id, false, &error),
+    }
+}
+
+async fn deploy_compare<F, Fut, S, Sec>(
+    id: u64,
+    args: &[Value],
+    settings: &Value,
+    secret: Sec,
+    connect: F,
+) -> ServerFrame
+where
+    F: FnOnce(SshServer, Auth) -> Fut,
+    Fut: Future<Output = Result<S, String>>,
+    S: SftpOps,
+    Sec: Fn(&str, &str) -> Option<String>,
+{
+    let (Some(project), Some(target), Some(rel_path)) = (
+        args.first(),
+        args.get(1),
+        args.get(2).and_then(Value::as_str),
+    ) else {
+        return compare_result(id, false, "Invalid deploy target", "", "", Vec::new());
+    };
+    if !project.is_object() || target_entry(target).is_none() {
+        return compare_result(id, false, "Invalid deploy target", "", "", Vec::new());
+    }
+    let mappings: Vec<Mapping> = target
+        .get("mappings")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let local = item.get("local").and_then(Value::as_str)?;
+                    let remote = item.get("remote").and_then(Value::as_str)?;
+                    Some(Mapping { local: local.to_string(), remote: remote.to_string() })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let exclusions: Option<Vec<String>> = target
+        .get("exclusions")
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect());
+    let Some(remote_root) = map_deploy_path(&mappings, rel_path) else {
+        return compare_result(id, false, "Path is outside deploy mappings", rel_path, "", Vec::new());
+    };
+    if is_deploy_excluded(exclusions.as_deref(), rel_path) {
+        return compare_result(id, false, "Path is excluded from sync", rel_path, "", Vec::new());
+    }
+    let dir = project.get("dir").and_then(Value::as_str).unwrap_or("");
+    let abs_root = if rel_path.is_empty() {
+        Path::new(dir).to_path_buf()
+    } else {
+        match join_inside(Path::new(dir), rel_path) {
+            Ok(path) => path,
+            Err(_) => return compare_result(id, false, "Path is outside project directory", rel_path, "", Vec::new()),
+        }
+    };
+    let mut sftp = match open_target(target, settings, secret, connect).await {
+        Ok(sftp) => sftp,
+        Err(error) => return compare_result(id, false, &error, rel_path, "", Vec::new()),
+    };
+    let local_st = match std::fs::metadata(&abs_root) {
+        Ok(meta) => meta,
+        Err(error) => return compare_result(id, false, &error.to_string(), rel_path, "", Vec::new()),
+    };
+    let remote_st = match sftp.stat(&remote_root).await {
+        Ok(stat) => stat,
+        Err(_) => return compare_result(id, false, &format!("Remote folder not found: {remote_root}"), rel_path, "", Vec::new()),
+    };
+    if local_st.is_file() == remote_st.is_dir {
+        return compare_result(id, false, "Local and remote entries have different types (file vs folder)", rel_path, "", Vec::new());
+    }
+    let mut counter = 0usize;
+    let mut local_map: HashMap<String, WalkEntry> = HashMap::new();
+    let mut remote_map: HashMap<String, WalkEntry> = HashMap::new();
+    let mut visited: HashSet<String> = HashSet::new();
+    if local_st.is_file() {
+        local_map.insert(String::new(), WalkEntry { is_dir: false, size: local_st.len(), mtime_ms: local_mtime(&local_st) });
+        remote_map.insert(String::new(), WalkEntry { is_dir: false, size: remote_st.size, mtime_ms: remote_st.mtime_ms });
+    } else {
+        if let Ok(real) = std::fs::canonicalize(&abs_root) {
+            visited.insert(real.to_string_lossy().into_owned());
+        }
+        if let Ok(real) = sftp.canonicalize(&remote_root).await {
+            visited.insert(real);
+        }
+        if let Err(error) = walk_local(&abs_root, "", &mut local_map, &mut counter, &mut visited, exclusions.as_deref(), rel_path) {
+            return compare_result(id, false, &error, rel_path, "", Vec::new());
+        }
+        if counter > MAX_COMPARE_ENTRIES {
+            return compare_result(id, false, "Too many files to compare", rel_path, "", Vec::new());
+        }
+        if let Err(error) = walk_remote(&mut sftp, &remote_root, "", &mut remote_map, &mut counter, &mut visited, exclusions.as_deref(), rel_path).await {
+            return compare_result(id, false, &error, rel_path, "", Vec::new());
+        }
+        if counter > MAX_COMPARE_ENTRIES {
+            return compare_result(id, false, "Too many files to compare", rel_path, "", Vec::new());
+        }
+    }
+    let mut paths: Vec<String> = local_map.keys().cloned().collect();
+    paths.extend(remote_map.keys().cloned());
+    paths.sort();
+    paths.dedup();
+    let mut rows: Vec<Value> = Vec::new();
+    for path in &paths {
+        let local = local_map.get(path);
+        let remote = remote_map.get(path);
+        if local.is_some_and(|entry| entry.is_dir) || remote.is_some_and(|entry| entry.is_dir) {
+            continue;
+        }
+        let status = match (local, remote) {
+            (Some(_), Some(_)) => {
+                if files_equal(&abs_root, &remote_root, path, &mut sftp, local.unwrap(), remote.unwrap()).await {
+                    continue;
+                }
+                "differ"
+            }
+            (Some(_), None) => "local-only",
+            (None, Some(_)) => "remote-only",
+            (None, None) => continue,
+        };
+        let row_path = if rel_path.is_empty() {
+            path.clone()
+        } else if path.is_empty() {
+            rel_path.to_string()
+        } else {
+            format!("{rel_path}/{path}")
+        };
+        rows.push(json!({
+            "path": row_path,
+            "localSize": local.map(|entry| entry.size),
+            "localMtime": local.map(|entry| entry.mtime_ms),
+            "remoteSize": remote.map(|entry| entry.size),
+            "remoteMtime": remote.map(|entry| entry.mtime_ms),
+            "status": status,
+        }));
+    }
+    compare_result(id, true, "", rel_path, &remote_root, rows)
+}
+
+fn walk_local(
+    abs_root: &Path,
+    rel_prefix: &str,
+    out: &mut HashMap<String, WalkEntry>,
+    counter: &mut usize,
+    visited: &mut HashSet<String>,
+    exclusions: Option<&[String]>,
+    root_rel: &str,
+) -> Result<(), String> {
+    let mut stack: Vec<(PathBuf, String)> = vec![(abs_root.to_path_buf(), rel_prefix.to_string())];
+    while let Some((dir, prefix)) = stack.pop() {
+        let entries = std::fs::read_dir(&dir).map_err(|error| error.to_string())?;
+        for entry in entries {
+            let entry = entry.map_err(|error| error.to_string())?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if COMPARE_IGNORED.contains(&name.as_str()) {
+                continue;
+            }
+            let rel = if prefix.is_empty() { name.clone() } else { format!("{prefix}/{name}") };
+            let excluded_rel = if root_rel.is_empty() { rel.clone() } else { format!("{root_rel}/{rel}") };
+            if is_deploy_excluded(exclusions, &excluded_rel) {
+                continue;
+            }
+            *counter += 1;
+            if *counter > MAX_COMPARE_ENTRIES {
+                return Ok(());
+            }
+            let abs = dir.join(&name);
+            let link_meta = std::fs::symlink_metadata(&abs).map_err(|error| error.to_string())?;
+            if link_meta.is_symlink() {
+                let target_meta = match std::fs::metadata(&abs) {
+                    Ok(meta) => meta,
+                    Err(_) => continue,
+                };
+                if target_meta.is_dir() {
+                    let real = std::fs::canonicalize(&abs).map_err(|error| error.to_string())?;
+                    let real_str = real.to_string_lossy().into_owned();
+                    if visited.contains(&real_str) {
+                        continue;
+                    }
+                    visited.insert(real_str);
+                    out.insert(rel.clone(), WalkEntry { is_dir: true, size: 0, mtime_ms: 0 });
+                    stack.push((abs, rel.clone()));
+                } else {
+                    out.insert(rel, WalkEntry { is_dir: false, size: target_meta.len(), mtime_ms: local_mtime(&target_meta) });
+                }
+            } else if link_meta.is_dir() {
+                out.insert(rel.clone(), WalkEntry { is_dir: true, size: 0, mtime_ms: 0 });
+                stack.push((abs, rel.clone()));
+            } else {
+                out.insert(rel, WalkEntry { is_dir: false, size: link_meta.len(), mtime_ms: local_mtime(&link_meta) });
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn walk_remote<S: SftpOps>(
+    sftp: &mut S,
+    remote_root: &str,
+    rel_prefix: &str,
+    out: &mut HashMap<String, WalkEntry>,
+    counter: &mut usize,
+    visited: &mut HashSet<String>,
+    exclusions: Option<&[String]>,
+    root_rel: &str,
+) -> Result<(), String> {
+    let mut stack: Vec<(String, String)> = vec![(remote_root.to_string(), rel_prefix.to_string())];
+    while let Some((dir, prefix)) = stack.pop() {
+        let entries = sftp.read_dir_meta(&dir).await?;
+        for entry in entries {
+            if COMPARE_IGNORED.contains(&entry.name.as_str()) {
+                continue;
+            }
+            let rel = if prefix.is_empty() { entry.name.clone() } else { format!("{prefix}/{}", entry.name) };
+            let excluded_rel = if root_rel.is_empty() { rel.clone() } else { format!("{root_rel}/{rel}") };
+            if is_deploy_excluded(exclusions, &excluded_rel) {
+                continue;
+            }
+            *counter += 1;
+            if *counter > MAX_COMPARE_ENTRIES {
+                return Ok(());
+            }
+            let child = join_remote(&dir, &entry.name);
+            if entry.is_dir {
+                out.insert(rel.clone(), WalkEntry { is_dir: true, size: 0, mtime_ms: 0 });
+                stack.push((child, rel.clone()));
+            } else if entry.is_symlink {
+                let target = match sftp.stat(&child).await {
+                    Ok(stat) => stat,
+                    Err(_) => continue,
+                };
+                if target.is_dir {
+                    let real = match sftp.canonicalize(&child).await {
+                        Ok(real) => real,
+                        Err(_) => continue,
+                    };
+                    if visited.contains(&real) {
+                        continue;
+                    }
+                    visited.insert(real);
+                    out.insert(rel.clone(), WalkEntry { is_dir: true, size: 0, mtime_ms: 0 });
+                    stack.push((child, rel.clone()));
+                } else {
+                    out.insert(rel, WalkEntry { is_dir: false, size: target.size, mtime_ms: target.mtime_ms });
+                }
+            } else {
+                out.insert(rel, WalkEntry { is_dir: false, size: entry.size, mtime_ms: entry.mtime_ms });
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn files_equal<S: SftpOps>(
+    abs_root: &Path,
+    remote_root: &str,
+    rel: &str,
+    sftp: &mut S,
+    local: &WalkEntry,
+    remote: &WalkEntry,
+) -> bool {
+    if local.size != remote.size {
+        return false;
+    }
+    if local.size > MAX_COMPARE_CONTENT_BYTES {
+        return true;
+    }
+    let local_bytes = match std::fs::read(abs_root.join(rel)) {
+        Ok(bytes) => bytes,
+        Err(_) => return false,
+    };
+    let remote_bytes = match sftp.read_file(&join_remote(remote_root, rel)).await {
+        Ok(bytes) => bytes,
+        Err(_) => return false,
+    };
+    local_bytes == remote_bytes
+}
+
+fn compare_result(id: u64, ok: bool, error: &str, root_rel: &str, remote_root: &str, rows: Vec<Value>) -> ServerFrame {
+    let error = if ok { Value::Null } else { json!(error) };
+    value_frame(id, json!({
+        "ok": ok,
+        "error": error,
+        "rootRel": root_rel,
+        "remoteRoot": remote_root,
+        "rows": rows,
+    }))
+}
+
+fn list_dir_result(id: u64, ok: bool, error: &str, path: &str, entries: Vec<Value>) -> ServerFrame {
+    let error = if ok { Value::Null } else { json!(error) };
+    value_frame(id, json!({ "ok": ok, "error": error, "path": path, "entries": entries }))
+}
+
+fn read_file_result(id: u64, ok: bool, error: &str, content: &str) -> ServerFrame {
+    let error = if ok { Value::Null } else { json!(error) };
+    value_frame(id, json!({ "ok": ok, "error": error, "content": content }))
+}
+
+pub(super) async fn open_target<F, Fut, S, Sec>(
     target: &Value,
     settings: &Value,
     secret: Sec,
@@ -346,7 +871,7 @@ fn bare_result(id: u64, ok: bool, error: &str) -> ServerFrame {
     value_frame(id, json!({ "ok": ok, "error": error }))
 }
 
-fn value_frame(id: u64, value: Value) -> ServerFrame {
+pub(super) fn value_frame(id: u64, value: Value) -> ServerFrame {
     ServerFrame::Result {
         id,
         ok: true,
@@ -374,6 +899,12 @@ mod tests {
         dirs: Vec<String>,
         puts: Vec<(String, Vec<u8>)>,
         mkdirs: Vec<String>,
+        files: Vec<(String, Vec<u8>)>,
+        listing: Vec<(String, bool)>,
+        chmods: Arc<std::sync::Mutex<Vec<(String, u32)>>>,
+        stats: Vec<(String, RemoteStat)>,
+        dir_meta: Vec<(String, Vec<RemoteDirEntry>)>,
+        realpaths: Vec<(String, String)>,
     }
 
     impl SftpOps for Fake {
@@ -392,6 +923,66 @@ mod tests {
             self.mkdirs.push(format!("rm:{path}"));
             Ok(())
         }
+        async fn remove_tree(&mut self, path: &str) -> Result<(), String> {
+            self.mkdirs.push(format!("rm:{path}"));
+            Ok(())
+        }
+        async fn list_dir(&mut self, _path: &str) -> Result<Vec<(String, bool)>, String> {
+            Ok(self.listing.clone())
+        }
+        async fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String> {
+            self.files
+                .iter()
+                .find(|(name, _)| name == path)
+                .map(|(_, bytes)| bytes.clone())
+                .ok_or_else(|| format!("missing file: {path}"))
+        }
+        async fn file_size(&mut self, path: &str) -> Result<u64, String> {
+            self.files
+                .iter()
+                .find(|(name, _)| name == path)
+                .map(|(_, bytes)| bytes.len() as u64)
+                .ok_or_else(|| format!("missing file: {path}"))
+        }
+        async fn chmod(&mut self, path: &str, mode: u32) -> Result<(), String> {
+            self.chmods.lock().expect("chmod log").push((path.to_string(), mode));
+            Ok(())
+        }
+        async fn stat(&mut self, path: &str) -> Result<RemoteStat, String> {
+            self.stats
+                .iter()
+                .find(|(name, _)| name == path)
+                .map(|(_, stat)| *stat)
+                .ok_or_else(|| format!("missing stat: {path}"))
+        }
+        async fn read_dir_meta(&mut self, path: &str) -> Result<Vec<RemoteDirEntry>, String> {
+            self.dir_meta
+                .iter()
+                .find(|(name, _)| name == path)
+                .map(|(_, entries)| entries.clone())
+                .ok_or_else(|| format!("missing dir: {path}"))
+        }
+        async fn canonicalize(&mut self, path: &str) -> Result<String, String> {
+            self.realpaths
+                .iter()
+                .find(|(name, _)| name == path)
+                .map(|(_, real)| real.clone())
+                .ok_or_else(|| format!("missing realpath: {path}"))
+        }
+    }
+
+    fn empty_fake() -> Fake {
+        Fake {
+            dirs: vec![],
+            puts: vec![],
+            mkdirs: vec![],
+            files: vec![],
+            listing: vec![],
+            chmods: Arc::new(std::sync::Mutex::new(vec![])),
+            stats: vec![],
+            dir_meta: vec![],
+            realpaths: vec![],
+        }
     }
 
     fn password_settings() -> Value {
@@ -408,7 +999,12 @@ mod tests {
 
     fn target() -> Value {
         json!({
+            "id": "",
             "serverId": "s1",
+            "name": "t",
+            "deployMode": "off",
+            "watchMode": "watcher",
+            "deleteRemote": false,
             "mappings": [{ "local": "", "remote": "/var/www" }]
         })
     }
@@ -432,7 +1028,7 @@ mod tests {
 
     #[test]
     fn missing_remote_dir_is_a_folder_error() {
-        let mut fake = Fake { dirs: vec![], puts: vec![], mkdirs: vec![] };
+        let mut fake = empty_fake();
         let error = futures_executor_block(test_mappings(
             &mut fake,
             &[Mapping { local: String::new(), remote: "/var/www".to_string() }],
@@ -442,7 +1038,7 @@ mod tests {
 
     #[test]
     fn write_remote_makes_parent_then_puts_bytes() {
-        let mut fake = Fake { dirs: vec![], puts: vec![], mkdirs: vec![] };
+        let mut fake = empty_fake();
         futures_executor_block(write_remote(&mut fake, "/var/www/a.txt", b"hi")).unwrap();
         assert_eq!(fake.mkdirs, vec!["/var/www".to_string()]);
         assert_eq!(fake.puts, vec![("/var/www/a.txt".to_string(), b"hi".to_vec())]);
@@ -457,7 +1053,7 @@ mod tests {
             mappings: vec![Mapping { local: "src".to_string(), remote: "/s".to_string() }],
             exclusions: Some(vec!["src/skip".to_string()]),
         };
-        let mut fake = Fake { dirs: vec![], puts: vec![], mkdirs: vec![] };
+        let mut fake = empty_fake();
         let excluded = futures_executor_block(upload_mapped(&mut fake, &plan, "src/skip/a.txt", b"x"));
         assert_eq!(excluded, Err("Path is outside deploy mappings".to_string()));
         let unmapped = futures_executor_block(upload_mapped(&mut fake, &plan, "other/a.txt", b"x"));
@@ -478,7 +1074,7 @@ mod tests {
             |_id, _field| None,
             move |_server, _auth| {
                 calls2.fetch_add(1, Ordering::SeqCst);
-                async { Ok(Fake { dirs: vec!["/var/www".into()], puts: vec![], mkdirs: vec![] }) }
+                async { Ok(Fake { dirs: vec!["/var/www".into()], ..empty_fake() }) }
             },
             None,
         )
@@ -497,7 +1093,7 @@ mod tests {
             secret_password,
             move |_server, _auth| {
                 calls2.fetch_add(1, Ordering::SeqCst);
-                async { Ok(Fake { dirs: vec![], puts: vec![], mkdirs: vec![] }) }
+                async { Ok(empty_fake()) }
             },
             None,
         )
@@ -517,7 +1113,7 @@ mod tests {
             move |_server, auth| {
                 calls2.fetch_add(1, Ordering::SeqCst);
                 assert!(matches!(auth, Auth::Password(ref pw) if pw == "pw"));
-                async { Ok(Fake { dirs: vec!["/var/www".into()], puts: vec![], mkdirs: vec![] }) }
+                async { Ok(Fake { dirs: vec!["/var/www".into()], ..empty_fake() }) }
             },
             None,
         )
@@ -532,17 +1128,356 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_dir_stays_not_ported() {
+    async fn list_dir_returns_entries_dirs_first() {
         let reply = invoke_with(
-            &frame("deploy:list-dir", vec![]),
-            &json!({}),
-            |_id, _field| None,
-            |_server, _auth| async { Ok(Fake { dirs: vec![], puts: vec![], mkdirs: vec![] }) },
+            &frame("deploy:list-dir", vec![target(), json!("/var/www")]),
+            &password_settings(),
+            secret_password,
+            move |_server, _auth| {
+                async {
+                    Ok(Fake {
+                        listing: vec![
+                            ("b.txt".to_string(), false),
+                            ("sub".to_string(), true),
+                            ("a.txt".to_string(), false),
+                        ],
+                        ..empty_fake()
+                    })
+                }
+            },
             None,
         )
         .await;
         match reply {
-            ServerFrame::Result { ok: false, error: Some(error), .. } => assert_eq!(error, "not_ported"),
+            ServerFrame::Result { ok: true, value: Some(value), .. } => {
+                let entries = value.get("entries").and_then(Value::as_array).expect("entries");
+                assert_eq!(entries.len(), 3);
+                assert_eq!(entries[0].get("name").and_then(Value::as_str), Some("sub"));
+                assert_eq!(entries[0].get("isDir").and_then(Value::as_bool), Some(true));
+                assert_eq!(entries[1].get("name").and_then(Value::as_str), Some("a.txt"));
+                assert_eq!(entries[2].get("name").and_then(Value::as_str), Some("b.txt"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn list_dir_rejects_path_outside_mappings() {
+        let reply = invoke_with(
+            &frame("deploy:list-dir", vec![target(), json!("/other")]),
+            &password_settings(),
+            secret_password,
+            move |_server, _auth| async { Ok(empty_fake()) },
+            None,
+        )
+        .await;
+        assert_eq!(reply_error(&reply), "Path is outside deploy mappings");
+    }
+
+    #[tokio::test]
+    async fn read_file_returns_utf8_content() {
+        let reply = invoke_with(
+            &frame("deploy:read-file", vec![target(), json!("/var/www/a.txt")]),
+            &password_settings(),
+            secret_password,
+            move |_server, _auth| {
+                async {
+                    Ok(Fake {
+                        files: vec![("/var/www/a.txt".to_string(), b"hi".to_vec())],
+                        ..empty_fake()
+                    })
+                }
+            },
+            None,
+        )
+        .await;
+        match reply {
+            ServerFrame::Result { ok: true, value: Some(value), .. } => {
+                assert_eq!(value.get("content").and_then(Value::as_str), Some("hi"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn read_file_rejects_binary() {
+        let reply = invoke_with(
+            &frame("deploy:read-file", vec![target(), json!("/var/www/a.bin")]),
+            &password_settings(),
+            secret_password,
+            move |_server, _auth| {
+                async {
+                    Ok(Fake {
+                        files: vec![("/var/www/a.bin".to_string(), vec![0u8, 65])],
+                        ..empty_fake()
+                    })
+                }
+            },
+            None,
+        )
+        .await;
+        assert_eq!(reply_error(&reply), "Binary file cannot be edited");
+    }
+
+    #[tokio::test]
+    async fn chmod_passes_mode_through() {
+        let chmods = Arc::new(std::sync::Mutex::new(Vec::<(String, u32)>::new()));
+        let chmods2 = chmods.clone();
+        let reply = invoke_with(
+            &frame("deploy:chmod", vec![target(), json!("/var/www/a.txt"), json!(420)]),
+            &password_settings(),
+            secret_password,
+            move |_server, _auth| {
+                let chmods = chmods2.clone();
+                async move { Ok(Fake { chmods, ..empty_fake() }) }
+            },
+            None,
+        )
+        .await;
+        assert_eq!(chmods.lock().expect("chmod log").as_slice(), [("/var/www/a.txt".to_string(), 420)].as_slice());
+        match reply {
+            ServerFrame::Result { ok: true, value: Some(value), .. } => {
+                assert_eq!(value.get("ok").and_then(Value::as_bool), Some(true));
+                assert_eq!(value.get("error"), Some(&Value::Null));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn chmod_rejects_non_numeric_mode() {
+        let reply = invoke_with(
+            &frame("deploy:chmod", vec![target(), json!("/var/www/a.txt"), json!("644")]),
+            &password_settings(),
+            secret_password,
+            move |_server, _auth| async { Ok(empty_fake()) },
+            None,
+        )
+        .await;
+        assert_eq!(reply_error(&reply), "Invalid deploy target");
+    }
+
+    fn compare_project(dir: &Path) -> Value {
+        json!({ "kind": "local", "dir": dir.to_string_lossy() })
+    }
+
+    fn compare_temp(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pwr-compare-{tag}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).expect("compare temp dir");
+        dir
+    }
+
+    fn stat(is_dir: bool, size: u64) -> RemoteStat {
+        RemoteStat { is_dir, size, mtime_ms: 1000 }
+    }
+
+    fn dir_entry(name: &str, is_dir: bool, size: u64) -> RemoteDirEntry {
+        RemoteDirEntry { name: name.to_string(), is_dir, is_symlink: false, size, mtime_ms: 1000 }
+    }
+
+    fn compare_rows(reply: &ServerFrame) -> Vec<Value> {
+        match reply {
+            ServerFrame::Result { ok: true, value: Some(value), .. } => {
+                value.get("rows").and_then(Value::as_array).cloned().unwrap_or_default()
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn compare_omits_identical_files() {
+        let dir = compare_temp("identical");
+        std::fs::write(dir.join("a.txt"), b"hello").expect("write a");
+        let reply = invoke_with(
+            &frame("deploy:compare", vec![compare_project(&dir), target(), json!("")]),
+            &password_settings(),
+            secret_password,
+            move |_server, _auth| async {
+                Ok(Fake {
+                    stats: vec![("/var/www".into(), stat(true, 0)), ("/var/www/a.txt".into(), stat(false, 5))],
+                    dir_meta: vec![("/var/www".into(), vec![dir_entry("a.txt", false, 5)])],
+                    realpaths: vec![("/var/www".into(), "/var/www".into())],
+                    files: vec![("/var/www/a.txt".into(), b"hello".to_vec())],
+                    ..empty_fake()
+                })
+            },
+            None,
+        )
+        .await;
+        std::fs::remove_dir_all(&dir).ok();
+        match reply {
+            ServerFrame::Result { ok: true, value: Some(value), .. } => {
+                assert_eq!(value.get("ok").and_then(Value::as_bool), Some(true));
+                assert_eq!(value.get("rootRel").and_then(Value::as_str), Some(""));
+                assert_eq!(value.get("remoteRoot").and_then(Value::as_str), Some("/var/www"));
+                assert_eq!(value.get("rows").and_then(Value::as_array).map(|rows| rows.len()), Some(0));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn compare_reports_local_only() {
+        let dir = compare_temp("local-only");
+        std::fs::write(dir.join("a.txt"), b"hello").expect("write a");
+        std::fs::write(dir.join("b.txt"), b"world").expect("write b");
+        let reply = invoke_with(
+            &frame("deploy:compare", vec![compare_project(&dir), target(), json!("")]),
+            &password_settings(),
+            secret_password,
+            move |_server, _auth| async {
+                Ok(Fake {
+                    stats: vec![("/var/www".into(), stat(true, 0)), ("/var/www/a.txt".into(), stat(false, 5))],
+                    dir_meta: vec![("/var/www".into(), vec![dir_entry("a.txt", false, 5)])],
+                    realpaths: vec![("/var/www".into(), "/var/www".into())],
+                    files: vec![("/var/www/a.txt".into(), b"hello".to_vec())],
+                    ..empty_fake()
+                })
+            },
+            None,
+        )
+        .await;
+        std::fs::remove_dir_all(&dir).ok();
+        let rows = compare_rows(&reply);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("path").and_then(Value::as_str), Some("b.txt"));
+        assert_eq!(rows[0].get("status").and_then(Value::as_str), Some("local-only"));
+        assert_eq!(rows[0].get("localSize").and_then(Value::as_u64), Some(5));
+        assert_eq!(rows[0].get("remoteSize"), Some(&Value::Null));
+        assert_eq!(rows[0].get("remoteMtime"), Some(&Value::Null));
+    }
+
+    #[tokio::test]
+    async fn compare_reports_remote_only() {
+        let dir = compare_temp("remote-only");
+        std::fs::write(dir.join("a.txt"), b"hello").expect("write a");
+        let reply = invoke_with(
+            &frame("deploy:compare", vec![compare_project(&dir), target(), json!("")]),
+            &password_settings(),
+            secret_password,
+            move |_server, _auth| async {
+                Ok(Fake {
+                    stats: vec![("/var/www".into(), stat(true, 0)), ("/var/www/a.txt".into(), stat(false, 5)), ("/var/www/b.txt".into(), stat(false, 5))],
+                    dir_meta: vec![("/var/www".into(), vec![dir_entry("a.txt", false, 5), dir_entry("b.txt", false, 5)])],
+                    realpaths: vec![("/var/www".into(), "/var/www".into())],
+                    files: vec![("/var/www/a.txt".into(), b"hello".to_vec())],
+                    ..empty_fake()
+                })
+            },
+            None,
+        )
+        .await;
+        std::fs::remove_dir_all(&dir).ok();
+        let rows = compare_rows(&reply);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("path").and_then(Value::as_str), Some("b.txt"));
+        assert_eq!(rows[0].get("status").and_then(Value::as_str), Some("remote-only"));
+        assert_eq!(rows[0].get("localSize"), Some(&Value::Null));
+        assert_eq!(rows[0].get("remoteSize").and_then(Value::as_u64), Some(5));
+    }
+
+    #[tokio::test]
+    async fn compare_reports_differ_for_same_size_different_bytes() {
+        let dir = compare_temp("differ");
+        std::fs::write(dir.join("a.txt"), b"hello").expect("write a");
+        let reply = invoke_with(
+            &frame("deploy:compare", vec![compare_project(&dir), target(), json!("")]),
+            &password_settings(),
+            secret_password,
+            move |_server, _auth| async {
+                Ok(Fake {
+                    stats: vec![("/var/www".into(), stat(true, 0)), ("/var/www/a.txt".into(), stat(false, 5))],
+                    dir_meta: vec![("/var/www".into(), vec![dir_entry("a.txt", false, 5)])],
+                    realpaths: vec![("/var/www".into(), "/var/www".into())],
+                    files: vec![("/var/www/a.txt".into(), b"world".to_vec())],
+                    ..empty_fake()
+                })
+            },
+            None,
+        )
+        .await;
+        std::fs::remove_dir_all(&dir).ok();
+        let rows = compare_rows(&reply);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get("path").and_then(Value::as_str), Some("a.txt"));
+        assert_eq!(rows[0].get("status").and_then(Value::as_str), Some("differ"));
+        assert_eq!(rows[0].get("localSize").and_then(Value::as_u64), Some(5));
+        assert_eq!(rows[0].get("remoteSize").and_then(Value::as_u64), Some(5));
+    }
+
+    #[tokio::test]
+    async fn compare_omits_equal_large_files_without_reading() {
+        let dir = compare_temp("large-equal");
+        let size = MAX_COMPARE_CONTENT_BYTES + 1;
+        std::fs::write(dir.join("big.bin"), vec![0u8; size as usize]).expect("write big");
+        let reply = invoke_with(
+            &frame("deploy:compare", vec![compare_project(&dir), target(), json!("")]),
+            &password_settings(),
+            secret_password,
+            move |_server, _auth| async move {
+                Ok(Fake {
+                    stats: vec![("/var/www".into(), stat(true, 0)), ("/var/www/big.bin".into(), stat(false, size))],
+                    dir_meta: vec![("/var/www".into(), vec![dir_entry("big.bin", false, size)])],
+                    realpaths: vec![("/var/www".into(), "/var/www".into())],
+                    ..empty_fake()
+                })
+            },
+            None,
+        )
+        .await;
+        std::fs::remove_dir_all(&dir).ok();
+        let rows = compare_rows(&reply);
+        assert_eq!(rows.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn compare_rejects_bad_args() {
+        let reply = invoke_with(
+            &frame("deploy:compare", vec![json!(42), target(), json!("")]),
+            &password_settings(),
+            secret_password,
+            move |_server, _auth| async { Ok(empty_fake()) },
+            None,
+        )
+        .await;
+        match reply {
+            ServerFrame::Result { ok: true, value: Some(value), .. } => {
+                assert_eq!(value.get("error").and_then(Value::as_str), Some("Invalid deploy target"));
+                assert_eq!(value.get("rootRel").and_then(Value::as_str), Some(""));
+                assert_eq!(value.get("remoteRoot").and_then(Value::as_str), Some(""));
+                assert_eq!(value.get("rows").and_then(Value::as_array).map(|rows| rows.len()), Some(0));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn compare_rejects_path_outside_mappings() {
+        let bad_target = json!({
+            "id": "",
+            "serverId": "s1",
+            "name": "t",
+            "deployMode": "off",
+            "watchMode": "watcher",
+            "deleteRemote": false,
+            "mappings": [{ "local": "src", "remote": "/s" }]
+        });
+        let reply = invoke_with(
+            &frame("deploy:compare", vec![compare_project(Path::new(".")), bad_target, json!("other")]),
+            &password_settings(),
+            secret_password,
+            move |_server, _auth| async { Ok(empty_fake()) },
+            None,
+        )
+        .await;
+        match reply {
+            ServerFrame::Result { ok: true, value: Some(value), .. } => {
+                assert_eq!(value.get("error").and_then(Value::as_str), Some("Path is outside deploy mappings"));
+                assert_eq!(value.get("rootRel").and_then(Value::as_str), Some("other"));
+                assert_eq!(value.get("remoteRoot").and_then(Value::as_str), Some(""));
+                assert_eq!(value.get("rows").and_then(Value::as_array).map(|rows| rows.len()), Some(0));
+            }
             other => panic!("unexpected {other:?}"),
         }
     }

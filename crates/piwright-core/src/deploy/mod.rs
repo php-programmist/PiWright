@@ -1,6 +1,9 @@
+mod apply;
+mod echo;
 mod russh_sftp;
 mod service;
 mod sync;
+pub(crate) mod watch;
 
 pub use service::invoke;
 pub use sync::after_files;
