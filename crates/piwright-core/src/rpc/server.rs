@@ -606,6 +606,8 @@ const SOUNDS_CHOOSE_CHANNEL: &str = "sounds:choose";
 const SOUNDS_READ_CHANNEL: &str = "sounds:read";
 const OPEN_EXTERNAL_CHANNEL: &str = "shell:open-external";
 const PROJECTS_REVEAL_CHANNEL: &str = "projects:reveal";
+const PROJECTS_TRUST_STATUS_CHANNEL: &str = "projects:trust-status";
+const PROJECTS_TRUST_GRANT_CHANNEL: &str = "projects:trust-grant";
 const FILES_REVEAL_CHANNEL: &str = "files:reveal";
 const SETTINGS_REVEAL_CHANNEL: &str = "settings:reveal";
 const SETTINGS_GET_CHANNEL: &str = "settings:get";
@@ -647,6 +649,8 @@ fn reply(text: &str, shell: &ShellSlot, files: &FileHub, remote: &RemoteHub) -> 
         SOUNDS_CHOOSE_CHANNEL => sounds_choose(frame.id, shell),
         OPEN_EXTERNAL_CHANNEL => open_external(frame.id, &frame.args, shell),
         PROJECTS_REVEAL_CHANNEL => projects_reveal(frame.id, &frame.args, shell),
+        PROJECTS_TRUST_STATUS_CHANNEL => project_trust_status(frame.id, &frame.args),
+        PROJECTS_TRUST_GRANT_CHANNEL => project_trust_grant(frame.id, &frame.args),
         FILES_REVEAL_CHANNEL => files_reveal(frame.id, &frame.args, shell),
         SETTINGS_REVEAL_CHANNEL => settings_reveal(frame.id, shell),
         SETTINGS_GET_CHANNEL => value_result(frame.id, settings::get()),
@@ -699,6 +703,29 @@ fn value_result(id: u64, value: Value) -> ServerFrame {
 
 fn shell_host(shell: &ShellSlot) -> Option<std::sync::Arc<dyn ShellHost>> {
     shell.read().expect("shell lock").clone()
+}
+
+fn trust_args(args: &[Value]) -> (&str, &str) {
+    (
+        args.first().and_then(Value::as_str).unwrap_or(""),
+        args.get(1).and_then(Value::as_str).unwrap_or(""),
+    )
+}
+
+fn project_trust_status(id: u64, args: &[Value]) -> ServerFrame {
+    let (kind, dir) = trust_args(args);
+    match crate::trust::status(kind, dir) {
+        Ok(trusted) => value_result(id, json!({ "ok": true, "trusted": trusted, "error": null })),
+        Err(error) => value_result(id, json!({ "ok": false, "trusted": false, "error": error })),
+    }
+}
+
+fn project_trust_grant(id: u64, args: &[Value]) -> ServerFrame {
+    let (kind, dir) = trust_args(args);
+    match crate::trust::grant(kind, dir) {
+        Ok(()) => value_result(id, json!({ "ok": true, "error": null })),
+        Err(error) => value_result(id, json!({ "ok": false, "error": error })),
+    }
 }
 
 fn choose_dir(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {

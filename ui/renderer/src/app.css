@@ -313,6 +313,19 @@ body {
   color: var(--muted);
 }
 
+.add-project-trust {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.ssh-dialog-actions .add-project-trust {
+  margin-right: auto;
+}
+
 .project-children {
   padding: 2px 0 8px;
 }

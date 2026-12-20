@@ -8,6 +8,7 @@ import { canReveal, isWeb } from '../api/web'
 import { closeSessionAndSweepWorktree, makeSessionBackground, stopSession } from '../lib/worktree-cleanup'
 import { mergeBackgroundSessions, type BgSessionRow } from '../lib/bg-sessions'
 import { persistPanel } from '../stores/panels-prefs'
+import { grantProjectTrust } from '../lib/project-trust'
 import { confirmDialog } from './ConfirmDialog'
 import { SshProjectDialog } from './SshProjectDialog'
 import { LocalDirDialog } from './LocalDirDialog'
@@ -35,11 +36,13 @@ export function kindLabel(kind: BackendMode): string {
 }
 
 function AddProjectControl({ onDone }: { onDone: () => void }): React.JSX.Element {
+  const t = useT()
   const addProject = useSessionsStore((s) => s.addProject)
   const settings = useSessionsStore((s) => s.settings)
   const [busy, setBusy] = useState(false)
   const [sshOpen, setSshOpen] = useState(false)
   const [localOpen, setLocalOpen] = useState(false)
+  const [trust, setTrust] = useState(false)
 
   const pick = async (kind: BackendMode): Promise<void> => {
     // Веб-режим: нативного диалога нет — папка на сервере выбирается обзором по RPC.
@@ -47,17 +50,27 @@ function AddProjectControl({ onDone }: { onDone: () => void }): React.JSX.Elemen
       setLocalOpen(true)
       return
     }
+    const wantTrust = trust
     setBusy(true)
     const result = await window.piwright.chooseProjectDir(kind)
     setBusy(false)
     onDone()
-    if (result.ok && result.dir !== null) await addProject({ kind, dir: result.dir })
+    if (result.ok && result.dir !== null) {
+      if (wantTrust && (kind === 'native' || kind === 'wsl')) await grantProjectTrust(kind, result.dir)
+      await addProject({ kind, dir: result.dir })
+    }
   }
 
   const servers = settings?.sshServers ?? []
 
   return (
     <span className="add-project">
+      {!isWeb && (
+        <label className="add-project-trust">
+          <input type="checkbox" checked={trust} disabled={busy} onChange={(e) => setTrust(e.target.checked)} />
+          {t('Trusted')}
+        </label>
+      )}
       <button disabled={busy} onClick={() => void pick('native')}>{isWindows ? 'Win' : 'Local'}</button>
       {isWindows && !isWeb && <button disabled={busy} onClick={() => void pick('wsl')}>WSL</button>}
       <button disabled={busy} onClick={() => setSshOpen(true)}>SSH</button>

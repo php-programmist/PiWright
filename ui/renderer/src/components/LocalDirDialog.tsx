@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'react'
 import { useSessionsStore } from '../stores/sessions'
 import { useT } from '../lib/i18n'
+import { grantProjectTrust } from '../lib/project-trust'
 import type { BackendMode } from '../../../shared/ipc-contracts'
 
 export function LocalDirDialog({
@@ -24,6 +25,8 @@ export function LocalDirDialog({
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [trust, setTrust] = useState(false)
+  const [askTrust, setAskTrust] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -47,12 +50,29 @@ export function LocalDirDialog({
     }
   }, [path])
 
+  useEffect(() => {
+    if ((kind !== 'native' && kind !== 'wsl') || resolved.length === 0) {
+      setAskTrust(false)
+      return
+    }
+    let cancelled = false
+    setAskTrust(false)
+    setTrust(false)
+    void window.piwright.projectTrustStatus(kind, resolved).then((result) => {
+      if (!cancelled) setAskTrust(!result.ok || !result.trusted)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [kind, resolved])
+
   const joinPath = (base: string, name: string): string =>
     base.endsWith('\\') || base.endsWith('/') ? `${base}${name}` : `${base}/${name}`
 
   const add = async (): Promise<void> => {
     if (resolved.length === 0 || busy) return
     setBusy(true)
+    if (trust && askTrust && (kind === 'native' || kind === 'wsl')) await grantProjectTrust(kind, resolved)
     await addProject({ kind, dir: resolved })
     setBusy(false)
     onDone()
@@ -89,6 +109,12 @@ export function LocalDirDialog({
           </div>
           {error === null && !loading && resolved.length > 0 && (
             <div className="ssh-dialog-actions">
+              {askTrust && (
+                <label className="add-project-trust">
+                  <input type="checkbox" checked={trust} disabled={busy} onChange={(e) => setTrust(e.target.checked)} />
+                  {t('Trusted')}
+                </label>
+              )}
               <button className="primary" disabled={busy} onClick={() => void add()}>
                 {t('Add project')}
               </button>

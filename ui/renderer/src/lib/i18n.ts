@@ -21,6 +21,7 @@ const RU: Record<string, string> = {
   'Read': 'Прочитано',
   'no sessions': 'нет сессий',
   'Add project': 'Добавить проект',
+  'Trusted': 'В Trusted',
   'Collapse panel': 'Свернуть панель',
   'Add a project to start': 'Добавьте проект, чтобы начать',
   'Settings': 'Настройки',

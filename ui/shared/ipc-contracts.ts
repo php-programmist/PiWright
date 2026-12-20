@@ -1449,6 +1449,10 @@ export interface PiWrightApi {
   renameSession(hostId: string, name: string): Promise<PromptResult>
   deleteHistorySession(project: ProjectEntry, sessionPath: string): Promise<PromptResult>
   chooseProjectDir(kind: BackendMode): Promise<{ ok: boolean; dir: string | null }>
+  /** Ближайшая запись pi trust.json: true только если путь или предок уже trusted. */
+  projectTrustStatus(kind: BackendMode, dir: string): Promise<{ ok: boolean; trusted: boolean; error: string | null }>
+  /** Записать канонический путь как true. Уже trusted — no-op. */
+  projectTrustGrant(kind: BackendMode, dir: string): Promise<{ ok: boolean; error: string | null }>
   /** Проверка SSH-сервера (соединение, host key, $HOME, путь pi); secret — черновик из UI. */
   sshTest(server: SshServerEntry, secret?: SshSecretInput | null): Promise<SshTestResult>
   /** Листинг каталога на сервере (браузер папок). */
@@ -1840,6 +1844,8 @@ export const DEPLOY_COMPARE_CHANNEL = 'deploy:compare'
 export const DEPLOY_SYNC_APPLY_CHANNEL = 'deploy:sync-apply'
 export const DEPLOY_JOURNAL_CHANNEL = 'deploy:journal'
 export const PROJECTS_REVEAL_CHANNEL = 'projects:reveal'
+export const PROJECTS_TRUST_STATUS_CHANNEL = 'projects:trust-status'
+export const PROJECTS_TRUST_GRANT_CHANNEL = 'projects:trust-grant'
 export const SESSION_PROMPT_CHANNEL = 'session:prompt'
 export const SESSION_EDIT_PROMPT_CHANNEL = 'session:edit-prompt'
 export const SESSION_REWIND_CHANNEL = 'session:rewind'

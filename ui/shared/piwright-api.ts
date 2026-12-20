@@ -146,6 +146,8 @@ import {
   PI_STATUS_CHANNEL,
   PING_CHANNEL,
   PROJECTS_REVEAL_CHANNEL,
+  PROJECTS_TRUST_GRANT_CHANNEL,
+  PROJECTS_TRUST_STATUS_CHANNEL,
   REMOTE_CHECK_PORT_CHANNEL,
   REMOTE_RETRY_CHANNEL,
   REMOTE_SHARE_SESSION_CHANNEL,
@@ -297,6 +299,8 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     deleteHistorySession: (project: ProjectEntry, sessionPath: string) =>
       invoke(SESSIONS_DELETE_HISTORY_CHANNEL, project, sessionPath),
     chooseProjectDir: (kind: BackendMode) => invoke(SESSIONS_CHOOSE_DIR_CHANNEL, kind),
+    projectTrustStatus: (kind: BackendMode, dir: string) => invoke(PROJECTS_TRUST_STATUS_CHANNEL, kind, dir),
+    projectTrustGrant: (kind: BackendMode, dir: string) => invoke(PROJECTS_TRUST_GRANT_CHANNEL, kind, dir),
     sshTest: (server, secret?) => invoke(SSH_TEST_CHANNEL, server, secret ?? null),
     sshListDir: (server, path, secret?) => invoke(SSH_LIST_DIR_CHANNEL, server, path, secret ?? null),
     sshSecretStatus: (serverId) => invoke(SSH_SECRET_STATUS_CHANNEL, serverId),

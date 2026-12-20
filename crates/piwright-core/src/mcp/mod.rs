@@ -57,7 +57,7 @@ pub(crate) fn scope_of(args: &[Value]) -> Option<Scope> {
     }
 }
 
-fn agent_dir() -> Option<PathBuf> {
+pub(crate) fn agent_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("PIWRIGHT_RUST_AGENT_HOME").filter(|dir| !dir.is_empty()) {
         return Some(PathBuf::from(dir));
     }

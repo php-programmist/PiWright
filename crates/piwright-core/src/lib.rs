@@ -22,6 +22,7 @@ pub(crate) mod stats;
 pub mod settings;
 pub mod shell;
 pub mod terminal;
+pub mod trust;
 pub(crate) mod win_spawn;
 pub mod window_state;
 
