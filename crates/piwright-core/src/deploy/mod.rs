@@ -4,6 +4,8 @@ mod sync;
 
 pub use service::invoke;
 pub use sync::after_files;
+pub(crate) use russh_sftp::connect as connect_sftp;
+pub(crate) use service::{lookup_server, parent_posix, resolve_auth};
 
 #[derive(Clone)]
 pub struct Mapping {

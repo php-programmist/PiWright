@@ -4,12 +4,12 @@ use std::time::Instant;
 use fancy_regex::{RegexBuilder, Regex};
 use serde_json::{json, Value};
 
-use super::{body_result, dir_of, kind_of, ssh_body, SEARCH_SKIP_DIRS};
+use super::{body_result, dir_of, SEARCH_SKIP_DIRS};
 use crate::rpc::frames::ServerFrame;
 
-const MAX_CONTENT_HITS: usize = 500;
-const MAX_CONTENT_FILES: usize = 5000;
-const CONTENT_BUDGET_MS: u64 = 8000;
+pub(crate) const MAX_CONTENT_HITS: usize = 500;
+pub(crate) const MAX_CONTENT_FILES: usize = 5000;
+pub(crate) const CONTENT_BUDGET_MS: u64 = 8000;
 const QUERY_MAX_LEN: usize = 500;
 const MAX_BRACE_EXPANSIONS: usize = 64;
 
@@ -30,13 +30,6 @@ struct Query {
 }
 
 pub fn invoke(id: u64, args: &[Value]) -> ServerFrame {
-    let kind = match kind_of(args) {
-        Some(kind) => kind,
-        None => return body_result(id, json!({ "ok": false, "error": "Invalid request", "hits": [], "truncated": false })),
-    };
-    if kind == "ssh" {
-        return ssh_body(id, json!({ "hits": [], "truncated": false }));
-    }
     let dir = match dir_of(args) {
         Some(dir) => dir,
         None => return body_result(id, json!({ "ok": false, "error": "missing dir", "hits": [], "truncated": false })),
@@ -85,6 +78,39 @@ fn run(root: &Path, query: &Query) -> Value {
     })
 }
 
+pub(crate) enum PreparedQuery {
+    Empty,
+    TooLong,
+    BadRegex(String),
+    Ready {
+        re: Regex,
+        file_mask: String,
+    },
+}
+
+pub(crate) fn prepare(text: &str, match_case: bool, whole_word: bool, regex: bool, file_mask: &str) -> PreparedQuery {
+    if text.trim().is_empty() {
+        return PreparedQuery::Empty;
+    }
+    if text.len() > QUERY_MAX_LEN || file_mask.len() > QUERY_MAX_LEN {
+        return PreparedQuery::TooLong;
+    }
+    let query = Query {
+        text: text.to_string(),
+        match_case,
+        whole_word,
+        regex,
+        file_mask: file_mask.to_string(),
+    };
+    match compile(&query) {
+        Ok(re) => PreparedQuery::Ready {
+            re,
+            file_mask: file_mask.to_string(),
+        },
+        Err(error) => PreparedQuery::BadRegex(error),
+    }
+}
+
 fn compile(query: &Query) -> Result<Regex, String> {
     let body = if query.regex {
         query.text.clone()
@@ -113,7 +139,7 @@ fn escape_literal(text: &str) -> String {
     escaped
 }
 
-fn is_skipped_binary_name(name: &str) -> bool {
+pub(crate) fn is_skipped_binary_name(name: &str) -> bool {
     let dot = match name.rfind('.') {
         Some(dot) => dot,
         None => return false,
@@ -210,7 +236,7 @@ impl SearchState<'_> {
     }
 }
 
-fn hits_in_text(
+pub(crate) fn hits_in_text(
     rel_path: &str,
     text: &str,
     re: &Regex,
@@ -368,7 +394,7 @@ fn glob_to_regex(glob: &str) -> Option<Regex> {
     RegexBuilder::new(&source).case_insensitive(true).build().ok()
 }
 
-fn mask_matches(rel_path: &str, file_mask: &str) -> bool {
+pub(crate) fn mask_matches(rel_path: &str, file_mask: &str) -> bool {
     let patterns = split_mask(file_mask);
     if patterns.is_empty() {
         return true;

@@ -1,6 +1,9 @@
+use std::time::SystemTime;
+
 use russh::client;
 use russh_sftp::client::SftpSession;
 
+use crate::files::{RemoteEntry, RemoteFs, RemoteMeta, RemoteBoxFuture};
 use crate::pi::ssh::{connect_and_auth, Auth, HostKeyHandler, SshServer};
 use crate::window_state::user_data_dir;
 
@@ -61,4 +64,76 @@ impl SftpOps for RusshSftp {
     async fn remove(&mut self, path: &str) -> Result<(), String> {
         self.session.remove_file(path).await.map_err(|error| error.to_string())
     }
+}
+
+impl RemoteFs for RusshSftp {
+    fn metadata<'a>(&'a mut self, path: &'a str) -> RemoteBoxFuture<'a, RemoteMeta> {
+        Box::pin(async move {
+            let meta = self.session.metadata(path).await.map_err(|error| error.to_string())?;
+            Ok(RemoteMeta {
+                is_dir: meta.is_dir(),
+                len: meta.len(),
+                mtime: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            })
+        })
+    }
+
+    fn list<'a>(&'a mut self, path: &'a str) -> RemoteBoxFuture<'a, Vec<RemoteEntry>> {
+        Box::pin(async move {
+            let entries = self.session.read_dir(path).await.map_err(|error| error.to_string())?;
+            let mut items = Vec::new();
+            for entry in entries {
+                items.push(RemoteEntry {
+                    name: entry.file_name().to_string(),
+                    is_dir: entry.file_type().is_dir(),
+                    len: entry.metadata().len(),
+                });
+            }
+            Ok(items)
+        })
+    }
+
+    fn read<'a>(&'a mut self, path: &'a str) -> RemoteBoxFuture<'a, Vec<u8>> {
+        Box::pin(async move { self.session.read(path).await.map_err(|error| error.to_string()) })
+    }
+
+    fn write<'a>(&'a mut self, path: &'a str, bytes: &'a [u8]) -> RemoteBoxFuture<'a, ()> {
+        Box::pin(async move { self.session.write(path, bytes).await.map_err(|error| error.to_string()) })
+    }
+
+    fn mkdir_p<'a>(&'a mut self, path: &'a str) -> RemoteBoxFuture<'a, ()> {
+        Box::pin(async move { SftpOps::mkdir_p(self, path).await })
+    }
+
+    fn rename<'a>(&'a mut self, from: &'a str, to: &'a str) -> RemoteBoxFuture<'a, ()> {
+        Box::pin(async move { self.session.rename(from, to).await.map_err(|error| error.to_string()) })
+    }
+
+    fn remove<'a>(&'a mut self, path: &'a str) -> RemoteBoxFuture<'a, ()> {
+        Box::pin(async move { remove_tree(&self.session, path).await })
+    }
+}
+
+fn remove_tree<'a>(session: &'a SftpSession, path: &'a str) -> RemoteBoxFuture<'a, ()> {
+    Box::pin(async move {
+        let meta = session.metadata(path).await.map_err(|error| error.to_string())?;
+        if !meta.is_dir() {
+            return session.remove_file(path).await.map_err(|error| error.to_string());
+        }
+        let entries = session.read_dir(path).await.map_err(|error| error.to_string())?;
+        for entry in entries {
+            let name = entry.file_name().to_string();
+            let child = if path.ends_with('/') {
+                format!("{path}{name}")
+            } else {
+                format!("{path}/{name}")
+            };
+            if entry.file_type().is_dir() {
+                remove_tree(session, &child).await?;
+            } else {
+                session.remove_file(&child).await.map_err(|error| error.to_string())?;
+            }
+        }
+        session.remove_dir(path).await.map_err(|error| error.to_string())
+    })
 }

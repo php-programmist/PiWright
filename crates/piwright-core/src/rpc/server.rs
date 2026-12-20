@@ -60,7 +60,6 @@ pub struct RpcServer {
     secret: String,
     events: broadcast::Sender<ServerFrame>,
     shell: ShellSlot,
-    #[allow(dead_code)]
     files: Arc<FileHub>,
     upstream: UpstreamSlot,
     remote: Arc<RemoteHub>,
@@ -127,6 +126,10 @@ impl RpcServer {
 
     pub fn set_shell(&self, shell: std::sync::Arc<dyn ShellHost>) {
         *self.shell.write().expect("shell lock") = Some(shell);
+    }
+
+    pub fn set_files_remote_opener(&self, opener: files::RemoteFactory) {
+        self.files.set_remote_opener(opener);
     }
 
     pub fn set_daemon_upstream(&self, url: Option<String>) {
@@ -288,12 +291,18 @@ async fn handle_socket<S>(
                             Ok(frame) if frame.channel.starts_with("deploy:") => {
                                 crate::deploy::invoke(&frame, &events_tx).await
                             }
-                            Ok(frame) if frame.channel == "files:write" || frame.channel == "files:delete" => {
-                                let response = reply(text.as_str(), &shell, &files, &remote);
-                                if files_change_ok(&response) {
-                                    crate::deploy::after_files(&frame, &events_tx).await;
+                            Ok(frame) if frame.channel.starts_with("files:") => {
+                                if let Some(response) = files::invoke_ssh(&frame.channel, frame.id, &frame.args, &files).await {
+                                    response
+                                } else if frame.channel == "files:write" || frame.channel == "files:delete" {
+                                    let response = reply(text.as_str(), &shell, &files, &remote);
+                                    if files_change_ok(&response) {
+                                        crate::deploy::after_files(&frame, &events_tx).await;
+                                    }
+                                    response
+                                } else {
+                                    reply(text.as_str(), &shell, &files, &remote)
                                 }
-                                response
                             }
                             Ok(frame) if frame.channel.starts_with("gitlab:") => {
                                 crate::gitlab::invoke(&frame, shell.clone()).await

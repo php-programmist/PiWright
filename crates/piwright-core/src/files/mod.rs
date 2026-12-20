@@ -6,6 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 mod content_search;
+mod ssh;
+
+pub use ssh::{invoke_ssh, RemoteBoxFuture, RemoteEntry, RemoteFactory, RemoteFs, RemoteMeta};
 
 use base64::Engine;
 use notify::{RecursiveMode, Watcher};
@@ -31,7 +34,6 @@ const SEARCH_SKIP_DIRS: [&str; 8] = [
 ];
 const POLL_INTERVAL_MS: u64 = 1500;
 const POLL_SLICE_MS: u64 = 100;
-const SSH_NO_LOCAL_DIR: &str = "SSH project has no local folder";
 const OUTSIDE_PROJECT: &str = "Path is outside the project";
 
 pub fn invoke(channel: &str, id: u64, args: &[Value], hub: &FileHub) -> Option<ServerFrame> {
@@ -67,16 +69,6 @@ fn kind_of(args: &[Value]) -> Option<&str> {
 
 fn dir_of(args: &[Value]) -> Option<&str> {
     args.first()?.get("dir")?.as_str()
-}
-
-fn ssh_body(id: u64, extra: Value) -> ServerFrame {
-    let mut body = match extra {
-        Value::Object(map) => map,
-        _ => serde_json::Map::new(),
-    };
-    body.insert("ok".to_string(), json!(false));
-    body.insert("error".to_string(), json!(SSH_NO_LOCAL_DIR));
-    body_result(id, Value::Object(body))
 }
 
 fn resolve_inside(root: &str, rel: &str) -> Result<PathBuf, String> {
@@ -116,12 +108,8 @@ fn resolve_inside(root: &str, rel: &str) -> Result<PathBuf, String> {
 }
 
 fn list(id: u64, args: &[Value]) -> ServerFrame {
-    let kind = match kind_of(args) {
-        Some(kind) => kind,
-        None => return body_result(id, json!({ "ok": false, "error": "Invalid request", "entries": [] })),
-    };
-    if kind == "ssh" {
-        return ssh_body(id, json!({ "entries": [] }));
+    if kind_of(args).is_none() {
+        return body_result(id, json!({ "ok": false, "error": "Invalid request", "entries": [] }));
     }
     let dir = match dir_of(args) {
         Some(dir) => dir,
@@ -163,12 +151,8 @@ fn list(id: u64, args: &[Value]) -> ServerFrame {
 }
 
 fn read(id: u64, args: &[Value]) -> ServerFrame {
-    let kind = match kind_of(args) {
-        Some(kind) => kind,
-        None => return body_result(id, json!({ "ok": false, "error": "Invalid request", "content": "" })),
-    };
-    if kind == "ssh" {
-        return ssh_body(id, json!({ "content": "" }));
+    if kind_of(args).is_none() {
+        return body_result(id, json!({ "ok": false, "error": "Invalid request", "content": "" }));
     }
     let dir = match dir_of(args) {
         Some(dir) => dir,
@@ -206,12 +190,8 @@ fn read(id: u64, args: &[Value]) -> ServerFrame {
 }
 
 fn read_image(id: u64, args: &[Value]) -> ServerFrame {
-    let kind = match kind_of(args) {
-        Some(kind) => kind,
-        None => return body_result(id, json!({ "ok": false, "error": "Invalid request", "dataUrl": "" })),
-    };
-    if kind == "ssh" {
-        return ssh_body(id, json!({ "dataUrl": "" }));
+    if kind_of(args).is_none() {
+        return body_result(id, json!({ "ok": false, "error": "Invalid request", "dataUrl": "" }));
     }
     let dir = match dir_of(args) {
         Some(dir) => dir,
@@ -260,12 +240,8 @@ fn read_image(id: u64, args: &[Value]) -> ServerFrame {
 }
 
 fn write(id: u64, args: &[Value]) -> ServerFrame {
-    let kind = match kind_of(args) {
-        Some(kind) => kind,
-        None => return body_result(id, json!({ "ok": false, "error": "Invalid request" })),
-    };
-    if kind == "ssh" {
-        return ssh_body(id, json!(null));
+    if kind_of(args).is_none() {
+        return body_result(id, json!({ "ok": false, "error": "Invalid request" }));
     }
     let dir = match dir_of(args) {
         Some(dir) => dir,
@@ -295,12 +271,8 @@ fn write(id: u64, args: &[Value]) -> ServerFrame {
 }
 
 fn rename(id: u64, args: &[Value]) -> ServerFrame {
-    let kind = match kind_of(args) {
-        Some(kind) => kind,
-        None => return body_result(id, json!({ "ok": false, "error": "Invalid request" })),
-    };
-    if kind == "ssh" {
-        return ssh_body(id, json!(null));
+    if kind_of(args).is_none() {
+        return body_result(id, json!({ "ok": false, "error": "Invalid request" }));
     }
     let dir = match dir_of(args) {
         Some(dir) => dir,
@@ -337,12 +309,8 @@ fn rename(id: u64, args: &[Value]) -> ServerFrame {
 }
 
 fn move_(id: u64, args: &[Value]) -> ServerFrame {
-    let kind = match kind_of(args) {
-        Some(kind) => kind,
-        None => return body_result(id, json!({ "ok": false, "error": "Invalid request" })),
-    };
-    if kind == "ssh" {
-        return ssh_body(id, json!(null));
+    if kind_of(args).is_none() {
+        return body_result(id, json!({ "ok": false, "error": "Invalid request" }));
     }
     let dir = match dir_of(args) {
         Some(dir) => dir,
@@ -400,12 +368,8 @@ fn delete(id: u64, args: &[Value]) -> ServerFrame {
 }
 
 fn delete_body(args: &[Value]) -> Value {
-    let kind = match kind_of(args) {
-        Some(kind) => kind,
-        None => return json!({ "ok": false, "error": "Invalid request" }),
-    };
-    if kind == "ssh" {
-        return json!({ "ok": false, "error": SSH_NO_LOCAL_DIR });
+    if kind_of(args).is_none() {
+        return json!({ "ok": false, "error": "Invalid request" });
     }
     let dir = match dir_of(args) {
         Some(dir) => dir,
@@ -435,12 +399,8 @@ fn delete_body(args: &[Value]) -> Value {
 }
 
 fn delete_many(id: u64, args: &[Value]) -> ServerFrame {
-    let kind = match kind_of(args) {
-        Some(kind) => kind,
-        None => return body_result(id, json!({ "ok": false, "error": "Invalid request" })),
-    };
-    if kind == "ssh" {
-        return ssh_body(id, json!(null));
+    if kind_of(args).is_none() {
+        return body_result(id, json!({ "ok": false, "error": "Invalid request" }));
     }
     let paths = match args.get(1).and_then(Value::as_array) {
         Some(paths) => paths,
@@ -469,12 +429,8 @@ fn args_with_rel(args: &[Value], rel: &str) -> Vec<Value> {
 }
 
 fn mkdir(id: u64, args: &[Value]) -> ServerFrame {
-    let kind = match kind_of(args) {
-        Some(kind) => kind,
-        None => return body_result(id, json!({ "ok": false, "error": "Invalid request" })),
-    };
-    if kind == "ssh" {
-        return ssh_body(id, json!(null));
+    if kind_of(args).is_none() {
+        return body_result(id, json!({ "ok": false, "error": "Invalid request" }));
     }
     let dir = match dir_of(args) {
         Some(dir) => dir,
@@ -502,12 +458,8 @@ fn mkdir(id: u64, args: &[Value]) -> ServerFrame {
 }
 
 fn search(id: u64, args: &[Value]) -> ServerFrame {
-    let kind = match kind_of(args) {
-        Some(kind) => kind,
-        None => return body_result(id, json!({ "ok": false, "error": "Invalid request", "files": [] })),
-    };
-    if kind == "ssh" {
-        return ssh_body(id, json!({ "files": [] }));
+    if kind_of(args).is_none() {
+        return body_result(id, json!({ "ok": false, "error": "Invalid request", "files": [] }));
     }
     let dir = match dir_of(args) {
         Some(dir) => dir,
@@ -559,6 +511,7 @@ enum WatcherHandle {
         stop: Arc<AtomicBool>,
         thread: std::thread::JoinHandle<()>,
     },
+    Task(tokio::task::JoinHandle<()>),
 }
 
 struct WatchEntry {
@@ -569,6 +522,7 @@ struct WatchEntry {
 pub struct FileHub {
     events: broadcast::Sender<ServerFrame>,
     entries: Mutex<HashMap<String, WatchEntry>>,
+    opener: Mutex<Option<RemoteFactory>>,
 }
 
 impl FileHub {
@@ -576,7 +530,20 @@ impl FileHub {
         Self {
             events,
             entries: Mutex::new(HashMap::new()),
+            opener: Mutex::new(None),
         }
+    }
+
+    pub fn set_remote_opener(&self, opener: RemoteFactory) {
+        *self.opener.lock().expect("files opener") = Some(opener);
+    }
+
+    fn remote_factory(&self) -> RemoteFactory {
+        self.opener
+            .lock()
+            .expect("files opener")
+            .clone()
+            .unwrap_or_else(ssh::production_factory)
     }
 
     pub fn watch(&self, id: u64, args: &[Value]) -> ServerFrame {
@@ -606,13 +573,24 @@ impl FileHub {
             stop_watcher(previous.watcher);
         }
         if kind == "ssh" {
-            entries.insert(
-                key,
-                WatchEntry {
-                    paths: set,
-                    watcher: None,
-                },
-            );
+            let watcher = if set.is_empty() {
+                None
+            } else {
+                let server_id = project
+                    .get("serverId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                Some(WatcherHandle::Task(tokio::spawn(ssh::poll_loop(
+                    server_id,
+                    dir.to_string(),
+                    set.clone(),
+                    project.clone(),
+                    self.events.clone(),
+                    self.remote_factory(),
+                ))))
+            };
+            entries.insert(key, WatchEntry { paths: set, watcher });
             return;
         }
         let root = PathBuf::from(dir);
@@ -668,6 +646,7 @@ fn stop_watcher(watcher: Option<WatcherHandle>) {
             stop.store(true, AtomicOrdering::SeqCst);
             let _ = thread.join();
         }
+        Some(WatcherHandle::Task(task)) => task.abort(),
         None => {}
     }
 }
