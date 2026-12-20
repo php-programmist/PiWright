@@ -123,7 +123,8 @@ pub fn native_spawn_command(
     }
     #[cfg(windows)]
     {
-        command.creation_flags(0x0800_0000);
+        use crate::win_spawn::CREATE_NO_WINDOW;
+        command.creation_flags(CREATE_NO_WINDOW);
         if let Some(tail) = raw_tail {
             command.raw_arg(tail);
         }

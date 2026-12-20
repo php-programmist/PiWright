@@ -17,6 +17,7 @@ use crate::pi::wsl::{build_wsl_bash_command, build_wsl_spawn_args};
 use crate::rpc::frames::ServerFrame;
 use crate::secrets;
 use crate::settings;
+use crate::win_spawn::hide_console;
 use crate::window_state;
 
 use super::{
@@ -118,6 +119,7 @@ async fn probe_stdio(project: &Project, command: &str, config: &Map<String, Valu
     let mut child_command = if project.kind == "wsl" {
         let bash = build_wsl_bash_command(if env.is_empty() { None } else { Some(&env) }, command, &args);
         let mut command = Command::new("wsl.exe");
+        hide_console(&mut command);
         command.args(build_wsl_spawn_args(
             &wsl_distro(project).unwrap_or_default(),
             strip_wsl_unc(&project.dir).as_deref(),

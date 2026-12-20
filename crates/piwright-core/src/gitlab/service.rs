@@ -14,6 +14,7 @@ use crate::git::exec::{
 };
 use crate::pi::shell::bash_command;
 use crate::pi::wsl::build_wsl_spawn_args;
+use crate::win_spawn::hide_console;
 
 use super::parse::{
     legacy_glab_api_args, legacy_glab_pipeline_queries, GLAB_UNEXPECTED_JSON,
@@ -393,6 +394,7 @@ fn spawn_child(project: &Project, args: &[String], cwd: &Path) -> Result<tokio::
             let command = bash_command("glab", args);
             let spawn_args = build_wsl_spawn_args(&distro, posix.as_deref(), &command);
             let mut cmd = Command::new("wsl.exe");
+            hide_console(&mut cmd);
             cmd.args(&spawn_args)
                 .kill_on_drop(true)
                 .stdin(Stdio::null())

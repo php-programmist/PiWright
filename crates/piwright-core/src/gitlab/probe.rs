@@ -9,6 +9,7 @@ use crate::git::exec::{wsl_cwd_for, wsl_distro, ExecResult, Project, NO_WSL_DIST
 use crate::pi::shell::bash_command;
 use crate::pi::wsl::build_wsl_spawn_args;
 use crate::settings;
+use crate::win_spawn::hide_console;
 
 use super::service::{glab_json_format_unsupported, glab_program, is_repo_rel, run, ssh_refusal};
 
@@ -243,6 +244,7 @@ async fn run_glab(project: Option<&Project>, args: &[&str]) -> ProbeRun {
             let command = bash_command("glab", &owned);
             let spawn_args = build_wsl_spawn_args(&distro, posix.as_deref(), &command);
             let mut cmd = Command::new("wsl.exe");
+            hide_console(&mut cmd);
             cmd.args(&spawn_args)
                 .kill_on_drop(true)
                 .stdin(Stdio::null())

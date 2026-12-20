@@ -13,6 +13,7 @@ use crate::rpc::frames::{ClientFrame, ServerFrame};
 use crate::settings;
 use crate::secrets;
 use crate::window_state::user_data_dir;
+use crate::win_spawn::hide_console;
 
 const PROFILE_IDS: &[&str] = &["powershell", "cmd", "gitbash", "wsl", "ssh", "bash", "zsh", "fish"];
 
@@ -48,7 +49,7 @@ fn find_git_bash() -> Option<String> {
 }
 
 fn list_wsl_distros() -> Vec<String> {
-    std::process::Command::new("wsl.exe")
+    hide_console(&mut std::process::Command::new("wsl.exe"))
         .args(["-l", "-q"])
         .output()
         .map(|output| crate::pi::wsl::parse_wsl_distros(&output.stdout))
@@ -184,7 +185,7 @@ fn wsl_args(distro: &str, wsl_cwd: Option<&str>) -> Vec<String> {
 }
 
 fn wslpath_probe(distro: &str, dir: &str) -> Option<String> {
-    let output = std::process::Command::new("wsl.exe")
+    let output = hide_console(&mut std::process::Command::new("wsl.exe"))
         .args(["-d", distro, "--exec", "wslpath", "-u", dir])
         .output()
         .ok()?;

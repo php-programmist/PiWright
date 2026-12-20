@@ -347,9 +347,10 @@ fn open_browser(url: &str) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        use crate::win_spawn::CREATE_NO_WINDOW;
         let _ = std::process::Command::new("explorer")
             .arg(url)
-            .creation_flags(0x0800_0000)
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn();
     }
     #[cfg(not(windows))]

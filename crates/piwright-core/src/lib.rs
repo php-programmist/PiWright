@@ -22,6 +22,7 @@ pub(crate) mod stats;
 pub mod settings;
 pub mod shell;
 pub mod terminal;
+pub(crate) mod win_spawn;
 pub mod window_state;
 
 pub use rpc::{platform, RpcServer, ServerFrame, RPC_MAX_MESSAGE_BYTES};

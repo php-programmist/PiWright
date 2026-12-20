@@ -14,6 +14,7 @@ use crate::pi::ssh::{ssh_exec_buffered, ssh_exec_raw, Auth, SshServer};
 use crate::pi::wsl::{build_wsl_spawn_args, parse_wsl_distros};
 use crate::rpc::frames::ServerFrame;
 use crate::settings;
+use crate::win_spawn::hide_console;
 
 pub const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const LONG_TIMEOUT: Duration = Duration::from_secs(120);
@@ -348,6 +349,7 @@ async fn run_wsl(
     command.push_str(&bash_command(program, &owned));
     let spawn_args = build_wsl_spawn_args(&distro, posix.as_deref(), &command);
     let mut cmd = Command::new("wsl.exe");
+    hide_console(&mut cmd);
     cmd.args(&spawn_args)
         .kill_on_drop(true)
         .stdin(Stdio::null())
@@ -473,7 +475,7 @@ pub fn wsl_distro() -> Option<String> {
 }
 
 fn list_wsl_distros() -> Vec<String> {
-    std::process::Command::new("wsl.exe")
+    hide_console(&mut std::process::Command::new("wsl.exe"))
         .args(["-l", "-q"])
         .output()
         .map(|output| parse_wsl_distros(&output.stdout))
@@ -498,7 +500,7 @@ pub fn wsl_unc_to_posix(path: &str) -> Option<String> {
 }
 
 fn wslpath_probe(distro: &str, dir: &str) -> Option<String> {
-    let output = std::process::Command::new("wsl.exe")
+    let output = hide_console(&mut std::process::Command::new("wsl.exe"))
         .args(["-d", distro, "--exec", "wslpath", "-u", dir])
         .output()
         .ok()?;

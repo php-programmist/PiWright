@@ -16,6 +16,7 @@ use crate::rpc::frames::{ClientFrame, ServerFrame};
 use crate::secrets;
 use crate::settings;
 use crate::shell::ShellHost;
+use crate::win_spawn::hide_console;
 use crate::window_state;
 
 pub(crate) const SSH_NOT_PORTED: &str = "SSH MCP is not ported";
@@ -116,6 +117,7 @@ pub(crate) fn strip_wsl_unc(path: &str) -> Option<String> {
 
 async fn wsl_home(distro: &str) -> Option<String> {
     let mut command = tokio::process::Command::new("wsl.exe");
+    hide_console(&mut command);
     command.args(["-d", distro, "--exec", "bash", "-lc", "printf %s \"$HOME\""]);
     let output = tokio::time::timeout(Duration::from_secs(10), command.output())
         .await

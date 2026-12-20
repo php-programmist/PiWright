@@ -16,6 +16,7 @@ use crate::deploy::{upload_remote, watcher_targets, TargetPlan};
 use crate::git::exec::{wsl_cwd_for, wsl_distro};
 use crate::rpc::frames::ServerFrame;
 use crate::settings;
+use crate::win_spawn::hide_console;
 
 const DEBOUNCE_MS: u64 = 1500;
 const POLL_INTERVAL_MS: u64 = 1500;
@@ -427,7 +428,7 @@ fn root_rel_within(project_posix: &str, root_posix: &str) -> Option<String> {
 }
 
 async fn run_find(distro: &str, posix_root: &str) -> Option<std::process::Output> {
-    let mut child = tokio::process::Command::new("wsl.exe")
+    let mut child = hide_console(&mut tokio::process::Command::new("wsl.exe"))
         .args(["-d", distro, "--exec", "find", posix_root, "-type", "f", "-printf", FIND_FORMAT])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
