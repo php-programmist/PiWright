@@ -10,6 +10,8 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use crate::rpc::frames::ServerFrame;
 use crate::settings;
 
+mod plan;
+
 const HANDSHAKE: [&str; 6] = [
     "get_state",
     "get_available_models",
@@ -31,6 +33,10 @@ pub struct SessionHub {
     events: broadcast::Sender<ServerFrame>,
     clients: Arc<AtomicU64>,
     sessions: Sessions,
+    plan_tx: mpsc::UnboundedSender<plan::Msg>,
+    plan_rx: std::sync::Mutex<Option<mpsc::UnboundedReceiver<plan::Msg>>>,
+    loops: std::sync::Mutex<plan::LoopBook>,
+    schedule: std::sync::Mutex<plan::ScheduleBook>,
 }
 
 struct Session {
@@ -45,6 +51,8 @@ struct Session {
     turn_ended: AtomicBool,
     streaming: AtomicBool,
     telegram: AtomicBool,
+    image_input: AtomicBool,
+    check_turn: AtomicBool,
     meta: Mutex<Meta>,
 }
 
@@ -60,15 +68,32 @@ struct Meta {
 
 impl SessionHub {
     pub fn new(events: broadcast::Sender<ServerFrame>, clients: Arc<AtomicU64>) -> Self {
+        let (plan_tx, plan_rx) = mpsc::unbounded_channel();
         Self {
             events,
             clients,
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            plan_tx,
+            plan_rx: std::sync::Mutex::new(Some(plan_rx)),
+            loops: std::sync::Mutex::new(plan::LoopBook::default()),
+            schedule: std::sync::Mutex::new(plan::ScheduleBook::load()),
         }
     }
 
+    pub fn bind(self: &Arc<Self>) {
+        let Some(rx) = self.plan_rx.lock().expect("plan rx").take() else { return };
+        self.arm_schedule();
+        let hub = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut rx = rx;
+            while let Some(msg) = rx.recv().await {
+                hub.on_plan(msg).await;
+            }
+        });
+    }
+
     pub async fn new_session(&self, project: Value) -> Result<String, String> {
-        self.spawn(project, None, None).await
+        self.spawn(project, None, None, plan::SpawnExtra::default()).await
     }
 
     pub async fn open_session(
@@ -84,7 +109,7 @@ impl SessionHub {
             self.replay(&entry).await;
             return Ok(entry.host_id.clone());
         }
-        self.spawn(project, Some(session_file), title).await
+        self.spawn(project, Some(session_file), title, plan::SpawnExtra::default()).await
     }
 
     pub async fn list_sessions(&self) -> Value {
@@ -96,7 +121,7 @@ impl SessionHub {
         json!({ "active": active })
     }
 
-    pub async fn prompt(&self, host_id: &str, text: &str, behavior: Option<&str>) -> Result<Value, String> {
+    pub async fn prompt(&self, host_id: &str, text: &str, images: &[String], behavior: Option<&str>) -> Result<Value, String> {
         let entry = self.entry(host_id).await.ok_or_else(|| "unknown host".to_string())?;
         let command = if entry.streaming.load(Ordering::SeqCst) {
             match behavior {
@@ -110,8 +135,34 @@ impl SessionHub {
         if command == "prompt" {
             entry.own_prompt.store(true, Ordering::SeqCst);
         }
-        self.call(&entry, command, Some(&json!({ "message": text }))).await?;
+        let mut fields = json!({ "message": text });
+        if !images.is_empty() && entry.image_input.load(Ordering::SeqCst) {
+            let blocks = attachment_images(&entry.project, images);
+            if !blocks.is_empty() {
+                fields["images"] = Value::Array(blocks);
+            }
+        }
+        self.call(&entry, command, Some(&fields)).await?;
         Ok(json!({ "ok": true, "error": null }))
+    }
+
+    pub(super) fn mark_check(&self, host_id: &str) {
+        if let Some(entry) = self.sessions.lock().expect("sessions lock").get(host_id) {
+            entry.check_turn.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub(super) async fn set_model(&self, host_id: &str, key: &str) -> Result<(), String> {
+        let entry = self.entry(host_id).await.ok_or_else(|| "unknown host".to_string())?;
+        let (provider, model_id) = key.split_once('/').unwrap_or((key, key));
+        self.call(&entry, "set_model", Some(&json!({ "provider": provider, "modelId": model_id }))).await?;
+        Ok(())
+    }
+
+    pub(super) async fn set_thinking(&self, host_id: &str, level: &str) -> Result<(), String> {
+        let entry = self.entry(host_id).await.ok_or_else(|| "unknown host".to_string())?;
+        self.call(&entry, "set_thinking_level", Some(&json!({ "level": level }))).await?;
+        Ok(())
     }
 
     pub async fn set_telegram(&self, host_id: &str, enabled: bool) -> Result<(), String> {
@@ -181,6 +232,7 @@ impl SessionHub {
         project: Value,
         session_file: Option<&str>,
         title: Option<&str>,
+        extra: plan::SpawnExtra<'_>,
     ) -> Result<String, String> {
         let program = pi_program()?;
         let dir = project
@@ -217,6 +269,8 @@ impl SessionHub {
             turn_ended: AtomicBool::new(false),
             streaming: AtomicBool::new(false),
             telegram: AtomicBool::new(false),
+            image_input: AtomicBool::new(false),
+            check_turn: AtomicBool::new(false),
             meta: Mutex::new(Meta {
                 title: title.unwrap_or("New Chat").to_string(),
                 model: None,
@@ -235,11 +289,24 @@ impl SessionHub {
             self.events.clone(),
             self.sessions.clone(),
             self.clients.clone(),
+            self.plan_tx.clone(),
         ));
         self.emit_status(&entry).await;
+        if let Some(parent) = extra.parent_session {
+            if let Err(error) = self.call(&entry, "new_session", Some(&json!({ "parentSession": parent }))).await {
+                self.remove(&entry).await;
+                return Err(error);
+            }
+        }
         if let Err(error) = self.handshake(&entry).await {
             self.remove(&entry).await;
             return Err(error);
+        }
+        if let Some(model) = extra.model {
+            let _ = self.set_model(&entry.host_id, model).await;
+        }
+        if let Some(level) = extra.thinking {
+            let _ = self.set_thinking(&entry.host_id, level).await;
         }
         entry.state.store(STATE_READY, Ordering::SeqCst);
         self.emit_status(&entry).await;
@@ -296,6 +363,7 @@ impl SessionHub {
                 (Some(provider), Some(id)) => Some(format!("{provider}/{id}")),
                 _ => None,
             };
+            entry.image_input.store(model.get("imageInput").and_then(Value::as_bool).unwrap_or(false), Ordering::SeqCst);
         }
         if let Some(level) = data.get("thinkingLevel").and_then(Value::as_str) {
             meta.thinking_level = Some(level.to_string());
@@ -442,6 +510,7 @@ async fn reader_task(
     events: broadcast::Sender<ServerFrame>,
     sessions: Sessions,
     clients: Arc<AtomicU64>,
+    plan_tx: mpsc::UnboundedSender<plan::Msg>,
 ) {
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
@@ -471,18 +540,32 @@ async fn reader_task(
         if kind == "extension_ui_request" {
             continue;
         }
-        translate(&entry, &events, &value, kind, clients.load(Ordering::SeqCst));
+        if kind == "entry_appended" {
+            if let Some(msg) = plan::handoff_msg(&entry.host_id, &value) {
+                let _ = plan_tx.send(msg);
+            }
+            continue;
+        }
+        translate(&entry, &events, &value, kind, clients.load(Ordering::SeqCst), &plan_tx);
     }
     entry.state.store(STATE_DISCONNECTED, Ordering::SeqCst);
     entry.streaming.store(false, Ordering::SeqCst);
     sessions.lock().expect("sessions lock").remove(&entry.host_id);
+    let _ = plan_tx.send(plan::Msg::HostGone(entry.host_id.clone()));
     let _ = events.send(ServerFrame::Event {
         channel: "pi:status".to_string(),
         value: entry.status_json().await,
     });
 }
 
-fn translate(entry: &Session, events: &broadcast::Sender<ServerFrame>, value: &Value, kind: &str, clients: u64) {
+fn translate(
+    entry: &Session,
+    events: &broadcast::Sender<ServerFrame>,
+    value: &Value,
+    kind: &str,
+    clients: u64,
+    plan_tx: &mpsc::UnboundedSender<plan::Msg>,
+) {
     match kind {
         "agent_start" => {
             let external = !entry.own_prompt.swap(false, Ordering::SeqCst);
@@ -490,6 +573,21 @@ fn translate(entry: &Session, events: &broadcast::Sender<ServerFrame>, value: &V
             entry.streaming.store(true, Ordering::SeqCst);
             entry.state.store(STATE_STREAMING, Ordering::SeqCst);
             emit_event(events, &entry.host_id, json!({ "type": "turn_start", "external": external }));
+            let _ = plan_tx.send(plan::Msg::TurnStart { host_id: entry.host_id.clone(), external });
+        }
+        "tool_execution_start" => {
+            let Some(id) = value.get("toolCallId").and_then(Value::as_str) else { return };
+            let name = value.get("toolName").and_then(Value::as_str).unwrap_or("tool");
+            let nested = value.get("parentToolCallId").and_then(Value::as_str).is_some();
+            emit_event(
+                events,
+                &entry.host_id,
+                json!({
+                    "type": "tool_start",
+                    "call": { "id": id, "name": name, "args": value.get("args").cloned().unwrap_or(json!({})), "parentToolCallId": value.get("parentToolCallId") }
+                }),
+            );
+            let _ = plan_tx.send(plan::Msg::Tool { host_id: entry.host_id.clone(), name: name.to_string(), nested });
         }
         "agent_end" | "agent_settled" => {
             if entry.turn_ended.swap(true, Ordering::SeqCst) {
@@ -497,7 +595,10 @@ fn translate(entry: &Session, events: &broadcast::Sender<ServerFrame>, value: &V
             }
             entry.streaming.store(false, Ordering::SeqCst);
             entry.state.store(STATE_IDLE, Ordering::SeqCst);
-            emit_event(events, &entry.host_id, json!({ "type": "turn_end" }));
+            let check = entry.check_turn.swap(false, Ordering::SeqCst);
+            let event = if check { json!({ "type": "turn_end", "check": true }) } else { json!({ "type": "turn_end" }) };
+            emit_event(events, &entry.host_id, event);
+            let _ = plan_tx.send(plan::Msg::TurnEnd { host_id: entry.host_id.clone(), check });
             crate::notify::from_owner(
                 &entry.host_id,
                 "turn_end",
@@ -580,6 +681,37 @@ fn content_text(content: Option<&Value>) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
+    }
+}
+
+fn attachment_images(project: &Value, names: &[String]) -> Vec<Value> {
+    let Some(dir) = project.get("dir").and_then(Value::as_str) else { return Vec::new() };
+    let mut blocks = Vec::new();
+    for name in names {
+        if !safe_attachment_name(name) {
+            continue;
+        }
+        let Some(mime) = image_mime(name) else { continue };
+        let path = std::path::Path::new(dir).join(".pi").join("attachments").join(name);
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
+        blocks.push(json!({ "type": "image", "data": data, "mimeType": mime }));
+    }
+    blocks
+}
+
+fn safe_attachment_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains("..") && name.chars().all(|ch| ch.is_alphanumeric() || ch == '.' || ch == '_' || ch == '-')
+}
+
+fn image_mime(name: &str) -> Option<&'static str> {
+    match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        _ => None,
     }
 }
 

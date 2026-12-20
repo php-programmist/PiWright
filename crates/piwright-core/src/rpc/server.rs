@@ -95,7 +95,7 @@ impl RpcServer {
             events: events.clone(),
             hello,
             shell: shell.clone(),
-            hub,
+            hub: hub.clone(),
             files: files.clone(),
             terminal,
             clients,
@@ -105,6 +105,7 @@ impl RpcServer {
         });
         let remote = {
             let _guard = runtime.enter();
+            hub.bind();
             remote::spawn(conn.clone())
         };
         runtime.spawn(accept_loop(listener, conn, secret.clone(), remote.clone()));
@@ -342,6 +343,16 @@ fn is_session_channel(channel: &str) -> bool {
             | "sessions:open"
             | "sessions:list"
             | "session:prompt"
+            | "session:schedule"
+            | "session:scheduled-list"
+            | "session:scheduled-cancel"
+            | "loop:start"
+            | "loop:stop"
+            | "loop:resume"
+            | "loop:set-remaining"
+            | "loop:get"
+            | "loops:snapshot"
+            | "stats:query"
             | "session:abort"
             | "telegram:toggle-session"
             | "daemon:status"
@@ -422,12 +433,36 @@ async fn local_session_frame(frame: &ClientFrame, hub: &SessionHub) -> ServerFra
             }
         }
         "sessions:list" => value_result(frame.id, hub.list_sessions().await),
+        "stats:query" => value_result(frame.id, crate::stats::query(&frame.args)),
+        "session:schedule" => value_result(frame.id, hub.schedule_prompt(frame.args.first().unwrap_or(&Value::Null))),
+        "session:scheduled-list" => value_result(frame.id, hub.scheduled_list()),
+        "session:scheduled-cancel" => {
+            let id = frame.args.first().and_then(Value::as_str).unwrap_or("");
+            value_result(frame.id, hub.cancel_scheduled(id))
+        }
+        "loop:start" => {
+            let host_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
+            let prompt = frame.args.get(1).and_then(Value::as_str).unwrap_or("");
+            let max = frame.args.get(2).and_then(Value::as_i64).or_else(|| frame.args.get(2).and_then(Value::as_f64).map(|n| n as i64)).unwrap_or(1);
+            let exit = frame.args.get(3).and_then(Value::as_str).unwrap_or("");
+            value_result(frame.id, hub.start_loop(host_id, prompt, max, exit))
+        }
+        "loop:stop" => value_result(frame.id, hub.stop_loop(frame.args.first().and_then(Value::as_str).unwrap_or(""))),
+        "loop:resume" => value_result(frame.id, hub.resume_loop(frame.args.first().and_then(Value::as_str).unwrap_or(""))),
+        "loop:set-remaining" => {
+            let host_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
+            let remaining = frame.args.get(1).and_then(Value::as_i64).or_else(|| frame.args.get(1).and_then(Value::as_f64).map(|n| n as i64)).unwrap_or(1);
+            value_result(frame.id, hub.set_loop_remaining(host_id, remaining))
+        }
+        "loop:get" => value_result(frame.id, hub.get_loop(frame.args.first().and_then(Value::as_str).unwrap_or(""))),
+        "loops:snapshot" => value_result(frame.id, hub.loops_snapshot()),
         "session:prompt" => {
             let host_id = frame.args.first().and_then(Value::as_str);
             let text = frame.args.get(1).and_then(Value::as_str);
+            let images = string_args(frame.args.get(2));
             let behavior = frame.args.get(3).and_then(Value::as_str);
             match (host_id, text) {
-                (Some(host_id), Some(text)) => match hub.prompt(host_id, text, behavior).await {
+                (Some(host_id), Some(text)) => match hub.prompt(host_id, text, &images, behavior).await {
                     Ok(_) => value_result(frame.id, json!({ "ok": true, "error": null })),
                     Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
                 },
@@ -624,6 +659,13 @@ fn reply(text: &str, shell: &ShellSlot, files: &FileHub, remote: &RemoteHub) -> 
             },
         },
     }
+}
+
+fn string_args(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 fn value_result(id: u64, value: Value) -> ServerFrame {

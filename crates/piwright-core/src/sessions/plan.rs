@@ -1,0 +1,786 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{json, Value};
+
+use super::SessionHub;
+use crate::rpc::frames::ServerFrame;
+use crate::settings;
+use crate::window_state::user_data_dir;
+
+pub(super) enum Msg {
+    TurnStart { host_id: String, external: bool },
+    Tool { host_id: String, name: String, nested: bool },
+    TurnEnd { host_id: String, check: bool },
+    Handoff {
+        host_id: String,
+        prompt: String,
+        model: Option<String>,
+        thinking: Option<String>,
+        project: Option<String>,
+    },
+    Fire(String),
+    HostGone(String),
+}
+
+pub(super) fn handoff_msg(host_id: &str, value: &Value) -> Option<Msg> {
+    let entry = value.get("entry")?;
+    if entry.get("customType").and_then(Value::as_str) != Some("piwright:handoff") {
+        return None;
+    }
+    let data = entry.get("data")?;
+    let prompt = data.get("prompt").and_then(Value::as_str)?.trim().to_string();
+    if prompt.is_empty() {
+        return None;
+    }
+    Some(Msg::Handoff {
+        host_id: host_id.to_string(),
+        prompt,
+        model: data.get("model").and_then(Value::as_str).map(str::to_string),
+        thinking: data.get("thinkingLevel").and_then(Value::as_str).map(str::to_string),
+        project: data.get("project").and_then(Value::as_str).map(str::to_string),
+    })
+}
+
+#[derive(Default)]
+pub(super) struct LoopBook {
+    by_host: HashMap<String, LoopState>,
+}
+
+struct LoopState {
+    prompt: String,
+    exit_condition: String,
+    remaining: i64,
+    active: bool,
+    reason: Option<String>,
+    project: Value,
+    session_file: Option<String>,
+    tool_seen: bool,
+    stop_requested: bool,
+    checking: bool,
+    turn_handled: bool,
+    external: bool,
+    iteration: i64,
+    base_name: String,
+    spawn_times: Vec<i64>,
+}
+
+pub(super) struct ScheduleBook {
+    items: Vec<Scheduled>,
+}
+
+#[derive(Clone)]
+struct Scheduled {
+    id: String,
+    target_host_id: String,
+    target_title: String,
+    project: Value,
+    text: String,
+    images: Vec<String>,
+    model: Option<String>,
+    thinking_level: Option<String>,
+    trigger: Trigger,
+    loop_spec: Option<LoopSpec>,
+    created_at: i64,
+}
+
+#[derive(Clone)]
+enum Trigger {
+    After { source_host_id: String, source_title: String },
+    At { at_epoch_ms: i64 },
+}
+
+#[derive(Clone)]
+struct LoopSpec {
+    max_iterations: i64,
+    exit_condition: String,
+}
+
+enum Step {
+    None,
+    Stop { host_id: String, reason: String },
+    Check { host_id: String, text: String },
+    Spawn { host_id: String },
+}
+
+impl SessionHub {
+    pub(super) fn arm_schedule(&self) {
+        let due: Vec<(String, i64)> = self
+            .schedule
+            .lock()
+            .expect("schedule")
+            .items
+            .iter()
+            .filter_map(|item| match item.trigger {
+                Trigger::At { at_epoch_ms } => Some((item.id.clone(), at_epoch_ms)),
+                Trigger::After { .. } => None,
+            })
+            .collect();
+        for (id, at) in due {
+            self.arm_at(id, at);
+        }
+    }
+
+    pub(super) async fn on_plan(self: &Arc<Self>, msg: Msg) {
+        match msg {
+            Msg::TurnStart { host_id, external } => self.on_turn_start(&host_id, external),
+            Msg::Tool { host_id, name, nested } => self.on_tool(&host_id, &name, nested),
+            Msg::TurnEnd { host_id, check } => {
+                let step = self.on_turn_end(&host_id);
+                self.run_step(step).await;
+                if !check {
+                    self.fire_after(&host_id).await;
+                }
+            }
+            Msg::Handoff { host_id, prompt, model, thinking, project } => {
+                let hub = Arc::clone(self);
+                tokio::spawn(async move {
+                    hub.handoff(&host_id, &prompt, model.as_deref(), thinking.as_deref(), project.as_deref()).await;
+                });
+            }
+            Msg::Fire(id) => self.fire_id(&id).await,
+            Msg::HostGone(host_id) => {
+                self.loops.lock().expect("loops").by_host.remove(&host_id);
+                let mut schedule = self.schedule.lock().expect("schedule");
+                let before = schedule.items.len();
+                schedule.items.retain(|item| {
+                    item.target_host_id != host_id
+                        && !matches!(&item.trigger, Trigger::After { source_host_id, .. } if source_host_id == &host_id)
+                });
+                let changed = schedule.items.len() != before;
+                drop(schedule);
+                if changed {
+                    self.persist_schedule();
+                    self.emit_scheduled();
+                }
+            }
+        }
+    }
+
+    pub(crate) fn start_loop(&self, host_id: &str, prompt: &str, max_iterations: i64, exit_condition: &str) -> Value {
+        let Some(entry) = self.sessions.lock().expect("sessions").get(host_id).cloned() else {
+            return Value::Null;
+        };
+        let meta = entry.meta.lock().expect("meta");
+        let state = LoopState {
+            prompt: prompt.to_string(),
+            exit_condition: exit_condition.to_string(),
+            remaining: clamp_iterations(max_iterations),
+            active: true,
+            reason: None,
+            project: entry.project.clone(),
+            session_file: meta.session_file.clone(),
+            tool_seen: false,
+            stop_requested: false,
+            checking: false,
+            turn_handled: false,
+            external: false,
+            iteration: 1,
+            base_name: clean_title(&meta.title),
+            spawn_times: Vec::new(),
+        };
+        let info = info_json(&state);
+        self.loops.lock().expect("loops").by_host.insert(host_id.to_string(), state);
+        drop(meta);
+        self.emit_loop(host_id, &info, Value::Null);
+        self.persist_loops();
+        info
+    }
+
+    pub(crate) fn stop_loop(&self, host_id: &str) -> Value {
+        let mut loops = self.loops.lock().expect("loops");
+        let Some(state) = loops.by_host.get_mut(host_id) else { return Value::Null };
+        state.active = false;
+        state.reason = Some("user".to_string());
+        let info = info_json(state);
+        drop(loops);
+        self.emit_loop(host_id, &info, Value::Null);
+        self.persist_loops();
+        info
+    }
+
+    pub(crate) fn resume_loop(&self, host_id: &str) -> Value {
+        let mut loops = self.loops.lock().expect("loops");
+        let Some(state) = loops.by_host.get_mut(host_id) else { return Value::Null };
+        state.active = true;
+        state.reason = None;
+        let info = info_json(state);
+        drop(loops);
+        self.emit_loop(host_id, &info, Value::Null);
+        self.persist_loops();
+        info
+    }
+
+    pub(crate) fn set_loop_remaining(&self, host_id: &str, remaining: i64) -> Value {
+        let mut loops = self.loops.lock().expect("loops");
+        let Some(state) = loops.by_host.get_mut(host_id) else { return Value::Null };
+        state.remaining = clamp_iterations(remaining);
+        let info = info_json(state);
+        drop(loops);
+        self.emit_loop(host_id, &info, Value::Null);
+        self.persist_loops();
+        info
+    }
+
+    pub(crate) fn get_loop(&self, host_id: &str) -> Value {
+        self.loops.lock().expect("loops").by_host.get(host_id).map(info_json).unwrap_or(Value::Null)
+    }
+
+    pub(crate) fn loops_snapshot(&self) -> Value {
+        let loops = self.loops.lock().expect("loops");
+        let items: Vec<Value> = loops
+            .by_host
+            .iter()
+            .map(|(host_id, state)| json!({ "hostId": host_id, "info": info_json(state) }))
+            .collect();
+        Value::Array(items)
+    }
+
+    pub(crate) fn schedule_prompt(&self, input: &Value) -> Value {
+        let Some(target_host_id) = input.get("targetHostId").and_then(Value::as_str) else {
+            return json!({ "ok": false, "error": "Invalid request" });
+        };
+        let Some(text) = input.get("text").and_then(Value::as_str) else {
+            return json!({ "ok": false, "error": "Invalid request" });
+        };
+        let Some(entry) = self.sessions.lock().expect("sessions").get(target_host_id).cloned() else {
+            return json!({ "ok": false, "error": "Target session not found" });
+        };
+        let Some(trigger) = parse_trigger(input.get("trigger")) else {
+            return json!({ "ok": false, "error": "Invalid request" });
+        };
+        let meta = entry.meta.lock().expect("meta");
+        let item = Scheduled {
+            id: random_id(),
+            target_host_id: target_host_id.to_string(),
+            target_title: meta.title.clone(),
+            project: entry.project.clone(),
+            text: text.to_string(),
+            images: string_list(input.get("images")),
+            model: input.get("model").and_then(Value::as_str).map(str::to_string),
+            thinking_level: input.get("thinkingLevel").and_then(Value::as_str).map(str::to_string),
+            trigger,
+            loop_spec: parse_loop(input.get("loop")),
+            created_at: now_ms(),
+        };
+        drop(meta);
+        if let Trigger::At { at_epoch_ms } = item.trigger {
+            self.arm_at(item.id.clone(), at_epoch_ms);
+        }
+        self.schedule.lock().expect("schedule").items.push(item);
+        self.persist_schedule();
+        self.emit_scheduled();
+        json!({ "ok": true, "error": null })
+    }
+
+    pub(crate) fn scheduled_list(&self) -> Value {
+        let items: Vec<Value> = self.schedule.lock().expect("schedule").items.iter().map(scheduled_json).collect();
+        json!({ "ok": true, "error": null, "items": items })
+    }
+
+    pub(crate) fn cancel_scheduled(&self, id: &str) -> Value {
+        let mut schedule = self.schedule.lock().expect("schedule");
+        let before = schedule.items.len();
+        schedule.items.retain(|item| item.id != id);
+        let removed = schedule.items.len() != before;
+        drop(schedule);
+        if !removed {
+            return json!({ "ok": false, "error": "Scheduled prompt not found" });
+        }
+        self.persist_schedule();
+        self.emit_scheduled();
+        json!({ "ok": true, "error": null })
+    }
+
+    fn on_turn_start(&self, host_id: &str, external: bool) {
+        let mut loops = self.loops.lock().expect("loops");
+        let Some(state) = loops.by_host.get_mut(host_id) else { return };
+        if external {
+            state.external = true;
+            return;
+        }
+        state.external = false;
+        state.tool_seen = false;
+        state.stop_requested = false;
+        state.turn_handled = false;
+    }
+
+    fn on_tool(&self, host_id: &str, name: &str, nested: bool) {
+        if nested {
+            return;
+        }
+        let mut loops = self.loops.lock().expect("loops");
+        let Some(state) = loops.by_host.get_mut(host_id) else { return };
+        if state.external {
+            return;
+        }
+        state.tool_seen = true;
+        if name == "loop_stop" {
+            state.stop_requested = true;
+        }
+    }
+
+    fn on_turn_end(&self, host_id: &str) -> Step {
+        let mut loops = self.loops.lock().expect("loops");
+        let Some(state) = loops.by_host.get_mut(host_id) else { return Step::None };
+        if state.external {
+            state.external = false;
+            return Step::None;
+        }
+        if state.turn_handled {
+            return Step::None;
+        }
+        if state.checking {
+            state.checking = false;
+            state.turn_handled = true;
+            state.tool_seen = false;
+            return if state.stop_requested {
+                Step::Stop { host_id: host_id.to_string(), reason: "exit".to_string() }
+            } else {
+                Step::Spawn { host_id: host_id.to_string() }
+            };
+        }
+        if !state.tool_seen || state.stop_requested {
+            state.turn_handled = true;
+            return if state.active {
+                Step::Stop {
+                    host_id: host_id.to_string(),
+                    reason: if state.stop_requested { "exit" } else { "agent" }.to_string(),
+                }
+            } else {
+                Step::None
+            };
+        }
+        if !state.active {
+            return Step::None;
+        }
+        if state.remaining <= 0 || short_circuit(&state.spawn_times) {
+            state.turn_handled = true;
+            let reason = if state.remaining <= 0 { "max" } else { "short-circuit" };
+            return Step::Stop { host_id: host_id.to_string(), reason: reason.to_string() };
+        }
+        if state.exit_condition.trim().is_empty() {
+            state.turn_handled = true;
+            state.tool_seen = false;
+            return Step::Spawn { host_id: host_id.to_string() };
+        }
+        state.checking = true;
+        state.turn_handled = true;
+        state.tool_seen = false;
+        let text = check_prompt(&state.exit_condition);
+        Step::Check { host_id: host_id.to_string(), text }
+    }
+
+    async fn run_step(self: &Arc<Self>, step: Step) {
+        match step {
+            Step::None => {}
+            Step::Stop { host_id, reason } => self.finish_loop(&host_id, &reason),
+            Step::Check { host_id, text } => {
+                let hub = Arc::clone(self);
+                tokio::spawn(async move {
+                    hub.mark_check(&host_id);
+                    let _ = hub.prompt(&host_id, &text, &[], None).await;
+                });
+            }
+            Step::Spawn { host_id } => {
+                let hub = Arc::clone(self);
+                tokio::spawn(async move { hub.spawn_iteration(&host_id).await });
+            }
+        }
+    }
+
+    fn finish_loop(&self, host_id: &str, reason: &str) {
+        let mut loops = self.loops.lock().expect("loops");
+        let Some(state) = loops.by_host.get_mut(host_id) else { return };
+        state.active = false;
+        state.reason = Some(reason.to_string());
+        let info = info_json(state);
+        drop(loops);
+        self.emit_loop(host_id, &info, Value::Null);
+        self.persist_loops();
+    }
+
+    async fn spawn_iteration(self: &Arc<Self>, previous: &str) {
+        let (project, prompt, remaining) = {
+            let mut loops = self.loops.lock().expect("loops");
+            let Some(state) = loops.by_host.get_mut(previous) else { return };
+            if !state.active {
+                return;
+            }
+            state.remaining -= 1;
+            state.iteration += 1;
+            state.spawn_times.push(now_ms());
+            if state.spawn_times.len() > 3 {
+                state.spawn_times.remove(0);
+            }
+            let info = json!({ "active": false, "remaining": state.remaining, "reason": null });
+            let project = state.project.clone();
+            let prompt = state.prompt.clone();
+            let remaining = state.remaining;
+            drop(loops);
+            self.emit_loop(previous, &info, Value::Null);
+            (project, prompt, remaining)
+        };
+        let created = self.spawn(project, None, None, SpawnExtra::default()).await;
+        let Ok(created) = created else {
+            self.finish_loop(previous, "error");
+            return;
+        };
+        let session_file = self.session_file_of(&created);
+        let moved = {
+            let mut loops = self.loops.lock().expect("loops");
+            let Some(mut state) = loops.by_host.remove(previous) else { return };
+            if !state.active {
+                return;
+            }
+            state.session_file = session_file;
+            let info = info_json(&state);
+            loops.by_host.insert(created.clone(), state);
+            info
+        };
+        self.emit_loop(&created, &moved, json!(previous));
+        self.persist_loops();
+        if self.prompt(&created, &prompt, &[], None).await.is_err() {
+            self.finish_loop(&created, "error");
+        }
+        let _ = remaining;
+    }
+
+    async fn fire_after(self: &Arc<Self>, host_id: &str) {
+        let due: Vec<Scheduled> = {
+            let mut schedule = self.schedule.lock().expect("schedule");
+            let mut due = Vec::new();
+            schedule.items.retain(|item| match &item.trigger {
+                Trigger::After { source_host_id, .. } if source_host_id == host_id => {
+                    due.push(item.clone());
+                    false
+                }
+                _ => true,
+            });
+            due
+        };
+        if due.is_empty() {
+            return;
+        }
+        self.persist_schedule();
+        self.emit_scheduled();
+        for item in due {
+            self.deliver(item).await;
+        }
+    }
+
+    async fn fire_id(self: &Arc<Self>, id: &str) {
+        let item = {
+            let schedule = self.schedule.lock().expect("schedule");
+            schedule.items.iter().find(|item| item.id == id).cloned()
+        };
+        let Some(item) = item else { return };
+        if let Trigger::At { at_epoch_ms } = item.trigger {
+            if at_epoch_ms > now_ms() + 20 {
+                self.arm_at(item.id.clone(), at_epoch_ms);
+                return;
+            }
+        }
+        {
+            let mut schedule = self.schedule.lock().expect("schedule");
+            schedule.items.retain(|stored| stored.id != id);
+        }
+        self.persist_schedule();
+        self.emit_scheduled();
+        self.deliver(item).await;
+    }
+
+    async fn deliver(self: &Arc<Self>, item: Scheduled) {
+        let streaming = self
+            .sessions
+            .lock()
+            .expect("sessions")
+            .get(&item.target_host_id)
+            .map(|entry| entry.streaming.load(std::sync::atomic::Ordering::SeqCst))
+            .unwrap_or(false);
+        if item.loop_spec.is_some() && streaming {
+            self.schedule.lock().expect("schedule").items.push(item.clone());
+            self.arm_at(item.id.clone(), now_ms() + 200);
+            return;
+        }
+        if !streaming {
+            if let Some(model) = &item.model {
+                let _ = self.set_model(&item.target_host_id, model).await;
+            }
+            if let Some(level) = &item.thinking_level {
+                let _ = self.set_thinking(&item.target_host_id, level).await;
+            }
+        }
+        if let Some(spec) = &item.loop_spec {
+            if flag("loopsEnabled") {
+                let current = self.get_loop(&item.target_host_id);
+                if current.get("active").and_then(Value::as_bool) != Some(true) {
+                    self.start_loop(&item.target_host_id, &item.text, spec.max_iterations, &spec.exit_condition);
+                }
+            }
+        }
+        let behavior = if streaming { Some("followUp") } else { None };
+        let _ = self.prompt(&item.target_host_id, &item.text, &item.images, behavior).await;
+    }
+
+    async fn handoff(&self, parent_host: &str, prompt: &str, model: Option<&str>, thinking: Option<&str>, project_name: Option<&str>) {
+        if !flag("handoffEnabled") {
+            self.emit_pi(parent_host, json!({ "type": "notify", "message": "Handoff is disabled in settings", "isError": true }));
+            return;
+        }
+        let Some(parent) = self.sessions.lock().expect("sessions").get(parent_host).cloned() else { return };
+        let project = match project_name.map(str::trim).filter(|name| !name.is_empty()) {
+            Some(name) => match resolve_project(name) {
+                Some(project) => project,
+                None => {
+                    self.emit_pi(parent_host, json!({ "type": "notify", "message": format!("handoff failed: project not found: {name}"), "isError": true }));
+                    return;
+                }
+            },
+            None => parent.project.clone(),
+        };
+        let parent_file = parent.meta.lock().expect("meta").session_file.clone();
+        let created = self
+            .spawn(
+                project.clone(),
+                None,
+                None,
+                SpawnExtra { parent_session: parent_file.as_deref(), model, thinking },
+            )
+            .await;
+        let Ok(created) = created else {
+            self.emit_pi(parent_host, json!({ "type": "notify", "message": "handoff failed: session was not created", "isError": true }));
+            return;
+        };
+        self.emit_pi(&created, json!({ "type": "handoff_created", "project": project }));
+        if self.prompt(&created, prompt, &[], None).await.is_err() {
+            self.emit_pi(&created, json!({ "type": "turn_error", "message": "Handoff prompt failed to start" }));
+            self.emit_pi(parent_host, json!({ "type": "notify", "message": "handoff failed: prompt failed to start", "isError": true }));
+        }
+    }
+
+    fn arm_at(&self, id: String, at_epoch_ms: i64) {
+        let tx = self.plan_tx.clone();
+        tokio::spawn(async move {
+            let wait = (at_epoch_ms - now_ms()).clamp(0, 60_000) as u64;
+            tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
+            let _ = tx.send(Msg::Fire(id));
+        });
+    }
+
+    fn session_file_of(&self, host_id: &str) -> Option<String> {
+        self.sessions.lock().expect("sessions").get(host_id).and_then(|entry| entry.meta.lock().expect("meta").session_file.clone())
+    }
+
+    fn emit_loop(&self, host_id: &str, info: &Value, previous: Value) {
+        self.emit_pi(host_id, json!({ "type": "loop_state", "info": info, "previousHostId": previous }));
+    }
+
+    fn emit_pi(&self, host_id: &str, event: Value) {
+        let _ = self.events.send(ServerFrame::Event {
+            channel: "pi:event".to_string(),
+            value: json!({ "hostId": host_id, "event": event }),
+        });
+    }
+
+    fn emit_scheduled(&self) {
+        let _ = self.events.send(ServerFrame::Event { channel: "scheduled:changed".to_string(), value: Value::Null });
+    }
+
+    fn persist_loops(&self) {
+        let loops = self.loops.lock().expect("loops");
+        let items: Vec<Value> = loops
+            .by_host
+            .values()
+            .filter(|state| state.session_file.is_some() && (state.active || state.reason.as_deref() == Some("paused")))
+            .map(|state| {
+                json!({
+                    "sessionFile": state.session_file,
+                    "project": state.project,
+                    "prompt": state.prompt,
+                    "exitCondition": state.exit_condition,
+                    "remaining": state.remaining,
+                    "iteration": state.iteration,
+                    "baseName": state.base_name
+                })
+            })
+            .collect();
+        drop(loops);
+        let _ = settings::set(&json!({ "loops": items }));
+    }
+
+    fn persist_schedule(&self) {
+        let items: Vec<Value> = self.schedule.lock().expect("schedule").items.iter().map(scheduled_json).collect();
+        let path = schedule_path();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension("json.tmp");
+        if fs::write(&tmp, json!({ "version": 1, "items": items }).to_string()).is_ok() {
+            let _ = fs::rename(&tmp, path);
+        }
+    }
+}
+
+impl ScheduleBook {
+    pub(super) fn load() -> Self {
+        let Ok(text) = fs::read_to_string(schedule_path()) else { return Self { items: Vec::new() } };
+        let Ok(raw) = serde_json::from_str::<Value>(&text) else { return Self { items: Vec::new() } };
+        let Some(items) = raw.get("items").and_then(Value::as_array) else { return Self { items: Vec::new() } };
+        Self { items: items.iter().filter_map(parse_scheduled).collect() }
+    }
+}
+
+pub(super) struct SpawnExtra<'a> {
+    pub parent_session: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub thinking: Option<&'a str>,
+}
+
+impl Default for SpawnExtra<'_> {
+    fn default() -> Self {
+        Self { parent_session: None, model: None, thinking: None }
+    }
+}
+
+fn parse_scheduled(value: &Value) -> Option<Scheduled> {
+    Some(Scheduled {
+        id: value.get("id").and_then(Value::as_str)?.to_string(),
+        target_host_id: value.get("targetHostId").and_then(Value::as_str)?.to_string(),
+        target_title: value.get("targetTitle").and_then(Value::as_str).unwrap_or("Session").to_string(),
+        project: value.get("project").cloned().unwrap_or(Value::Null),
+        text: value.get("text").and_then(Value::as_str)?.to_string(),
+        images: string_list(value.get("images")),
+        model: value.get("model").and_then(Value::as_str).map(str::to_string),
+        thinking_level: value.get("thinkingLevel").and_then(Value::as_str).map(str::to_string),
+        trigger: parse_trigger(value.get("trigger"))?,
+        loop_spec: parse_loop(value.get("loop")),
+        created_at: value.get("createdAt").and_then(Value::as_i64).unwrap_or(0),
+    })
+}
+
+fn parse_trigger(value: Option<&Value>) -> Option<Trigger> {
+    let value = value?;
+    match value.get("kind").and_then(Value::as_str) {
+        Some("after") => Some(Trigger::After {
+            source_host_id: value.get("sourceHostId").and_then(Value::as_str)?.to_string(),
+            source_title: value.get("sourceTitle").and_then(Value::as_str).unwrap_or("").to_string(),
+        }),
+        Some("at") => Some(Trigger::At { at_epoch_ms: value.get("atEpochMs").and_then(json_i64)? }),
+        _ => None,
+    }
+}
+
+fn parse_loop(value: Option<&Value>) -> Option<LoopSpec> {
+    let value = value?;
+    if value.is_null() {
+        return None;
+    }
+    Some(LoopSpec {
+        max_iterations: value.get("maxIterations").and_then(json_i64)?,
+        exit_condition: value.get("exitCondition").and_then(Value::as_str)?.to_string(),
+    })
+}
+
+fn scheduled_json(item: &Scheduled) -> Value {
+    let trigger = match &item.trigger {
+        Trigger::After { source_host_id, source_title } => json!({ "kind": "after", "sourceHostId": source_host_id, "sourceTitle": source_title }),
+        Trigger::At { at_epoch_ms } => json!({ "kind": "at", "atEpochMs": at_epoch_ms }),
+    };
+    let loop_spec = item.loop_spec.as_ref().map(|spec| json!({ "maxIterations": spec.max_iterations, "exitCondition": spec.exit_condition }));
+    json!({
+        "id": item.id,
+        "targetHostId": item.target_host_id,
+        "targetTitle": item.target_title,
+        "project": item.project,
+        "text": item.text,
+        "images": item.images,
+        "model": item.model,
+        "thinkingLevel": item.thinking_level,
+        "trigger": trigger,
+        "loop": loop_spec,
+        "createdAt": item.created_at
+    })
+}
+
+fn info_json(state: &LoopState) -> Value {
+    json!({ "active": state.active, "remaining": state.remaining, "reason": state.reason })
+}
+
+fn check_prompt(exit_condition: &str) -> String {
+    format!("Проверь условие выхода из петли: «{exit_condition}». Если оно ВЫПОЛНЕНО — вызови инструмент loop_stop и заверши ход. Если НЕ выполнено — ответь одним коротким предложением, что условие пока не выполнено, БЕЗ вызова каких-либо инструментов.")
+}
+
+fn clamp_iterations(value: i64) -> i64 {
+    value.clamp(1, 999)
+}
+
+fn clean_title(title: &str) -> String {
+    let trimmed = title.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.last() == Some(&b')') {
+        if let Some(open) = trimmed.rfind(" (") {
+            if trimmed[open + 2..trimmed.len() - 1].chars().all(|c| c.is_ascii_digit()) {
+                let cleaned = trimmed[..open].trim();
+                if !cleaned.is_empty() {
+                    return cleaned.to_string();
+                }
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+fn short_circuit(times: &[i64]) -> bool {
+    if times.len() < 2 {
+        return false;
+    }
+    let now = now_ms();
+    let start = times.len() - 2;
+    let window = [times[start], times[start + 1], now];
+    window.windows(2).all(|pair| pair[1] - pair[0] < 10_000)
+}
+
+fn flag(name: &str) -> bool {
+    settings::get().get(name).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn resolve_project(name: &str) -> Option<Value> {
+    let query = name.trim().to_lowercase().replace('\\', "/");
+    let settings = settings::get();
+    let projects = settings.get("projects").and_then(Value::as_array)?;
+    let dir_of = |project: &Value| {
+        project.get("dir").and_then(Value::as_str).unwrap_or("").to_lowercase().replace('\\', "/").trim_end_matches('/').to_string()
+    };
+    projects.iter().find(|project| project.get("name").and_then(Value::as_str).unwrap_or("").to_lowercase() == query).cloned().or_else(|| {
+        projects.iter().find(|project| dir_of(project) == query).cloned()
+    }).or_else(|| projects.iter().find(|project| dir_of(project).ends_with(&format!("/{query}"))).cloned())
+}
+
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    value.and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
+}
+
+fn json_i64(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| value.as_f64().map(|number| number as i64))
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|time| time.as_millis() as i64).unwrap_or(0)
+}
+
+fn random_id() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("system RNG unavailable");
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn schedule_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("PIWRIGHT_SCHEDULE_FILE") {
+        return PathBuf::from(path);
+    }
+    user_data_dir().join("scheduled-prompts.json")
+}

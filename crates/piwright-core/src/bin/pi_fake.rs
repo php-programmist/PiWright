@@ -47,12 +47,19 @@ fn rpc_loop() {
         let command = request.get("type").and_then(Value::as_str).unwrap_or("");
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         let message = request.get("message").and_then(Value::as_str).unwrap_or("");
+        note(&request);
         match command {
             "get_state" => respond(&id, command, json!({
                 "sessionId": "fake",
                 "sessionFile": session_file,
                 "sessionName": "Fake",
-                "model": { "provider": "fake", "id": "fake", "name": "fake", "contextWindow": 1000 },
+                "model": {
+                    "provider": "fake",
+                    "id": "fake",
+                    "name": "fake",
+                    "contextWindow": 1000,
+                    "imageInput": std::env::var("PIWRIGHT_FAKE_IMAGE").ok().as_deref() == Some("1")
+                },
                 "thinkingLevel": "off"
             })),
             "get_available_models" => respond(&id, command, json!({ "models": [] })),
@@ -80,6 +87,26 @@ fn rpc_loop() {
                         }));
                         emit(&json!({ "type": "agent_end" }));
                     }
+                    ("prompt", "again") => {
+                        emit(&json!({ "type": "agent_start" }));
+                        emit(&json!({ "type": "tool_execution_start", "toolCallId": "t1", "toolName": "bash", "args": {} }));
+                        emit(&json!({ "type": "agent_end" }));
+                    }
+                    ("prompt", "emit-handoff") => {
+                        emit(&json!({
+                            "type": "entry_appended",
+                            "entry": {
+                                "type": "custom",
+                                "customType": "piwright:handoff",
+                                "data": { "prompt": "carry context", "model": "fake/fake", "thinkingLevel": "low", "project": null }
+                            }
+                        }));
+                    }
+                    ("prompt", text) if text.starts_with("Проверь условие") => {
+                        emit(&json!({ "type": "agent_start" }));
+                        emit(&json!({ "type": "tool_execution_start", "toolCallId": "t2", "toolName": "loop_stop", "args": {} }));
+                        emit(&json!({ "type": "agent_end" }));
+                    }
                     ("prompt", _) => {}
                     (_, _) => emit(&json!({ "type": "queue_update", "steering": [message], "followUp": [] })),
                 }
@@ -91,6 +118,16 @@ fn rpc_loop() {
             }
             _ => respond(&id, command, json!({})),
         }
+    }
+}
+
+fn note(request: &Value) {
+    let Ok(path) = std::env::var("PIWRIGHT_FAKE_LOG") else { return };
+    let mut line = request.to_string();
+    line.push('\n');
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        use std::io::Write;
+        let _ = file.write_all(line.as_bytes());
     }
 }
 

@@ -18,6 +18,7 @@ pub mod remote;
 pub mod rpc;
 pub mod secrets;
 pub(crate) mod sessions;
+pub(crate) mod stats;
 pub mod settings;
 pub mod shell;
 pub mod terminal;
