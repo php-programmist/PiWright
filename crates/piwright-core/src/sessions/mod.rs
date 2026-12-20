@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -25,6 +25,7 @@ const STATE_READY: u8 = 1;
 const STATE_STREAMING: u8 = 2;
 const STATE_IDLE: u8 = 3;
 const STATE_DISCONNECTED: u8 = 4;
+const STATE_WAITING: u8 = 5;
 const OUTBOUND_BUFFER: usize = 64;
 
 type Sessions = Arc<Mutex<HashMap<String, Arc<Session>>>>;
@@ -53,6 +54,12 @@ struct Session {
     telegram: AtomicBool,
     image_input: AtomicBool,
     check_turn: AtomicBool,
+    subagents: Mutex<HashSet<String>>,
+    workflows: Mutex<HashSet<String>>,
+    waiting_subagents: AtomicBool,
+    subagent_tool_seen: AtomicBool,
+    turn_finished: AtomicBool,
+    grace_gen: AtomicU64,
     meta: Mutex<Meta>,
 }
 
@@ -149,6 +156,13 @@ impl SessionHub {
     pub(super) fn mark_check(&self, host_id: &str) {
         if let Some(entry) = self.sessions.lock().expect("sessions lock").get(host_id) {
             entry.check_turn.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub(super) fn session_settled(&self, host_id: &str) -> bool {
+        match self.sessions.lock().expect("sessions lock").get(host_id) {
+            Some(entry) => matches!(entry.state.load(Ordering::SeqCst), STATE_READY | STATE_IDLE),
+            None => false,
         }
     }
 
@@ -271,6 +285,12 @@ impl SessionHub {
             telegram: AtomicBool::new(false),
             image_input: AtomicBool::new(false),
             check_turn: AtomicBool::new(false),
+            subagents: Mutex::new(HashSet::new()),
+            workflows: Mutex::new(HashSet::new()),
+            waiting_subagents: AtomicBool::new(false),
+            subagent_tool_seen: AtomicBool::new(false),
+            turn_finished: AtomicBool::new(false),
+            grace_gen: AtomicU64::new(0),
             meta: Mutex::new(Meta {
                 title: title.unwrap_or("New Chat").to_string(),
                 model: None,
@@ -544,10 +564,14 @@ async fn reader_task(
             if let Some(msg) = plan::handoff_msg(&entry.host_id, &value) {
                 let _ = plan_tx.send(msg);
             }
+            if let Some((msg_kind, msg_id)) = plan::subagent_entry(&value) {
+                subagent_activity(&entry, &events, &plan_tx, clients.load(Ordering::SeqCst), msg_kind, msg_id.as_deref());
+            }
             continue;
         }
         translate(&entry, &events, &value, kind, clients.load(Ordering::SeqCst), &plan_tx);
     }
+    entry.grace_gen.fetch_add(1, Ordering::SeqCst);
     entry.state.store(STATE_DISCONNECTED, Ordering::SeqCst);
     entry.streaming.store(false, Ordering::SeqCst);
     sessions.lock().expect("sessions lock").remove(&entry.host_id);
@@ -559,7 +583,7 @@ async fn reader_task(
 }
 
 fn translate(
-    entry: &Session,
+    entry: &Arc<Session>,
     events: &broadcast::Sender<ServerFrame>,
     value: &Value,
     kind: &str,
@@ -572,6 +596,10 @@ fn translate(
             entry.turn_ended.store(false, Ordering::SeqCst);
             entry.streaming.store(true, Ordering::SeqCst);
             entry.state.store(STATE_STREAMING, Ordering::SeqCst);
+            entry.subagent_tool_seen.store(false, Ordering::SeqCst);
+            entry.turn_finished.store(false, Ordering::SeqCst);
+            entry.waiting_subagents.store(false, Ordering::SeqCst);
+            entry.grace_gen.fetch_add(1, Ordering::SeqCst);
             emit_event(events, &entry.host_id, json!({ "type": "turn_start", "external": external }));
             let _ = plan_tx.send(plan::Msg::TurnStart { host_id: entry.host_id.clone(), external });
         }
@@ -579,6 +607,9 @@ fn translate(
             let Some(id) = value.get("toolCallId").and_then(Value::as_str) else { return };
             let name = value.get("toolName").and_then(Value::as_str).unwrap_or("tool");
             let nested = value.get("parentToolCallId").and_then(Value::as_str).is_some();
+            if !nested && (name == "Agent" || name == "SubagentWorkflow") {
+                entry.subagent_tool_seen.store(true, Ordering::SeqCst);
+            }
             emit_event(
                 events,
                 &entry.host_id,
@@ -594,17 +625,38 @@ fn translate(
                 return;
             }
             entry.streaming.store(false, Ordering::SeqCst);
-            entry.state.store(STATE_IDLE, Ordering::SeqCst);
-            let check = entry.check_turn.swap(false, Ordering::SeqCst);
-            let event = if check { json!({ "type": "turn_end", "check": true }) } else { json!({ "type": "turn_end" }) };
-            emit_event(events, &entry.host_id, event);
-            let _ = plan_tx.send(plan::Msg::TurnEnd { host_id: entry.host_id.clone(), check });
-            crate::notify::from_owner(
-                &entry.host_id,
-                "turn_end",
-                entry.telegram.load(Ordering::SeqCst),
-                clients,
-            );
+            if std::env::var("PIWRIGHT_LOST_TURN_END").as_deref() == Ok("1") {
+                entry.state.store(STATE_IDLE, Ordering::SeqCst);
+                return;
+            }
+            let has_subagents = !entry.subagents.lock().expect("subagents").is_empty()
+                || !entry.workflows.lock().expect("workflows").is_empty();
+            if has_subagents {
+                entry.waiting_subagents.store(true, Ordering::SeqCst);
+                entry.state.store(STATE_WAITING, Ordering::SeqCst);
+                return;
+            }
+            if entry.subagent_tool_seen.load(Ordering::SeqCst) {
+                entry.state.store(STATE_WAITING, Ordering::SeqCst);
+                arm_session_grace(entry, events, plan_tx, clients);
+                return;
+            }
+            finish_turn(entry, events, clients, plan_tx);
+        }
+        "subagents:created" | "subagents:started" => {
+            subagent_activity(entry, events, plan_tx, clients, "started", value.get("id").and_then(Value::as_str));
+        }
+        "subagents:completed" | "subagents:failed" => {
+            subagent_activity(entry, events, plan_tx, clients, "completed", value.get("id").and_then(Value::as_str));
+        }
+        "subagents:workflow_started" => {
+            subagent_activity(entry, events, plan_tx, clients, "workflow_started", value.get("id").and_then(Value::as_str));
+        }
+        "subagents:workflow_settled" => {
+            subagent_activity(entry, events, plan_tx, clients, "workflow_settled", value.get("id").and_then(Value::as_str));
+        }
+        "subagents:disposed" => {
+            subagent_activity(entry, events, plan_tx, clients, "disposed", None);
         }
         "message_update" => {
             let Some(event) = value.get("assistantMessageEvent") else {
@@ -655,12 +707,117 @@ fn emit_event(events: &broadcast::Sender<ServerFrame>, host_id: &str, event: Val
     });
 }
 
+fn subagent_activity(
+    entry: &Arc<Session>,
+    events: &broadcast::Sender<ServerFrame>,
+    plan_tx: &mpsc::UnboundedSender<plan::Msg>,
+    clients: u64,
+    msg_kind: &'static str,
+    id: Option<&str>,
+) {
+    emit_event(events, &entry.host_id, json!({ "type": "subagents_activity", "kind": msg_kind, "id": id }));
+    track_subagents(entry, events, plan_tx, clients, msg_kind, id);
+    let _ = plan_tx.send(plan::Msg::Subagents {
+        host_id: entry.host_id.clone(),
+        kind: msg_kind,
+        id: id.map(str::to_string),
+    });
+}
+
+fn track_subagents(
+    entry: &Arc<Session>,
+    events: &broadcast::Sender<ServerFrame>,
+    plan_tx: &mpsc::UnboundedSender<plan::Msg>,
+    clients: u64,
+    kind: &str,
+    id: Option<&str>,
+) {
+    let mut subagents = entry.subagents.lock().expect("subagents");
+    let mut workflows = entry.workflows.lock().expect("workflows");
+    match kind {
+        "disposed" => {
+            subagents.clear();
+            workflows.clear();
+        }
+        "started" => if let Some(id) = id {
+            subagents.insert(id.to_string());
+        },
+        "completed" => if let Some(id) = id {
+            subagents.remove(id);
+        },
+        "workflow_started" => if let Some(id) = id {
+            workflows.insert(id.to_string());
+        },
+        "workflow_settled" => if let Some(id) = id {
+            workflows.remove(id);
+        },
+        _ => {}
+    }
+    let waiting = entry.waiting_subagents.load(Ordering::SeqCst);
+    let empty = subagents.is_empty() && workflows.is_empty();
+    drop((subagents, workflows));
+    if waiting && empty {
+        arm_session_grace(entry, events, plan_tx, clients);
+    }
+}
+
+fn arm_session_grace(
+    entry: &Arc<Session>,
+    events: &broadcast::Sender<ServerFrame>,
+    plan_tx: &mpsc::UnboundedSender<plan::Msg>,
+    clients: u64,
+) {
+    let gen = entry.grace_gen.load(Ordering::SeqCst);
+    let entry = entry.clone();
+    let events = events.clone();
+    let plan_tx = plan_tx.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(grace_ms())).await;
+        if entry.grace_gen.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        let empty = entry.subagents.lock().expect("subagents").is_empty()
+            && entry.workflows.lock().expect("workflows").is_empty();
+        if empty {
+            finish_turn(&entry, &events, clients, &plan_tx);
+        } else {
+            entry.waiting_subagents.store(true, Ordering::SeqCst);
+        }
+    });
+}
+
+fn finish_turn(entry: &Session, events: &broadcast::Sender<ServerFrame>, clients: u64, plan_tx: &mpsc::UnboundedSender<plan::Msg>) {
+    if entry.turn_finished.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    entry.waiting_subagents.store(false, Ordering::SeqCst);
+    entry.state.store(STATE_IDLE, Ordering::SeqCst);
+    let check = entry.check_turn.swap(false, Ordering::SeqCst);
+    let event = if check { json!({ "type": "turn_end", "check": true }) } else { json!({ "type": "turn_end" }) };
+    emit_event(events, &entry.host_id, event);
+    let _ = plan_tx.send(plan::Msg::TurnEnd { host_id: entry.host_id.clone(), check });
+    crate::notify::from_owner(
+        &entry.host_id,
+        "turn_end",
+        entry.telegram.load(Ordering::SeqCst),
+        clients,
+    );
+}
+
+pub(super) fn grace_ms() -> u64 {
+    std::env::var("PIWRIGHT_LOOP_GRACE_MS")
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+        .unwrap_or(2000)
+}
+
 fn state_name(state: u8) -> &'static str {
     match state {
         STATE_STARTING => "starting",
         STATE_READY => "ready",
         STATE_STREAMING => "streaming",
         STATE_IDLE => "idle",
+        STATE_WAITING => "waiting",
         _ => "disconnected",
     }
 }

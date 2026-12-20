@@ -41,6 +41,9 @@ impl Drop for Env {
         std::env::remove_var("PIWRIGHT_FAKE_LOG");
         std::env::remove_var("PIWRIGHT_FAKE_IMAGE");
         std::env::remove_var("PIWRIGHT_SCHEDULE_FILE");
+        std::env::remove_var("PIWRIGHT_LOOP_GRACE_MS");
+        std::env::remove_var("PIWRIGHT_LOOP_WATCHDOG_MS");
+        std::env::remove_var("PIWRIGHT_LOST_TURN_END");
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -153,6 +156,160 @@ async fn loop_stops_when_agent_calls_loop_stop() {
     assert!(stopped, "loop did not stop on loop_stop");
     let again = log_text(&env).lines().filter(|line| line.contains("\"message\":\"again\"")).count();
     assert_eq!(again, 1, "loop spawned another iteration after stop");
+    drop(socket);
+    tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
+}
+
+#[tokio::test]
+async fn loop_grace_waits_without_check_and_stop_cancels_it() {
+    let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let env = Env::new("grace");
+    std::env::set_var("PIWRIGHT_LOOP_GRACE_MS", "80");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_host(&mut socket, &env.dir).await;
+    let started = rpc(&mut socket, 2, "loop:start", json!([host, "sub-hold", 3, "done"])).await;
+    assert_eq!(started["value"]["active"], json!(true), "{started}");
+    let prompted = rpc(&mut socket, 3, "session:prompt", json!([host, "sub-hold", [], null])).await;
+    assert_eq!(prompted["value"]["ok"], json!(true), "{prompted}");
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let log = log_text(&env);
+    assert!(!log.contains("Проверь условие"), "check prompt sent during grace: {log}");
+    let stopped = rpc(&mut socket, 4, "loop:stop", json!([host])).await;
+    assert_eq!(stopped["value"]["active"], json!(false), "{stopped}");
+    assert_eq!(stopped["value"]["reason"], json!("user"), "{stopped}");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let log = log_text(&env);
+    assert!(!log.contains("Проверь условие"), "check prompt sent after stop: {log}");
+    assert!(!log.contains("\"type\":\"abort\""), "abort sent during grace: {log}");
+    drop(socket);
+    tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
+}
+
+#[tokio::test]
+async fn watchdog_resolves_lost_turn_end() {
+    let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let env = Env::new("watchdog");
+    std::env::set_var("PIWRIGHT_LOOP_WATCHDOG_MS", "40");
+    std::env::set_var("PIWRIGHT_LOOP_GRACE_MS", "40");
+    std::env::set_var("PIWRIGHT_LOST_TURN_END", "1");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_host(&mut socket, &env.dir).await;
+    let started = rpc(&mut socket, 2, "loop:start", json!([host, "lost-end", 3, "done"])).await;
+    assert_eq!(started["value"]["active"], json!(true), "{started}");
+    let prompted = rpc(&mut socket, 3, "session:prompt", json!([host, "lost-end", [], null])).await;
+    assert_eq!(prompted["value"]["ok"], json!(true), "{prompted}");
+    std::env::remove_var("PIWRIGHT_LOST_TURN_END");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut notified = false;
+    while tokio::time::Instant::now() < deadline {
+        let frame = tokio::time::timeout_at(deadline, next_frame(&mut socket)).await.expect("watchdog notify");
+        let event = &frame["value"]["event"];
+        if frame["channel"] == "pi:event" && event["type"] == "notify" && event["message"] == "loop: turn resolved by watchdog" {
+            notified = true;
+            break;
+        }
+    }
+    assert!(notified, "watchdog notify missing");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut checked = false;
+    while tokio::time::Instant::now() < deadline {
+        if log_text(&env).contains("Проверь условие") {
+            checked = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(checked, "watchdog did not lead to a check prompt");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut stopped = false;
+    while tokio::time::Instant::now() < deadline {
+        let frame = tokio::time::timeout_at(deadline, next_frame(&mut socket)).await.expect("watchdog exit");
+        let event = &frame["value"]["event"];
+        if event["type"] == "loop_state" && event["info"]["active"] == false && event["info"]["reason"] == "exit" {
+            stopped = true;
+            break;
+        }
+    }
+    assert!(stopped, "watchdog check did not stop on loop_stop");
+    drop(socket);
+    tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
+}
+
+#[tokio::test]
+async fn loop_spawn_in_worktree_prefixes_prompt_and_notifies_sync_failure() {
+    let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let env = Env::new("wt");
+    let wt_dir = env.dir.join(".pi").join("worktrees").join("glm");
+    std::fs::create_dir_all(&wt_dir).expect("dir");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_host(&mut socket, &wt_dir).await;
+    let started = rpc(&mut socket, 2, "loop:start", json!([host, "again", 1, ""])).await;
+    assert_eq!(started["value"]["active"], json!(true), "{started}");
+    let prompted = rpc(&mut socket, 3, "session:prompt", json!([host, "again", [], null])).await;
+    assert_eq!(prompted["value"]["ok"], json!(true), "{prompted}");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut notified = false;
+    while tokio::time::Instant::now() < deadline {
+        let frame = tokio::time::timeout_at(deadline, next_frame(&mut socket)).await.expect("sync notify");
+        let event = &frame["value"]["event"];
+        if frame["channel"] == "pi:event"
+            && event["type"] == "notify"
+            && event["message"].as_str().unwrap_or("").starts_with("loop: worktree branch sync failed")
+        {
+            notified = true;
+            break;
+        }
+    }
+    assert!(notified, "worktree sync notify missing");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut prefixed = false;
+    while tokio::time::Instant::now() < deadline {
+        let log = log_text(&env);
+        if log.contains("Ты в git worktree «glm»") && log.contains("worktree-glm") && log.contains("again\"") {
+            prefixed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(prefixed, "worktree prompt prefix missing: {}", log_text(&env));
+    let snap = rpc(&mut socket, 4, "loops:snapshot", json!([])).await;
+    let active = snap["value"]
+        .as_array()
+        .map(|items| items.iter().any(|item| item["info"]["active"] == true))
+        .unwrap_or(false);
+    assert!(active, "sync failure must still leave the loop active: {snap}");
+    drop(socket);
+    tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
+}
+
+#[tokio::test]
+async fn loop_spawn_plain_iteration_has_no_worktree_notice() {
+    let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let env = Env::new("plain");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_host(&mut socket, &env.dir).await;
+    let started = rpc(&mut socket, 2, "loop:start", json!([host, "again", 1, ""])).await;
+    assert_eq!(started["value"]["active"], json!(true), "{started}");
+    let prompted = rpc(&mut socket, 3, "session:prompt", json!([host, "again", [], null])).await;
+    assert_eq!(prompted["value"]["ok"], json!(true), "{prompted}");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut spawned = false;
+    while tokio::time::Instant::now() < deadline {
+        let log = log_text(&env);
+        if log.lines().filter(|line| line.contains("\"message\":\"again\"")).count() >= 2 {
+            spawned = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(spawned, "plain iteration did not spawn: {}", log_text(&env));
+    let log = log_text(&env);
+    assert!(!log.contains("Ты в git worktree"), "unexpected worktree notice: {log}");
+    assert!(!log.contains("loop: worktree branch sync failed"), "unexpected sync notify: {log}");
     drop(socket);
     tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
 }

@@ -333,3 +333,43 @@ async fn generate_message_stays_not_ported() {
     drop_server(server).await;
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[tokio::test]
+async fn worktree_merge_base_merges_root_and_aborts_conflict() {
+    let root = fresh_dir("wt-merge");
+    init_repo(&root);
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git").args(args).current_dir(dir).output().expect("git");
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    std::fs::write(root.join("a.txt"), "v1\n").unwrap();
+    git(&root, &["add", "a.txt"]);
+    git(&root, &["commit", "-m", "base"]);
+    let wt = root.join(".pi").join("worktrees").join("glm");
+    git(&root, &["worktree", "add", "-b", "worktree-glm", wt.to_str().unwrap()]);
+    std::fs::write(root.join("b.txt"), "from-main\n").unwrap();
+    git(&root, &["add", "b.txt"]);
+    git(&root, &["commit", "-m", "main move"]);
+    let project = piwright_core::git::exec::Project {
+        kind: "native".to_string(),
+        dir: wt.to_string_lossy().replace('\\', "/"),
+        server_id: None,
+    };
+    piwright_core::git::ops::worktree_merge_base(&project).await.expect("merge base");
+    assert_eq!(std::fs::read_to_string(wt.join("b.txt")).unwrap(), "from-main\n");
+    std::fs::write(root.join("a.txt"), "main\n").unwrap();
+    git(&root, &["add", "a.txt"]);
+    git(&root, &["commit", "-m", "main edit"]);
+    std::fs::write(wt.join("a.txt"), "wt\n").unwrap();
+    git(&wt, &["add", "a.txt"]);
+    git(&wt, &["commit", "-m", "wt edit"]);
+    let err = piwright_core::git::ops::worktree_merge_base(&project).await.expect_err("conflict");
+    assert!(err.contains("merge") || err.contains("CONFLICT") || err.contains("conflict"), "{err}");
+    let merge_head = std::process::Command::new("git")
+        .args(["rev-parse", "-q", "--verify", "MERGE_HEAD"])
+        .current_dir(&wt)
+        .status()
+        .expect("rev-parse");
+    assert!(!merge_head.success(), "merge --abort left MERGE_HEAD");
+    std::fs::remove_dir_all(&root).ok();
+}

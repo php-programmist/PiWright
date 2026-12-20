@@ -86,6 +86,27 @@ pub fn has_worktree_named(porcelain: &str, name: &str) -> bool {
         .any(|path| path.ends_with(&format!("/.pi/worktrees/{name}")))
 }
 
+pub async fn worktree_merge_base(project: &Project) -> Result<(), String> {
+    let Some((root, _name)) = split_worktree_host_dir(&project.dir) else {
+        return Ok(());
+    };
+    let branch = run_git(project, &["branch", "--show-current"], GIT_TIMEOUT, Some(Path::new(&root)), &[]).await;
+    if branch.code != 0 {
+        return Err(error_of(&branch, "branch"));
+    }
+    let base = branch.stdout.trim();
+    if base.is_empty() {
+        return Err("Base branch not found (detached HEAD in the root checkout?)".to_string());
+    }
+    let worktree = Path::new(&project.dir);
+    let merge = run_git(project, &["merge", "--no-edit", base], GIT_TIMEOUT, Some(worktree), &[]).await;
+    if merge.code != 0 {
+        run_git(project, &["merge", "--abort"], GIT_TIMEOUT, Some(worktree), &[]).await;
+        return Err(error_of(&merge, "merge"));
+    }
+    Ok(())
+}
+
 pub fn split_worktree_host_dir(dir: &str) -> Option<(String, String)> {
     let normalized = dir.replace('\\', "/");
     let normalized = normalized.trim_end_matches('/');

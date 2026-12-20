@@ -92,6 +92,17 @@ fn rpc_loop() {
                         emit(&json!({ "type": "tool_execution_start", "toolCallId": "t1", "toolName": "bash", "args": {} }));
                         emit(&json!({ "type": "agent_end" }));
                     }
+                    ("prompt", "sub-hold") => {
+                        emit(&json!({ "type": "agent_start" }));
+                        emit(&json!({ "type": "tool_execution_start", "toolCallId": "t3", "toolName": "Agent", "args": {} }));
+                        emit(&json!({ "type": "subagents:started", "id": "sa-1" }));
+                        emit(&json!({ "type": "agent_end" }));
+                    }
+                    ("prompt", "lost-end") => {
+                        emit(&json!({ "type": "agent_start" }));
+                        emit(&json!({ "type": "tool_execution_start", "toolCallId": "t4", "toolName": "bash", "args": {} }));
+                        emit(&json!({ "type": "agent_end" }));
+                    }
                     ("prompt", "emit-handoff") => {
                         emit(&json!({
                             "type": "entry_appended",

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -7,6 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 
 use super::SessionHub;
+use crate::git::exec::project_of;
+use crate::git::ops::{split_worktree_host_dir, worktree_merge_base};
 use crate::rpc::frames::ServerFrame;
 use crate::settings;
 use crate::window_state::user_data_dir;
@@ -15,6 +17,9 @@ pub(super) enum Msg {
     TurnStart { host_id: String, external: bool },
     Tool { host_id: String, name: String, nested: bool },
     TurnEnd { host_id: String, check: bool },
+    Grace { host_id: String, gen: u64 },
+    Watchdog { host_id: String, gen: u64 },
+    Subagents { host_id: String, kind: &'static str, id: Option<String> },
     Handoff {
         host_id: String,
         prompt: String,
@@ -45,6 +50,23 @@ pub(super) fn handoff_msg(host_id: &str, value: &Value) -> Option<Msg> {
     })
 }
 
+pub(super) fn subagent_entry(value: &Value) -> Option<(&'static str, Option<String>)> {
+    let entry = value.get("entry")?;
+    if entry.get("customType").and_then(Value::as_str) != Some("piwright:subagents") {
+        return None;
+    }
+    let data = entry.get("data")?;
+    let kind = match data.get("kind").and_then(Value::as_str)? {
+        "started" => "started",
+        "completed" => "completed",
+        "workflow_started" => "workflow_started",
+        "workflow_settled" => "workflow_settled",
+        "disposed" => "disposed",
+        _ => return None,
+    };
+    Some((kind, data.get("id").and_then(Value::as_str).map(str::to_string)))
+}
+
 #[derive(Default)]
 pub(super) struct LoopBook {
     by_host: HashMap<String, LoopState>,
@@ -66,6 +88,13 @@ struct LoopState {
     iteration: i64,
     base_name: String,
     spawn_times: Vec<i64>,
+    subagents: HashSet<String>,
+    workflows: HashSet<String>,
+    waiting_subagents: bool,
+    work_turn_open: bool,
+    grace_gen: u64,
+    watchdog_gen: u64,
+    grace_pending: bool,
 }
 
 pub(super) struct ScheduleBook {
@@ -135,6 +164,89 @@ impl SessionHub {
                     self.fire_after(&host_id).await;
                 }
             }
+            Msg::Grace { host_id, gen } => {
+                let step = {
+                    let mut loops = self.loops.lock().expect("loops");
+                    let Some(state) = loops.by_host.get_mut(&host_id) else { return };
+                    if gen != state.grace_gen || !state.active {
+                        return;
+                    }
+                    state.grace_pending = false;
+                    if state.external {
+                        self.schedule_grace(&host_id, state);
+                        return;
+                    }
+                    if !state.subagents.is_empty() || !state.workflows.is_empty() {
+                        state.waiting_subagents = true;
+                        return;
+                    }
+                    state.checking = true;
+                    state.turn_handled = true;
+                    state.tool_seen = false;
+                    state.work_turn_open = false;
+                    Step::Check { host_id: host_id.clone(), text: check_prompt(&state.exit_condition) }
+                };
+                self.run_step(step).await;
+            }
+            Msg::Watchdog { host_id, gen } => {
+                let resolve = {
+                    let mut loops = self.loops.lock().expect("loops");
+                    let Some(state) = loops.by_host.get_mut(&host_id) else { return };
+                    if gen != state.watchdog_gen {
+                        return;
+                    }
+                    if !state.active || !state.work_turn_open || state.turn_handled {
+                        return;
+                    }
+                    if state.grace_pending || !self.session_settled(&host_id) {
+                        self.arm_watchdog(&host_id, state);
+                        return;
+                    }
+                    state.subagents.clear();
+                    state.workflows.clear();
+                    state.waiting_subagents = false;
+                    state.grace_pending = false;
+                    state.grace_gen += 1;
+                    true
+                };
+                if resolve {
+                    self.emit_pi(&host_id, json!({ "type": "notify", "message": "loop: turn resolved by watchdog", "isError": true }));
+                    let step = self.on_turn_end(&host_id);
+                    self.run_step(step).await;
+                }
+            }
+            Msg::Subagents { host_id, kind, id } => {
+                let step = {
+                    let mut loops = self.loops.lock().expect("loops");
+                    let Some(state) = loops.by_host.get_mut(&host_id) else { return };
+                    match kind {
+                        "disposed" => {
+                            state.subagents.clear();
+                            state.workflows.clear();
+                        }
+                        "started" => if let Some(id) = id {
+                            state.subagents.insert(id);
+                        },
+                        "completed" => if let Some(id) = id {
+                            state.subagents.remove(&id);
+                        },
+                        "workflow_started" => if let Some(id) = id {
+                            state.workflows.insert(id);
+                        },
+                        "workflow_settled" => if let Some(id) = id {
+                            state.workflows.remove(&id);
+                        },
+                        _ => {}
+                    }
+                    if state.waiting_subagents && state.subagents.is_empty() && state.workflows.is_empty() {
+                        state.waiting_subagents = false;
+                        self.decide(state, &host_id)
+                    } else {
+                        Step::None
+                    }
+                };
+                self.run_step(step).await;
+            }
             Msg::Handoff { host_id, prompt, model, thinking, project } => {
                 let hub = Arc::clone(self);
                 tokio::spawn(async move {
@@ -181,6 +293,13 @@ impl SessionHub {
             iteration: 1,
             base_name: clean_title(&meta.title),
             spawn_times: Vec::new(),
+            subagents: HashSet::new(),
+            workflows: HashSet::new(),
+            waiting_subagents: false,
+            work_turn_open: false,
+            grace_gen: 0,
+            watchdog_gen: 0,
+            grace_pending: false,
         };
         let info = info_json(&state);
         self.loops.lock().expect("loops").by_host.insert(host_id.to_string(), state);
@@ -195,6 +314,10 @@ impl SessionHub {
         let Some(state) = loops.by_host.get_mut(host_id) else { return Value::Null };
         state.active = false;
         state.reason = Some("user".to_string());
+        state.waiting_subagents = false;
+        state.grace_pending = false;
+        state.grace_gen += 1;
+        state.watchdog_gen += 1;
         let info = info_json(state);
         drop(loops);
         self.emit_loop(host_id, &info, Value::Null);
@@ -306,6 +429,35 @@ impl SessionHub {
         state.tool_seen = false;
         state.stop_requested = false;
         state.turn_handled = false;
+        state.work_turn_open = true;
+        state.grace_pending = false;
+        state.grace_gen += 1;
+        if state.active {
+            self.arm_watchdog(host_id, state);
+        }
+    }
+
+    fn arm_watchdog(&self, host_id: &str, state: &mut LoopState) {
+        state.watchdog_gen += 1;
+        let gen = state.watchdog_gen;
+        let host_id = host_id.to_string();
+        let tx = self.plan_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(watchdog_ms())).await;
+            let _ = tx.send(Msg::Watchdog { host_id, gen });
+        });
+    }
+
+    fn schedule_grace(&self, host_id: &str, state: &mut LoopState) {
+        state.grace_gen += 1;
+        state.grace_pending = true;
+        let gen = state.grace_gen;
+        let host_id = host_id.to_string();
+        let tx = self.plan_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(super::grace_ms())).await;
+            let _ = tx.send(Msg::Grace { host_id, gen });
+        });
     }
 
     fn on_tool(&self, host_id: &str, name: &str, nested: bool) {
@@ -337,14 +489,20 @@ impl SessionHub {
             state.checking = false;
             state.turn_handled = true;
             state.tool_seen = false;
+            state.work_turn_open = false;
             return if state.stop_requested {
                 Step::Stop { host_id: host_id.to_string(), reason: "exit".to_string() }
             } else {
                 Step::Spawn { host_id: host_id.to_string() }
             };
         }
+        self.decide(state, host_id)
+    }
+
+    fn decide(&self, state: &mut LoopState, host_id: &str) -> Step {
         if !state.tool_seen || state.stop_requested {
             state.turn_handled = true;
+            state.work_turn_open = false;
             return if state.active {
                 Step::Stop {
                     host_id: host_id.to_string(),
@@ -359,19 +517,18 @@ impl SessionHub {
         }
         if state.remaining <= 0 || short_circuit(&state.spawn_times) {
             state.turn_handled = true;
+            state.work_turn_open = false;
             let reason = if state.remaining <= 0 { "max" } else { "short-circuit" };
             return Step::Stop { host_id: host_id.to_string(), reason: reason.to_string() };
         }
         if state.exit_condition.trim().is_empty() {
             state.turn_handled = true;
             state.tool_seen = false;
+            state.work_turn_open = false;
             return Step::Spawn { host_id: host_id.to_string() };
         }
-        state.checking = true;
-        state.turn_handled = true;
-        state.tool_seen = false;
-        let text = check_prompt(&state.exit_condition);
-        Step::Check { host_id: host_id.to_string(), text }
+        self.schedule_grace(host_id, state);
+        Step::None
     }
 
     async fn run_step(self: &Arc<Self>, step: Step) {
@@ -424,6 +581,18 @@ impl SessionHub {
             self.emit_loop(previous, &info, Value::Null);
             (project, prompt, remaining)
         };
+        let dir = project.get("dir").and_then(Value::as_str).unwrap_or("").to_string();
+        let sync_error = match project_of(&[project.clone()]) {
+            Some(project) => worktree_merge_base(&project).await.err(),
+            None => None,
+        };
+        {
+            let loops = self.loops.lock().expect("loops");
+            let Some(state) = loops.by_host.get(previous) else { return };
+            if !state.active {
+                return;
+            }
+        }
         let created = self.spawn(project, None, None, SpawnExtra::default()).await;
         let Ok(created) = created else {
             self.finish_loop(previous, "error");
@@ -443,7 +612,16 @@ impl SessionHub {
         };
         self.emit_loop(&created, &moved, json!(previous));
         self.persist_loops();
-        if self.prompt(&created, &prompt, &[], None).await.is_err() {
+        if let Some(error) = sync_error {
+            self.emit_pi(&created, json!({ "type": "notify", "message": format!("loop: worktree branch sync failed: {error}"), "isError": true }));
+        }
+        let text = match split_worktree_host_dir(&dir) {
+            Some((_, name)) => format!(
+                "Ты в git worktree «{name}» (ветка worktree-{name}) — его создала PiWright для этой серии сессий. Работай в нём: изменения и коммиты — в эту ветку; новые worktree не создавай, ветки не переключай.\n\n{prompt}"
+            ),
+            None => prompt,
+        };
+        if self.prompt(&created, &text, &[], None).await.is_err() {
             self.finish_loop(&created, "error");
         }
         let _ = remaining;
@@ -708,6 +886,13 @@ fn scheduled_json(item: &Scheduled) -> Value {
 
 fn info_json(state: &LoopState) -> Value {
     json!({ "active": state.active, "remaining": state.remaining, "reason": state.reason })
+}
+
+fn watchdog_ms() -> u64 {
+    std::env::var("PIWRIGHT_LOOP_WATCHDOG_MS")
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+        .unwrap_or(15_000)
 }
 
 fn check_prompt(exit_condition: &str) -> String {
