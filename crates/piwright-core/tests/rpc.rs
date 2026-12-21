@@ -5,6 +5,7 @@ use piwright_core::shell::{run_save_dialog, ShellHost};
 use piwright_core::RpcServer;
 use serde_json::{json, Value};
 use std::sync::OnceLock;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
@@ -990,4 +991,156 @@ async fn settings_set_filters_open_session_tabs() {
     std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
     std::fs::remove_dir_all(&dir).ok();
     drop_server(server).await;
+}
+
+async fn spawn_feed_server(status: u16, body: &str) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("feed bind");
+    let addr = listener.local_addr().expect("feed addr").to_string();
+    let body = body.to_string();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf).await;
+            let head = if status == 200 {
+                format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body)
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+            };
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    addr
+}
+
+async fn invoke_and_read(socket: &mut Socket, id: u64, channel: &str) -> (Value, Vec<Value>) {
+    send_invoke(socket, id, channel).await;
+    let mut events = Vec::new();
+    loop {
+        let frame = next_frame(socket).await;
+        if frame["t"] == json!("result") && frame["id"] == json!(id) {
+            return (frame, events);
+        }
+        if frame["t"] == json!("event") {
+            events.push(frame);
+        }
+    }
+}
+
+#[tokio::test]
+async fn app_version_channel_returns_pkg_version() {
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    send_invoke(&mut socket, 1, "app:version").await;
+    assert_eq!(next_frame(&mut socket).await["value"], json!(env!("CARGO_PKG_VERSION")));
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn app_update_info_consumes_previous_version_once() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("update-info");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    std::fs::write(dir.join("update-state.json"), json!({ "lastVersion": "0.0.9" }).to_string()).expect("seed state");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    send_invoke(&mut socket, 1, "app:update-info").await;
+    assert_eq!(next_frame(&mut socket).await["value"], json!({ "updatedFrom": "0.0.9" }));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("update-state.json")).expect("state file")).expect("valid json");
+    assert_eq!(saved["lastVersion"], json!(env!("CARGO_PKG_VERSION")));
+    drop_server(server).await;
+    let server = RpcServer::start().expect("restart");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    send_invoke(&mut socket, 2, "app:update-info").await;
+    assert_eq!(next_frame(&mut socket).await["value"], json!({ "updatedFrom": Value::Null }));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn app_update_status_reports_newer_feed_version() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("update-status");
+    let feed = spawn_feed_server(200, "version: 99.0.0\nfiles: setup.exe\n").await;
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    std::env::set_var("PIWRIGHT_UPDATE_CHECK", "1");
+    std::fs::write(dir.join("settings.json"), json!({ "updateUrl": format!("http://{feed}/") }).to_string()).expect("seed settings");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let mut events = Vec::new();
+    let mut value = Value::Null;
+    for id in 1..=25 {
+        let (result, frames) = invoke_and_read(&mut socket, id, "app:update-status").await;
+        events.extend(frames);
+        value = result["value"].clone();
+        if value["availableVersion"] == json!("99.0.0") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert_eq!(value["availableVersion"], json!("99.0.0"));
+    assert_eq!(value["phase"], json!("idle"));
+    assert!(events.iter().any(|event| event["channel"] == json!("app:update-event") && event["value"]["availableVersion"] == json!("99.0.0")), "update event must be broadcast: {events:?}");
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_UPDATE_CHECK");
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn app_update_status_feed_404_stays_idle() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("update-404");
+    let feed = spawn_feed_server(404, "").await;
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    std::env::set_var("PIWRIGHT_UPDATE_CHECK", "1");
+    std::fs::write(dir.join("settings.json"), json!({ "updateUrl": format!("http://{feed}/") }).to_string()).expect("seed settings");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    for id in 1..=5 {
+        let (result, events) = invoke_and_read(&mut socket, id, "app:update-status").await;
+        assert_eq!(result["value"], json!({ "availableVersion": Value::Null, "phase": "idle" }));
+        assert!(events.is_empty());
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_UPDATE_CHECK");
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn app_update_status_dismissed_version_stays_idle() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("update-dismissed");
+    let feed = spawn_feed_server(200, "version: 99.0.0\n").await;
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    std::env::set_var("PIWRIGHT_UPDATE_CHECK", "1");
+    std::fs::write(
+        dir.join("settings.json"),
+        json!({ "updateUrl": format!("http://{feed}/"), "dismissedUpdateVersion": "99.0.0" }).to_string(),
+    )
+    .expect("seed settings");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    for id in 1..=5 {
+        let (result, events) = invoke_and_read(&mut socket, id, "app:update-status").await;
+        assert_eq!(result["value"], json!({ "availableVersion": Value::Null, "phase": "idle" }));
+        assert!(events.is_empty());
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_UPDATE_CHECK");
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
 }

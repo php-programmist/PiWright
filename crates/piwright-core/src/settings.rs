@@ -574,6 +574,12 @@ fn sanitize_patch(patch: &Map<String, Value>) -> Map<String, Value> {
         }
         _ => {}
     }
+    match patch.get("dismissedUpdateVersion") {
+        Some(value) if value.is_null() || value.is_string() => {
+            out.insert("dismissedUpdateVersion".to_string(), value.clone());
+        }
+        _ => {}
+    }
     // Как в Electron: успешная смена модели помнит выбранную модель (register.ts: settings.set({lastModel})).
     match patch.get("lastModel") {
         Some(value) if value.is_null() || value.is_string() => {

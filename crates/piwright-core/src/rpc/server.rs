@@ -42,6 +42,7 @@ pub(crate) struct Conn {
     pub files: Arc<FileHub>,
     pub terminal: Arc<TerminalHub>,
     pub remote: OnceLock<Arc<RemoteHub>>,
+    pub updates: Arc<crate::updates::Updates>,
 }
 
 pub struct RpcServer {
@@ -55,6 +56,7 @@ pub struct RpcServer {
     shell: ShellSlot,
     files: Arc<FileHub>,
     remote: Arc<RemoteHub>,
+    updates: Arc<crate::updates::Updates>,
 }
 
 impl RpcServer {
@@ -79,6 +81,8 @@ impl RpcServer {
         let hub = Arc::new(SessionHub::new(events.clone()));
         let files = Arc::new(FileHub::new(events.clone()));
         let terminal = Arc::new(TerminalHub::new(events.clone()));
+        let update_info = crate::updates::consume_update_info(&user_data_dir(), env!("CARGO_PKG_VERSION"));
+        let updates = Arc::new(crate::updates::Updates::new(update_info, events.clone(), &runtime));
         let conn = Arc::new(Conn {
             events: events.clone(),
             hello,
@@ -87,6 +91,7 @@ impl RpcServer {
             files: files.clone(),
             terminal,
             remote: OnceLock::new(),
+            updates: updates.clone(),
         });
         let remote = {
             let _guard = runtime.enter();
@@ -107,6 +112,7 @@ impl RpcServer {
             shell,
             files,
             remote,
+            updates,
         })
     }
 
@@ -146,6 +152,7 @@ impl RpcServer {
 impl Drop for RpcServer {
     fn drop(&mut self) {
         crate::deploy::watch::shutdown();
+        self.updates.shutdown();
     }
 }
 
@@ -187,6 +194,7 @@ async fn accept_loop(listener: TokioListener, conn: Arc<Conn>, secret: String, r
                     conn.files.clone(),
                     conn.terminal.clone(),
                     remote,
+                    conn.updates.clone(),
                 )
                 .await;
             }
@@ -213,6 +221,7 @@ where
             conn.files.clone(),
             conn.terminal.clone(),
             remote,
+            conn.updates.clone(),
         )
         .await;
         if phone {
@@ -231,6 +240,7 @@ async fn handle_socket<S>(
     files: Arc<FileHub>,
     terminal: Arc<TerminalHub>,
     remote: Arc<RemoteHub>,
+    updates: Arc<crate::updates::Updates>,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -261,9 +271,10 @@ async fn handle_socket<S>(
                                 let hub = hub.clone();
                                 let files = files.clone();
                                 let remote = remote.clone();
+                                let updates = updates.clone();
                                 let events_tx = events_tx.clone();
                                 tokio::spawn(async move {
-                                    let reply = invoke_frame(frame, shell, hub, files, &events_tx, remote).await;
+                                    let reply = invoke_frame(frame, shell, hub, files, &events_tx, remote, updates).await;
                                     let _ = replies.send(reply).await;
                                 });
                             }
@@ -311,6 +322,7 @@ async fn invoke_frame(
     files: Arc<FileHub>,
     events_tx: &broadcast::Sender<ServerFrame>,
     remote: Arc<RemoteHub>,
+    updates: Arc<crate::updates::Updates>,
 ) -> ServerFrame {
     if is_session_channel(&frame.channel) {
         return local_session_frame(&frame, &hub).await;
@@ -368,6 +380,15 @@ async fn invoke_frame(
         let chat_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
         let token = frame.args.get(1).and_then(Value::as_str).unwrap_or("");
         return value_result(frame.id, notify::test_message(chat_id, token).await);
+    }
+    if frame.channel == "app:version" {
+        return value_result(frame.id, json!(env!("CARGO_PKG_VERSION")));
+    }
+    if frame.channel == "app:update-info" {
+        return value_result(frame.id, updates.update_info_value());
+    }
+    if frame.channel == "app:update-status" {
+        return value_result(frame.id, updates.status_value());
     }
     reply(&frame, &shell, &files, &remote)
 }
