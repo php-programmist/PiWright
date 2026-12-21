@@ -68,6 +68,7 @@ struct Session {
     subagent_tool_seen: AtomicBool,
     turn_finished: AtomicBool,
     grace_gen: AtomicU64,
+    closed: AtomicBool,
     meta: Mutex<Meta>,
 }
 
@@ -174,11 +175,46 @@ impl SessionHub {
         }
     }
 
-    pub(super) async fn set_model(&self, host_id: &str, key: &str) -> Result<(), String> {
-        let entry = self.entry(host_id).await.ok_or_else(|| "unknown host".to_string())?;
-        let (provider, model_id) = key.split_once('/').unwrap_or((key, key));
+    pub async fn set_model(&self, host_id: &str, key: &str) -> Result<Value, String> {
+        let entry = self.entry(host_id).await.ok_or_else(|| "Session not found".to_string())?;
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            return Err("Model key is empty".to_string());
+        }
+        let (provider, model_id) = trimmed.split_once('/').unwrap_or((trimmed, trimmed));
         self.call(&entry, "set_model", Some(&json!({ "provider": provider, "modelId": model_id }))).await?;
-        Ok(())
+        entry.meta.lock().expect("meta lock").model = Some(trimmed.to_string());
+        self.emit_status(&entry).await;
+        Ok(json!({ "ok": true, "error": null }))
+    }
+
+    /// Крестик строки: процесс останавливается, петля и расписание забываются.
+    /// `closed` гасит отчёт дисконнекта reader-задачи — строка уже снята клиеном.
+    pub async fn close(&self, host_id: &str) -> Result<Value, String> {
+        let Some(entry) = self.entry(host_id).await else {
+            return Ok(json!({ "ok": true, "error": null }));
+        };
+        entry.closed.store(true, Ordering::SeqCst);
+        self.sessions.lock().expect("sessions lock").remove(&entry.host_id);
+        let _ = self.plan_tx.send(plan::Msg::HostGone(entry.host_id.clone()));
+        if let Some(mut child) = entry.child.lock().expect("child lock").take() {
+            let _ = child.start_kill();
+        }
+        Ok(json!({ "ok": true, "error": null }))
+    }
+
+    /// Переименование: заголовок в статусе + `set_session_name` у pi (имя пишет pi в файл сессии).
+    pub async fn rename(&self, host_id: &str, name: &str) -> Result<Value, String> {
+        let entry = self.entry(host_id).await.ok_or_else(|| "Session not found".to_string())?;
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("Session name is empty".to_string());
+        }
+        entry.meta.lock().expect("meta lock").title = trimmed.to_string();
+        emit_event(&self.events, &entry.host_id, json!({ "type": "session_name", "name": trimmed }));
+        self.call(&entry, "set_session_name", Some(&json!({ "name": trimmed }))).await?;
+        self.emit_status(&entry).await;
+        Ok(json!({ "ok": true, "error": null }))
     }
 
     pub(super) async fn set_thinking(&self, host_id: &str, level: &str) -> Result<(), String> {
@@ -301,6 +337,7 @@ impl SessionHub {
             subagent_tool_seen: AtomicBool::new(false),
             turn_finished: AtomicBool::new(false),
             grace_gen: AtomicU64::new(0),
+            closed: AtomicBool::new(false),
             meta: Mutex::new(Meta {
                 title: title.unwrap_or("New Chat").to_string(),
                 model: None,
@@ -582,6 +619,9 @@ async fn reader_task(
         translate(&entry, &events, &value, kind, clients.load(Ordering::SeqCst), &plan_tx);
     }
     entry.grace_gen.fetch_add(1, Ordering::SeqCst);
+    if entry.closed.load(Ordering::SeqCst) {
+        return;
+    }
     entry.state.store(STATE_DISCONNECTED, Ordering::SeqCst);
     entry.streaming.store(false, Ordering::SeqCst);
     sessions.lock().expect("sessions lock").remove(&entry.host_id);

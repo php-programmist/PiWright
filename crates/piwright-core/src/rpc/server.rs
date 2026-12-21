@@ -362,6 +362,8 @@ fn is_session_channel(channel: &str) -> bool {
         "sessions:new"
             | "sessions:open"
             | "sessions:list"
+            | "sessions:close"
+            | "sessions:rename"
             | "session:prompt"
             | "session:schedule"
             | "session:scheduled-list"
@@ -374,6 +376,7 @@ fn is_session_channel(channel: &str) -> bool {
             | "loops:snapshot"
             | "stats:query"
             | "session:abort"
+            | "session:set-model"
             | "telegram:toggle-session"
             | "daemon:status"
             | "daemon:stop-background"
@@ -453,6 +456,21 @@ async fn local_session_frame(frame: &ClientFrame, hub: &SessionHub) -> ServerFra
             }
         }
         "sessions:list" => value_result(frame.id, hub.list_sessions().await),
+        "sessions:close" => {
+            let host_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
+            match hub.close(host_id).await {
+                Ok(value) => value_result(frame.id, value),
+                Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
+            }
+        }
+        "sessions:rename" => {
+            let host_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
+            let name = frame.args.get(1).and_then(Value::as_str).unwrap_or("");
+            match hub.rename(host_id, name).await {
+                Ok(value) => value_result(frame.id, value),
+                Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
+            }
+        }
         "stats:query" => value_result(frame.id, crate::stats::query(&frame.args)),
         "session:schedule" => value_result(frame.id, hub.schedule_prompt(frame.args.first().unwrap_or(&Value::Null))),
         "session:scheduled-list" => value_result(frame.id, hub.scheduled_list()),
@@ -497,6 +515,20 @@ async fn local_session_frame(frame: &ClientFrame, hub: &SessionHub) -> ServerFra
                     Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
                 },
                 None => value_result(frame.id, json!({ "ok": false, "error": "Invalid request" })),
+            }
+        }
+        "session:set-model" => {
+            let host_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
+            let key = frame.args.get(1).and_then(Value::as_str).unwrap_or("");
+            match hub.set_model(host_id, key).await {
+                Ok(value) => {
+                    // Как в Electron: удачная смена модели пишет settings.lastModel.
+                    if value.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+                        let _ = settings::set(&json!({ "lastModel": key.trim() }));
+                    }
+                    value_result(frame.id, value)
+                }
+                Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
             }
         }
         "telegram:toggle-session" => {

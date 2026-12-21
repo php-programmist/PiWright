@@ -574,6 +574,13 @@ fn sanitize_patch(patch: &Map<String, Value>) -> Map<String, Value> {
         }
         _ => {}
     }
+    // Как в Electron: успешная смена модели помнит выбранную модель (register.ts: settings.set({lastModel})).
+    match patch.get("lastModel") {
+        Some(value) if value.is_null() || value.is_string() => {
+            out.insert("lastModel".to_string(), value.clone());
+        }
+        _ => {}
+    }
     out
 }
 
