@@ -28,6 +28,11 @@ fn echo_once() {
 }
 
 fn rpc_loop() {
+    if let Ok(raw) = std::env::var("PIWRIGHT_FAKE_STARTUP_MS") {
+        if let Ok(ms) = raw.parse::<u64>() {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
     let session_file =
         std::env::var("PIWRIGHT_FAKE_SESSION").unwrap_or_else(|_| "fake-session.jsonl".to_string());
     let mut line = String::new();

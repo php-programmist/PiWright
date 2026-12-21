@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::extensions;
 use crate::git::exec::{wsl_cwd_for, wsl_distro};
@@ -45,6 +45,7 @@ const STATE_IDLE: u8 = 3;
 const STATE_DISCONNECTED: u8 = 4;
 const STATE_WAITING: u8 = 5;
 const OUTBOUND_BUFFER: usize = 64;
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 
 type Sessions = Arc<Mutex<HashMap<String, Arc<Session>>>>;
 
@@ -62,6 +63,7 @@ struct Session {
     project: Value,
     child: Mutex<Option<Child>>,
     outbound: mpsc::Sender<Value>,
+    outbound_rx: Mutex<Option<mpsc::Receiver<Value>>>,
     next_id: AtomicU64,
     pending: Mutex<HashMap<u64, oneshot::Sender<Value>>>,
     dialogs: Mutex<HashMap<String, Value>>,
@@ -79,6 +81,7 @@ struct Session {
     turn_finished: AtomicBool,
     grace_gen: AtomicU64,
     closed: AtomicBool,
+    startup: watch::Sender<bool>,
     meta: Mutex<Meta>,
 }
 
@@ -117,12 +120,14 @@ impl SessionHub {
         });
     }
 
-    pub async fn new_session(&self, project: Value) -> Result<String, String> {
-        self.spawn(project, None, None, plan::SpawnExtra::default()).await
+    pub async fn new_session(self: &Arc<Self>, project: Value) -> Result<String, String> {
+        let entry = self.register(project, None, None).await?;
+        self.arm_startup(&entry, false);
+        Ok(entry.host_id.clone())
     }
 
     pub async fn open_session(
-        &self,
+        self: &Arc<Self>,
         project: Value,
         session_file: &str,
         title: Option<&str>,
@@ -134,7 +139,9 @@ impl SessionHub {
             self.replay(&entry).await;
             return Ok(entry.host_id.clone());
         }
-        self.spawn(project, Some(session_file), title, plan::SpawnExtra::default()).await
+        let entry = self.register(project, Some(session_file), title).await?;
+        self.arm_startup(&entry, true);
+        Ok(entry.host_id.clone())
     }
 
     pub async fn list_sessions(&self) -> Value {
@@ -148,6 +155,8 @@ impl SessionHub {
 
     pub async fn prompt(&self, host_id: &str, text: &str, images: &[String], behavior: Option<&str>) -> Result<Value, String> {
         let entry = self.entry(host_id).await.ok_or_else(|| "unknown host".to_string())?;
+        // image_input known только после handshake: prompt ждёт старт, как ensureStarted в Electron.
+        self.wait_startup(&entry).await;
         let command = if entry.streaming.load(Ordering::SeqCst) {
             match behavior {
                 Some("steer") => "steer",
@@ -302,7 +311,18 @@ impl SessionHub {
         title: Option<&str>,
         extra: plan::SpawnExtra<'_>,
     ) -> Result<String, String> {
-        let dir = project
+        let entry = self.register(project, session_file, title).await?;
+        self.start(&entry, extra, session_file.is_some()).await?;
+        Ok(entry.host_id.clone())
+    }
+
+    async fn register(
+        &self,
+        project: Value,
+        session_file: Option<&str>,
+        title: Option<&str>,
+    ) -> Result<Arc<Session>, String> {
+        project
             .get("dir")
             .and_then(Value::as_str)
             .ok_or_else(|| "invalid project".to_string())?;
@@ -310,30 +330,20 @@ impl SessionHub {
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or("native");
-        let settings = settings::get();
-        let extension_paths = extensions::ensure_piwright_extensions(&project, &settings);
-        let mut args = pi_args(&extension_paths);
-        if let Some(file) = session_file {
-            args.push("--session".to_string());
-            args.push(file.to_string());
+        if kind != "native" && kind != "wsl" {
+            return Err("SSH sessions are not ported".to_string());
         }
-        let mut command = match kind {
-            "native" => native_command(dir, &args)?,
-            "wsl" => wsl_command(dir, &args)?,
-            _ => return Err("SSH sessions are not ported".to_string()),
-        };
-        let mut child = command.spawn().map_err(|error| error.to_string())?;
-        let stdin = child.stdin.take().ok_or_else(|| "pi stdin is not a pipe".to_string())?;
-        let stdout = child.stdout.take().ok_or_else(|| "pi stdout is not a pipe".to_string())?;
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).expect("system RNG unavailable");
         let host_id = hex(&bytes);
         let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_BUFFER);
+        let (startup_tx, _startup_rx) = watch::channel(false);
         let entry = Arc::new(Session {
             host_id: host_id.clone(),
             project: project.clone(),
-            child: Mutex::new(Some(child)),
+            child: Mutex::new(None),
             outbound: outbound_tx,
+            outbound_rx: Mutex::new(Some(outbound_rx)),
             next_id: AtomicU64::new(0),
             pending: Mutex::new(HashMap::new()),
             dialogs: Mutex::new(HashMap::new()),
@@ -351,6 +361,7 @@ impl SessionHub {
             turn_finished: AtomicBool::new(false),
             grace_gen: AtomicU64::new(0),
             closed: AtomicBool::new(false),
+            startup: startup_tx,
             meta: Mutex::new(Meta {
                 title: title.unwrap_or("New Chat").to_string(),
                 model: None,
@@ -362,6 +373,78 @@ impl SessionHub {
             }),
         });
         self.sessions.lock().expect("sessions lock").insert(host_id.clone(), entry.clone());
+        self.emit_status(&entry).await;
+        Ok(entry)
+    }
+
+    fn arm_startup(self: &Arc<Self>, entry: &Arc<Session>, replay: bool) {
+        let hub = Arc::clone(self);
+        let entry = Arc::clone(entry);
+        tokio::spawn(async move {
+            let _ = hub.start(&entry, plan::SpawnExtra::default(), replay).await;
+        });
+    }
+
+    async fn start(&self, entry: &Arc<Session>, extra: plan::SpawnExtra<'_>, replay: bool) -> Result<(), String> {
+        let result = self.start_inner(entry, extra, replay).await;
+        // Как ensureStarted в Electron: операции над сессией ждут завершения старта,
+        // иначе get_state из handshake перетирает title/model, заданные гонкой.
+        // send_replace, а не send: receivers могут ещё не существовать (send тогда теряет значение).
+        entry.startup.send_replace(true);
+        result
+    }
+
+    pub async fn await_ready(&self, host_id: &str) {
+        let Some(entry) = self.entry(host_id).await else { return };
+        self.wait_startup(&entry).await;
+    }
+
+    async fn wait_startup(&self, entry: &Session) {
+        let mut rx = entry.startup.subscribe();
+        while !*rx.borrow_and_update() {
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn start_inner(&self, entry: &Arc<Session>, extra: plan::SpawnExtra<'_>, replay: bool) -> Result<(), String> {
+        if entry.closed.load(Ordering::SeqCst) {
+            return Err("session was closed".to_string());
+        }
+        let project = entry.project.clone();
+        let dir = project
+            .get("dir")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "invalid project".to_string())?;
+        let kind = project
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("native");
+        let settings = settings::get();
+        let extension_paths = extensions::ensure_piwright_extensions(&project, &settings);
+        let mut args = pi_args(&extension_paths);
+        let session_file = entry.meta.lock().expect("meta lock").session_file.clone();
+        if let Some(session_file) = &session_file {
+            args.push("--session".to_string());
+            args.push(session_file.clone());
+        }
+        let mut command = match kind {
+            "native" => native_command(dir, &args)?,
+            "wsl" => wsl_command(dir, &args)?,
+            _ => return Err("SSH sessions are not ported".to_string()),
+        };
+        let mut child = command.spawn().map_err(|error| error.to_string())?;
+        if entry.closed.load(Ordering::SeqCst) {
+            let _ = child.start_kill();
+            return Err("session was closed".to_string());
+        }
+        let stdin = child.stdin.take().ok_or_else(|| "pi stdin is not a pipe".to_string())?;
+        let stdout = child.stdout.take().ok_or_else(|| "pi stdout is not a pipe".to_string())?;
+        *entry.child.lock().expect("child lock") = Some(child);
+        let Some(outbound_rx) = entry.outbound_rx.lock().expect("outbound rx lock").take() else {
+            return Err("pi writer already attached".to_string());
+        };
         tokio::spawn(writer_task(stdin, outbound_rx));
         tokio::spawn(reader_task(
             entry.clone(),
@@ -370,29 +453,63 @@ impl SessionHub {
             self.sessions.clone(),
             self.plan_tx.clone(),
         ));
-        self.emit_status(&entry).await;
-        if let Some(parent) = extra.parent_session {
-            if let Err(error) = self.call(&entry, "new_session", Some(&json!({ "parentSession": parent }))).await {
-                self.remove(&entry).await;
+        let startup = async {
+            if let Some(parent) = extra.parent_session {
+                self.call(entry, "new_session", Some(&json!({ "parentSession": parent }))).await?;
+            }
+            self.handshake(entry).await?;
+            if entry.closed.load(Ordering::SeqCst) {
+                return Err("session was closed".to_string());
+            }
+            if let Some(model) = extra.model {
+                let _ = self.set_model(&entry.host_id, model).await;
+            }
+            if let Some(level) = extra.thinking {
+                let _ = self.set_thinking(&entry.host_id, level).await;
+            }
+            Ok(())
+        };
+        let result = match tokio::time::timeout(STARTUP_TIMEOUT, startup).await {
+            Ok(result) => result,
+            Err(_) => Err("pi startup timed out".to_string()),
+        };
+        if let Err(error) = result {
+            if entry.closed.load(Ordering::SeqCst) {
+                // close() уже убрал запись и убил ребёнка; статус не шлём — строку сняли клиеном.
+                if let Some(mut child) = entry.child.lock().expect("child lock").take() {
+                    let _ = child.start_kill();
+                }
                 return Err(error);
             }
-        }
-        if let Err(error) = self.handshake(&entry).await {
-            self.remove(&entry).await;
+            self.startup_failed(entry, &error).await;
             return Err(error);
         }
-        if let Some(model) = extra.model {
-            let _ = self.set_model(&entry.host_id, model).await;
-        }
-        if let Some(level) = extra.thinking {
-            let _ = self.set_thinking(&entry.host_id, level).await;
-        }
         entry.state.store(STATE_READY, Ordering::SeqCst);
-        self.emit_status(&entry).await;
-        if session_file.is_some() {
-            self.replay(&entry).await;
+        self.emit_status(entry).await;
+        if replay {
+            self.replay(entry).await;
         }
-        Ok(host_id)
+        Ok(())
+    }
+
+    /// Провал старта: запись снимается, статус становится disconnected. Иначе фоновая петля
+    /// старта оставила бы вкладку навечно в «starting» — RPC-ответ уже ушёл без ошибки.
+    async fn startup_failed(&self, entry: &Arc<Session>, error: &str) {
+        entry.state.store(STATE_DISCONNECTED, Ordering::SeqCst);
+        entry.streaming.store(false, Ordering::SeqCst);
+        self.sessions.lock().expect("sessions lock").remove(&entry.host_id);
+        let _ = self.plan_tx.send(plan::Msg::HostGone(entry.host_id.clone()));
+        if let Some(mut child) = entry.child.lock().expect("child lock").take() {
+            let _ = child.start_kill();
+        }
+        let _ = self.events.send(ServerFrame::Event {
+            channel: "pi:event".to_string(),
+            value: json!({ "hostId": entry.host_id, "event": { "type": "notify", "message": format!("pi startup failed: {error}") } }),
+        });
+        let _ = self.events.send(ServerFrame::Event {
+            channel: "pi:status".to_string(),
+            value: entry.status_json().await,
+        });
     }
 
     async fn handshake(&self, entry: &Session) -> Result<(), String> {
@@ -522,13 +639,6 @@ impl SessionHub {
             channel: "pi:status".to_string(),
             value: entry.status_json().await,
         });
-    }
-
-    async fn remove(&self, entry: &Session) {
-        self.sessions.lock().expect("sessions lock").remove(&entry.host_id);
-        if let Some(mut child) = entry.child.lock().expect("child lock").take() {
-            let _ = child.start_kill();
-        }
     }
 }
 

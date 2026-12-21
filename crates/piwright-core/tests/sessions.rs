@@ -88,6 +88,22 @@ async fn wait_status(socket: &mut Socket, host: &str) -> Value {
     }
 }
 
+async fn wait_ready(socket: &mut Socket, host: &str) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_frame(socket))
+            .await
+            .expect("ready timeout");
+        if frame["t"].as_str() == Some("event")
+            && frame["channel"].as_str() == Some("pi:status")
+            && frame["value"]["hostId"].as_str() == Some(host)
+            && frame["value"]["state"].as_str() == Some("ready")
+        {
+            return;
+        }
+    }
+}
+
 fn event_bodies(values: &[Value]) -> Vec<Value> {
     values.iter().map(|value| value["event"].clone()).collect()
 }
@@ -171,6 +187,8 @@ async fn replay_batches_stay_one_per_open() {
     send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
     let (created, _) = collect(&mut socket, 1, 0).await;
     let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    // sessions:new отвечает до handshake; файл сессии прописывает get_state, поэтому открытие ждём ready.
+    wait_ready(&mut socket, &host).await;
     send_invoke_args(&mut socket, 2, "sessions:open", json!([{ "kind": "native", "dir": dir }, session_file.to_string_lossy(), null])).await;
     let (opened, events) = collect(&mut socket, 2, 1).await;
     assert_eq!(opened["value"], json!({ "ok": true, "error": null, "hostId": host }));
@@ -190,6 +208,37 @@ async fn replay_batches_stay_one_per_open() {
     let (listed, _) = collect(&mut socket, 4, 0).await;
     assert_eq!(listed["value"]["active"].as_array().expect("active").len(), 1);
     drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn new_session_replies_before_pi_startup_and_socket_stays_live() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("slow-start");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_FAKE_STARTUP_MS", "6000");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let began = tokio::time::Instant::now();
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    assert_eq!(created["ok"], json!(true));
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    assert!(began.elapsed() < std::time::Duration::from_secs(4), "sessions:new waited for the pi handshake");
+    send_invoke_args(&mut socket, 2, "ping", json!([])).await;
+    let (pong, _) = collect(&mut socket, 2, 0).await;
+    assert_eq!(pong["value"], json!("pong"));
+    send_invoke_args(&mut socket, 3, "sessions:list", json!([])).await;
+    let (listed, _) = collect(&mut socket, 3, 0).await;
+    let active = listed["value"]["active"].as_array().expect("active").clone();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0]["state"], json!("starting"));
+    wait_ready(&mut socket, &host).await;
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_FAKE_STARTUP_MS");
     std::env::remove_var("PIWRIGHT_PI_BIN");
     std::env::remove_var("PIWRIGHT_PI_ARGS");
     std::env::remove_var("PIWRIGHT_FAKE_SESSION");
