@@ -14,12 +14,13 @@ Desktop.ini
 .pi-lsp.json
 .playwright-cli/
 /target
+/target-pi/
+/pwr-td/
 ui/node_modules
 ui/dist
 apps/desktop/gen
 /tmp/
 AGENTS.md
-.pi
 .pi
 .piwright
 /tests/
