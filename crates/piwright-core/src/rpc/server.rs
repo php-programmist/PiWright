@@ -6,7 +6,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use serde_json::{json, Value};
 use tokio::net::TcpListener as TokioListener;
 use tokio::runtime::Builder;
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, mpsc};
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
@@ -26,6 +26,7 @@ use crate::terminal::TerminalHub;
 use crate::window_state::user_data_dir;
 
 const EVENT_BUFFER: usize = 256;
+const REPLY_BUFFER: usize = 64;
 const PING_CHANNEL: &str = "ping";
 const NOT_PORTED: &str = "not_ported";
 const MALFORMED: &str = "Malformed request";
@@ -235,59 +236,41 @@ async fn handle_socket<S>(
     if send_frame(&mut socket, &hello).await.is_err() {
         return;
     }
+    // term:* остаётся в цикле чтения: их обработчики синхронные, порядок клавиш сохраняется.
+    // Остальные invoke уходят в задачу, ответ возвращается через канал: долгий handler
+    // (git fetch, старт pi) не должен блокировать сокет — иначе события и другие запросы
+    // встают в очередь за ним.
+    let (replies_tx, mut replies_rx) = mpsc::channel::<ServerFrame>(REPLY_BUFFER);
     loop {
         tokio::select! {
             incoming = socket.next() => {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
                         let frame = serde_json::from_str::<ClientFrame>(text.as_str());
-                        let reply = match frame {
-                            Ok(frame) if is_session_channel(&frame.channel) => {
-                                local_session_frame(&frame, &hub).await
-                            }
+                        match frame {
                             Ok(frame) if frame.channel.starts_with("term:") => {
-                                crate::terminal::invoke(&frame, terminal.clone()).await
-                            }
-                            Ok(frame) if frame.channel.starts_with("git:") || frame.channel.starts_with("worktree:") => {
-                                crate::git::invoke(&frame).await
-                            }
-                            Ok(frame) if frame.channel.starts_with("db:") => crate::db::invoke(&frame).await,
-                            Ok(frame) if frame.channel.starts_with("http:") => crate::http_client::invoke(&frame).await,
-                            Ok(frame) if frame.channel.starts_with("deploy:") => {
-                                crate::deploy::invoke(&frame, &events_tx).await
-                            }
-                            Ok(frame) if frame.channel.starts_with("files:") => {
-                                if let Some(response) = files::invoke_ssh(&frame.channel, frame.id, &frame.args, &files).await {
-                                    response
-                                } else if frame.channel == "files:write" || frame.channel == "files:delete" {
-                                    let response = reply(text.as_str(), &shell, &files, &remote);
-                                    if files_change_ok(&response) {
-                                        crate::deploy::after_files(&frame, &events_tx).await;
-                                    }
-                                    response
-                                } else {
-                                    reply(text.as_str(), &shell, &files, &remote)
+                                let reply = crate::terminal::invoke(&frame, terminal.clone()).await;
+                                if send_frame(&mut socket, &reply).await.is_err() {
+                                    break;
                                 }
                             }
-                            Ok(frame) if frame.channel.starts_with("gitlab:") => {
-                                crate::gitlab::invoke(&frame, shell.clone()).await
+                            Ok(frame) => {
+                                let replies = replies_tx.clone();
+                                let shell = shell.clone();
+                                let hub = hub.clone();
+                                let files = files.clone();
+                                let remote = remote.clone();
+                                let events_tx = events_tx.clone();
+                                tokio::spawn(async move {
+                                    let reply = invoke_frame(frame, shell, hub, files, &events_tx, remote).await;
+                                    let _ = replies.send(reply).await;
+                                });
                             }
-                            Ok(frame) if frame.channel.starts_with("kanban:") => {
-                                crate::kanban::invoke(&frame, shell.clone()).await
+                            Err(_) => {
+                                if send_frame(&mut socket, &ServerFrame::Error { error: MALFORMED.to_string() }).await.is_err() {
+                                    break;
+                                }
                             }
-                            Ok(frame) if frame.channel.starts_with("mcp:") || frame.channel.starts_with("skills:") => {
-                                crate::mcp::invoke(&frame, shell.clone(), &files).await
-                            }
-                            Ok(frame) if frame.channel == "telegram:test" => {
-                                let chat_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
-                                let token = frame.args.get(1).and_then(Value::as_str).unwrap_or("");
-                                value_result(frame.id, notify::test_message(chat_id, token).await)
-                            }
-                            Ok(_) => reply(text.as_str(), &shell, &files, &remote),
-                            Err(_) => ServerFrame::Error { error: MALFORMED.to_string() },
-                        };
-                        if send_frame(&mut socket, &reply).await.is_err() {
-                            break;
                         }
                     }
                     Some(Ok(Message::Close(_))) | None => break,
@@ -306,8 +289,71 @@ async fn handle_socket<S>(
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
+            reply = replies_rx.recv() => {
+                match reply {
+                    Some(frame) => {
+                        if send_frame(&mut socket, &frame).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                }
+            }
         }
     }
+}
+
+async fn invoke_frame(
+    frame: ClientFrame,
+    shell: ShellSlot,
+    hub: Arc<SessionHub>,
+    files: Arc<FileHub>,
+    events_tx: &broadcast::Sender<ServerFrame>,
+    remote: Arc<RemoteHub>,
+) -> ServerFrame {
+    if is_session_channel(&frame.channel) {
+        return local_session_frame(&frame, &hub).await;
+    }
+    if frame.channel.starts_with("git:") || frame.channel.starts_with("worktree:") {
+        return crate::git::invoke(&frame).await;
+    }
+    if frame.channel.starts_with("db:") {
+        return crate::db::invoke(&frame).await;
+    }
+    if frame.channel.starts_with("http:") {
+        return crate::http_client::invoke(&frame).await;
+    }
+    if frame.channel.starts_with("deploy:") {
+        return crate::deploy::invoke(&frame, events_tx).await;
+    }
+    if frame.channel.starts_with("files:") {
+        if let Some(response) = files::invoke_ssh(&frame.channel, frame.id, &frame.args, &files).await {
+            return response;
+        }
+        if frame.channel == "files:write" || frame.channel == "files:delete" {
+            let response = reply(&frame, &shell, &files, &remote);
+            if files_change_ok(&response) {
+                crate::deploy::after_files(&frame, events_tx).await;
+            }
+            return response;
+        }
+        return reply(&frame, &shell, &files, &remote);
+    }
+    if frame.channel.starts_with("gitlab:") {
+        return crate::gitlab::invoke(&frame, shell.clone()).await;
+    }
+    if frame.channel.starts_with("kanban:") {
+        return crate::kanban::invoke(&frame, shell.clone()).await;
+    }
+    if frame.channel.starts_with("mcp:") || frame.channel.starts_with("skills:") {
+        return crate::mcp::invoke(&frame, shell.clone(), &files).await;
+    }
+    if frame.channel == "telegram:test" {
+        let chat_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
+        let token = frame.args.get(1).and_then(Value::as_str).unwrap_or("");
+        return value_result(frame.id, notify::test_message(chat_id, token).await);
+    }
+    reply(&frame, &shell, &files, &remote)
 }
 
 fn is_session_channel(channel: &str) -> bool {
@@ -337,7 +383,7 @@ fn is_session_channel(channel: &str) -> bool {
     )
 }
 
-async fn local_session_frame(frame: &ClientFrame, hub: &SessionHub) -> ServerFrame {
+async fn local_session_frame(frame: &ClientFrame, hub: &Arc<SessionHub>) -> ServerFrame {
     match frame.channel.as_str() {
         "sessions:new" => {
             let project = frame.args.first().cloned().unwrap_or(Value::Null);
@@ -380,6 +426,7 @@ async fn local_session_frame(frame: &ClientFrame, hub: &SessionHub) -> ServerFra
         "sessions:rename" => {
             let host_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
             let name = frame.args.get(1).and_then(Value::as_str).unwrap_or("");
+            hub.await_ready(host_id).await;
             match hub.rename(host_id, name).await {
                 Ok(value) => value_result(frame.id, value),
                 Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
@@ -434,6 +481,7 @@ async fn local_session_frame(frame: &ClientFrame, hub: &SessionHub) -> ServerFra
         "session:set-model" => {
             let host_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
             let key = frame.args.get(1).and_then(Value::as_str).unwrap_or("");
+            hub.await_ready(host_id).await;
             match hub.set_model(host_id, key).await {
                 Ok(value) => {
                     // Как в Electron: удачная смена модели пишет settings.lastModel.
@@ -507,11 +555,7 @@ fn files_change_ok(frame: &ServerFrame) -> bool {
     }
 }
 
-fn reply(text: &str, shell: &ShellSlot, files: &FileHub, remote: &RemoteHub) -> ServerFrame {
-    let frame = match serde_json::from_str::<super::frames::ClientFrame>(text) {
-        Ok(frame) => frame,
-        Err(_) => return ServerFrame::Error { error: MALFORMED.to_string() },
-    };
+fn reply(frame: &ClientFrame, shell: &ShellSlot, files: &FileHub, remote: &RemoteHub) -> ServerFrame {
     if frame.t != "invoke" {
         return ServerFrame::Error { error: MALFORMED.to_string() };
     }
