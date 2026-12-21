@@ -356,7 +356,7 @@ impl SessionHub {
                     let models = data
                         .and_then(|data| data.get("models"))
                         .and_then(Value::as_array)
-                        .cloned()
+                        .map(|list| list.iter().filter_map(decode_pi_model).collect())
                         .unwrap_or_default();
                     entry.meta.lock().expect("meta lock").models = models;
                 }
@@ -821,6 +821,43 @@ pub(super) fn grace_ms() -> u64 {
         .unwrap_or(2000)
 }
 
+const EXTENDED_THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+// Порт `decodeModel` из Electron: провайдер и id обязательны, остальное подставляется.
+fn decode_pi_model(value: &Value) -> Option<Value> {
+    let provider = value.get("provider").and_then(Value::as_str)?;
+    let id = value.get("id").and_then(Value::as_str)?;
+    Some(json!({
+        "provider": provider,
+        "id": id,
+        "name": value.get("name").and_then(Value::as_str).unwrap_or(id),
+        "contextWindow": value.get("contextWindow").and_then(Value::as_u64).unwrap_or(0),
+        "imageInput": value
+            .get("input")
+            .and_then(Value::as_array)
+            .map(|list| list.iter().any(|item| item.as_str() == Some("image")))
+            .unwrap_or(false),
+        "thinkingLevels": supported_thinking_levels(value)
+    }))
+}
+
+// Порт `supportedThinkingLevels` из Electron: без reasoning остаётся только «off»;
+// «xhigh»/«max» нужны с явным строковым маппингом, null или не-строка уровень запрещает.
+fn supported_thinking_levels(value: &Value) -> Vec<String> {
+    if value.get("reasoning").and_then(Value::as_bool) != Some(true) {
+        return vec!["off".to_string()];
+    }
+    let map = value.get("thinkingLevelMap").and_then(Value::as_object);
+    EXTENDED_THINKING_LEVELS
+        .iter()
+        .filter(|&&level| match map.and_then(|map| map.get(level)) {
+            None => level != "xhigh" && level != "max",
+            Some(entry) => entry.as_str().is_some(),
+        })
+        .map(|level| (*level).to_string())
+        .collect()
+}
+
 fn state_name(state: u8) -> &'static str {
     match state {
         STATE_STARTING => "starting",
@@ -1020,8 +1057,27 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::filter_settings_pi_path;
+    use super::{decode_pi_model, filter_settings_pi_path};
     use crate::pi::native::{resolve_local_pi, windows_pi_candidates};
+    use serde_json::json;
+
+    #[test]
+    fn decode_pi_model_matches_electron_rules() {
+        let no_reasoning = json!({ "provider": "p", "id": "m", "reasoning": false, "thinkingLevelMap": { "high": "high" } });
+        let decoded = decode_pi_model(&no_reasoning).expect("decodable");
+        assert_eq!(decoded["thinkingLevels"], json!(["off"]));
+
+        let with_map = json!({ "provider": "p", "id": "m", "reasoning": true, "thinkingLevelMap": { "xhigh": "xhigh", "max": null, "high": null } });
+        let decoded = decode_pi_model(&with_map).expect("decodable");
+        assert_eq!(decoded["thinkingLevels"], json!(["off", "minimal", "low", "medium", "xhigh"]));
+
+        assert!(decode_pi_model(&json!({ "id": "m" })).is_none());
+
+        let with_image = decode_pi_model(&json!({ "provider": "p", "id": "m", "input": ["text", "image"] })).expect("decodable");
+        assert_eq!(with_image["imageInput"], json!(true));
+        let no_input = decode_pi_model(&json!({ "provider": "p", "id": "m" })).expect("decodable");
+        assert_eq!(no_input["imageInput"], json!(false));
+    }
 
     #[test]
     fn native_resolve_falls_back_to_path_when_settings_empty_or_posix() {

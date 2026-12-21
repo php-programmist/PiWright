@@ -1058,7 +1058,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
   }
   const modelKey = status.model
   const selectedModel = status.models.find((m) => `${m.provider}/${m.id}` === modelKey)
-  const thinkingLevels = selectedModel !== undefined ? selectedModel.thinkingLevels : status.thinkingLevels
+  const thinkingLevels = selectedModel?.thinkingLevels ?? status.thinkingLevels
   const muted = chat?.muted ?? false
   const ctxPercent =
     contextUsage !== null && contextUsage.size > 0 ? Math.min(100, Math.max(0, Math.round((contextUsage.used / contextUsage.size) * 100))) : null
