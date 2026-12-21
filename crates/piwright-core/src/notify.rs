@@ -1,6 +1,4 @@
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -8,13 +6,7 @@ use serde_json::{json, Value};
 use crate::secrets;
 use crate::settings;
 
-static DAEMON: AtomicBool = AtomicBool::new(false);
 static PHONE: AtomicU64 = AtomicU64::new(0);
-static FLAGS: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
-
-pub fn set_daemon(enabled: bool) {
-    DAEMON.store(enabled, Ordering::SeqCst);
-}
 
 pub fn phone_inc() {
     PHONE.fetch_add(1, Ordering::SeqCst);
@@ -34,54 +26,11 @@ pub fn clear_phone() {
     PHONE.store(0, Ordering::SeqCst);
 }
 
-pub fn note_status(value: &Value) {
-    let Some(host_id) = value.get("hostId").and_then(Value::as_str) else {
-        return;
-    };
-    let Some(enabled) = value.get("telegram").and_then(Value::as_bool) else {
-        return;
-    };
-    FLAGS
-        .lock()
-        .expect("telegram flags")
-        .get_or_insert_with(HashMap::new)
-        .insert(host_id.to_string(), enabled);
-}
-
-pub fn from_owner(host_id: &str, event_type: &str, telegram_on: bool, clients: u64) {
-    if DAEMON.load(Ordering::SeqCst) && clients > 0 {
-        return;
-    }
-    if !DAEMON.load(Ordering::SeqCst) && PHONE.load(Ordering::SeqCst) > 0 {
+pub fn from_owner(host_id: &str, event_type: &str, telegram_on: bool) {
+    if PHONE.load(Ordering::SeqCst) > 0 {
         return;
     }
     if !telegram_on {
-        return;
-    }
-    dispatch(host_id, event_type, None);
-}
-
-pub fn from_proxy(value: &Value) {
-    if DAEMON.load(Ordering::SeqCst) || PHONE.load(Ordering::SeqCst) > 0 {
-        return;
-    }
-    let Some(host_id) = value.get("hostId").and_then(Value::as_str) else {
-        return;
-    };
-    let Some(event_type) = value
-        .get("event")
-        .and_then(|event| event.get("type"))
-        .and_then(Value::as_str)
-    else {
-        return;
-    };
-    let enabled = FLAGS
-        .lock()
-        .expect("telegram flags")
-        .as_ref()
-        .and_then(|map| map.get(host_id).copied())
-        .unwrap_or(false);
-    if !enabled {
         return;
     }
     dispatch(host_id, event_type, None);

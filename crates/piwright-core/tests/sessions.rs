@@ -1,7 +1,6 @@
 #![allow(clippy::await_holding_lock)]
 
 use futures_util::{SinkExt, StreamExt};
-use piwright_core::daemon::{classify_proto, probe, Probe, DAEMON_PROTO_VERSION};
 use piwright_core::RpcServer;
 use serde_json::{json, Value};
 use tokio::net::TcpStream;
@@ -194,81 +193,6 @@ async fn replay_batches_stay_one_per_open() {
     std::env::remove_var("PIWRIGHT_PI_BIN");
     std::env::remove_var("PIWRIGHT_PI_ARGS");
     std::env::remove_var("PIWRIGHT_FAKE_SESSION");
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-#[tokio::test]
-async fn daemon_keeps_session_after_client_drop_and_rekeys_on_open() {
-    let dir = fresh_dir("daemon");
-    let fake_session = dir.join("daemon-fake.jsonl");
-    let mut daemon = tokio::process::Command::new(env!("CARGO_BIN_EXE_piwright_daemon"))
-        .env("PIWRIGHT_RUST_USER_DATA", &dir)
-        .env("PIWRIGHT_PI_BIN", env!("CARGO_BIN_EXE_pi_fake"))
-        .env("PIWRIGHT_PI_ARGS", "--rpc")
-        .env("PIWRIGHT_FAKE_SESSION", &fake_session)
-        .spawn()
-        .expect("spawn daemon");
-    let info = loop {
-        match std::fs::read_to_string(dir.join("daemon.json")) {
-            Ok(text) => match serde_json::from_str::<Value>(&text) {
-                Ok(info) if info.get("port").is_some() && info.get("secret").is_some() => break info,
-                _ => {}
-            },
-            Err(_) => {}
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    };
-    let url = format!(
-        "ws://127.0.0.1:{}/rpc?s={}",
-        info["port"].as_u64().expect("port"),
-        info["secret"].as_str().expect("secret")
-    );
-    let mut first = connect_async(&url).await.expect("connect first").0;
-    next_frame(&mut first).await;
-    send_invoke_args(&mut first, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
-    let (created, _) = collect(&mut first, 1, 0).await;
-    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
-    send_invoke_args(&mut first, 2, "session:prompt", json!([host, "hold", [], null])).await;
-    let (held, events) = collect(&mut first, 2, 1).await;
-    assert_eq!(held["value"]["ok"], json!(true));
-    assert_eq!(events.len(), 1);
-    drop(first);
-    let mut second = connect_async(&url).await.expect("connect second").0;
-    next_frame(&mut second).await;
-    send_invoke_args(&mut second, 1, "sessions:list", json!([])).await;
-    let (listed, _) = collect(&mut second, 1, 0).await;
-    let active = listed["value"]["active"].as_array().expect("active");
-    assert_eq!(active.len(), 1);
-    assert_eq!(active[0]["hostId"], json!(host));
-    send_invoke_args(&mut second, 2, "session:prompt", json!([host, "steer-text", [], "steer"])).await;
-    let (steered, _) = collect(&mut second, 2, 1).await;
-    assert_eq!(steered["value"]["ok"], json!(true));
-    send_invoke_args(&mut second, 3, "sessions:open", json!([{ "kind": "native", "dir": dir }, fake_session.to_string_lossy(), null])).await;
-    let (opened, events) = collect(&mut second, 3, 1).await;
-    assert_eq!(opened["value"]["hostId"], json!(host));
-    assert_eq!(events[0]["event"]["events"].as_array().expect("batch").len(), 3);
-    send_invoke_args(&mut second, 4, "sessions:list", json!([])).await;
-    let (listed_again, _) = collect(&mut second, 4, 0).await;
-    assert_eq!(listed_again["value"]["active"].as_array().expect("active").len(), 1);
-    daemon.kill().await.expect("kill daemon");
-    let _ = daemon.wait().await;
-    std::fs::remove_dir_all(&dir).ok();
-}
-
-#[tokio::test]
-async fn proto_skew_is_reported_without_spawn() {
-    let dir = fresh_dir("skew");
-    std::fs::write(
-        dir.join("daemon.json"),
-        json!({ "port": 1, "secret": "x", "proto": DAEMON_PROTO_VERSION + 98, "appVersion": "0.0.0", "pid": 0 }).to_string(),
-    )
-    .expect("daemon.json");
-    assert!(matches!(probe(&dir), Probe::Skew { .. }));
-    assert!(classify_proto(DAEMON_PROTO_VERSION, DAEMON_PROTO_VERSION, "0.0.0").is_none());
-    assert!(matches!(
-        classify_proto(DAEMON_PROTO_VERSION + 1, DAEMON_PROTO_VERSION, "0.0.0"),
-        Some(Probe::Skew { .. })
-    ));
     std::fs::remove_dir_all(&dir).ok();
 }
 

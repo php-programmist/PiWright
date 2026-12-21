@@ -337,7 +337,6 @@ function SettingsForm({ settings, project, onClose }: { settings: Settings; proj
                 loopCloseSession: advancedFlag(settings, project, 'loopCloseSession'),
                 kanbanEnabled: advancedFlag(settings, project, 'kanbanEnabled'),
                 dbSqlPreview: advancedFlag(settings, project, 'dbSqlPreview'),
-                backgroundSessions: advancedFlag(settings, project, 'backgroundSessions'),
                 autoSessionRename: advancedFlag(settings, project, 'autoSessionRename'),
                 handoffEnabled: advancedFlag(settings, project, 'handoffEnabled'),
                 gitlabEnabled: advancedFlag(settings, project, 'gitlabEnabled'),
@@ -348,7 +347,6 @@ function SettingsForm({ settings, project, onClose }: { settings: Settings; proj
                 loopCloseSession: draft.loopCloseSession,
                 kanbanEnabled: draft.kanbanEnabled,
                 dbSqlPreview: draft.dbSqlPreview,
-                backgroundSessions: draft.backgroundSessions,
                 autoSessionRename: draft.autoSessionRename,
                 handoffEnabled: draft.handoffEnabled,
                 gitlabEnabled: draft.gitlabEnabled,
@@ -358,9 +356,7 @@ function SettingsForm({ settings, project, onClose }: { settings: Settings; proj
               project={project}
               onToggle={projectMode ? toggleProject : (key, checked) => update({ [key]: checked })}
               numbers={projectMode ? null : {
-                grace: draft.notifications.backgroundGraceMinutes,
                 idle: draft.idleProcessMinutes,
-                onGrace: (n) => update({ notifications: { ...draft.notifications, backgroundGraceMinutes: n } }),
                 onIdle: (n) => update({ idleProcessMinutes: n })
               }}
               sync={projectMode ? { disabled: !hasOverrides, run: syncProject } : null}
@@ -535,9 +531,6 @@ const LOOPS_EXPLANATION =
 const KANBAN_EXPLANATION =
   'The extension adds kanban board tools to the agent: pick up a task, create and move cards, leave a comment with links to the session and commits. Boards are stored in .piwright/kanban at the root of the main repository (worktree sessions see a single board) and are committed together with the code; attachments go to .piwright/kanban/attachments (not committed to git).'
 
-const BACKGROUND_SESSIONS_EXPLANATION =
-  'Sessions run in a separate background daemon: they keep working after the app is closed and survive its restart, and the “Stop session” buttons become available. When off, sessions live in the app process (as in 0.5.0) and stop together with it, and the stop buttons are hidden. New sessions pick up the toggle immediately; a restart is recommended after switching.'
-
 const AUTO_SESSION_RENAME_EXPLANATION =
   'When enabled, the first prompt of a new session asks the model for a 2–3 word title and renames the session. When off, the session keeps its default title until you rename it. Manual rename and the agent rename_session tool stay available.'
 
@@ -564,9 +557,7 @@ function AdvancedFeatures({
   project: ProjectEntry | null
   onToggle: (key: AdvancedKey, checked: boolean) => void
   numbers: {
-    grace: number
     idle: number
-    onGrace: (n: number) => void
     onIdle: (n: number) => void
   } | null
   sync: { disabled: boolean; run: () => void } | null
@@ -639,34 +630,6 @@ function AdvancedFeatures({
           {t('Show SQL preview before applying table changes')}
           <Hint text={t('When enabled, the green arrow button opens a preview of the generated INSERT/UPDATE/DELETE statements before they run')} />
         </label>
-      </section>
-      <section className="settings-section">
-        <h3>{t('Background sessions')}</h3>
-        <label className="settings-check">
-          <input type="checkbox" checked={values.backgroundSessions} onChange={(e) => onToggle('backgroundSessions', e.target.checked)} />
-          {t('Run sessions in the background daemon')}
-          <Hint text={t(BACKGROUND_SESSIONS_EXPLANATION)} />
-        </label>
-        {numbers !== null && values.backgroundSessions && (
-          <>
-            <label>
-              {t('Grace before stopping a background session, min')}
-              <input
-                type="number"
-                min={0}
-                max={1440}
-                value={numbers.grace}
-                onChange={(e) => {
-                  const n = Number(e.target.value)
-                  if (Number.isFinite(n)) numbers.onGrace(Math.min(1440, Math.max(0, Math.round(n))))
-                }}
-              />
-            </label>
-            <p className="settings-hint">
-              {t('After a background turn or dialog the agent waits this long, then its process is stopped. 0 — stop right after the notification.')}
-            </p>
-          </>
-        )}
       </section>
       <section className="settings-section">
         <h3>{t('Sessions')}</h3>

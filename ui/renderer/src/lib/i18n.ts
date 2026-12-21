@@ -50,9 +50,6 @@ const RU: Record<string, string> = {
     'Удалить проект «{name}» из списка?\n\nПапка и сессии на диске не трогаются. Проект можно добавить обратно в любой момент.',
   'Rename (or double-click title)': 'Переименовать (или двойной клик по названию)',
   'Close session': 'Закрыть сессию',
-  'Stop session': 'Остановить сессию',
-  'Make background': 'Сделать фоновой',
-  'Attach session': 'Подключить сессию',
   'no active sessions': 'нет активных сессий',
   'History': 'История',
   'Git Log': 'История Git',
@@ -499,11 +496,6 @@ const RU: Record<string, string> = {
   'When enabled, the parent session tab closes as soon as the loop opens its next iteration':
     'Родительская вкладка сессии закрывается сразу после того, как петля откроет следующую итерацию',
 
-  // Настройки — Расширенные возможности — Фоновые сессии
-  'Run sessions in the background daemon': 'Запускать сессии в фоновом демоне',
-  'Sessions run in a separate background daemon: they keep working after the app is closed and survive its restart, and the “Stop session” buttons become available. When off, sessions live in the app process (as in 0.5.0) and stop together with it, and the stop buttons are hidden. New sessions pick up the toggle immediately; a restart is recommended after switching.':
-    'Сессии запускаются в отдельном фоновом демоне: они продолжают работать после закрытия приложения и переживают его перезапуск, появляются кнопки остановки сессий. Когда выключено, сессии живут в процессе приложения (как в релизе 0.5.0) и останавливаются вместе с ним, а кнопки остановки скрыты. Новые сессии подхватывают переключение сразу; после смены настройки рекомендуется перезапустить приложение.',
-
   // Настройки — Расширенные возможности — Канбан
   'Kanban': 'Канбан',
   'New board': 'Новая доска',
@@ -937,19 +929,6 @@ const RU: Record<string, string> = {
   'No data': 'Нет данных',
   'Loading…': 'Загрузка…',
 
-  // Фоновые сессии (демон)
-  '{count} in background': '{count} в фоне',
-  'Sessions running in the background (PiWright closed or tab closed)': 'Сессии, работающие в фоне (PiWright закрыт или вкладка закрыта)',
-  'Stop background sessions': 'Остановить фоновые сессии',
-  'Stop background sessions? Running agents will be interrupted.': 'Остановить фоновые сессии? Работающие агенты будут прерваны.',
-  'Stop sessions': 'Остановить сессии',
-  'Background sessions from version {version} are running. Stop them (agents will be interrupted) or continue as is?': 'В фоне работают сессии из версии {version}. Остановить их (агенты будут прерваны) или продолжить как есть?',
-  'Background sessions': 'Фоновые сессии',
-  'No background sessions': 'Нет фоновых сессий',
-  'Session has no file yet': 'У сессии ещё нет файла',
-  'Agent is running': 'Агент выполняет ход',
-  'Grace before stopping a background session, min': 'Пауза перед остановкой фоновой сессии, мин',
-  'After a background turn or dialog the agent waits this long, then its process is stopped. 0 — stop right after the notification.': 'После фонового хода или диалога агент ждёт столько, затем его процесс останавливается. 0 — остановить сразу после уведомления.',
   'Idle session process': 'Процесс простаивающей сессии',
   'Stop the pi process after idle, min': 'Остановить процесс pi после простоя, мин',
   'After a turn ends and the session is idle, the pi process stops after this many minutes if no new prompt arrives and no background subagents are running. The tab and transcript stay; the next prompt starts the process again. 0 — stop right after the turn.': 'После конца хода, когда сессия в idle, процесс pi останавливается через столько минут, если нет нового промпта и не висят фоновые субагенты. Вкладка и транскрипт остаются; следующий промпт поднимает процесс снова. 0 — остановить сразу после хода.',

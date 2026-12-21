@@ -4,8 +4,7 @@
  *  закрыть все: <тип>, слева/справа; для сессий сверху «Переименовать»;
  *  для вкладок с путём — копировать абсолютный и, если путь от корня проекта, относительный. */
 import { useEffect, useRef, useState } from 'react'
-import { projectKey, useSessionsStore } from '../stores/sessions'
-import { advancedFlag } from '../../../shared/advanced'
+import { useSessionsStore } from '../stores/sessions'
 import { useChatStore } from '../stores/chat'
 import { parentTabKey, tabId, useCenterProject, useTabsStore, type ProjectTab, type TabKind } from '../stores/tabs'
 import { useFilesStore } from '../stores/files'
@@ -15,7 +14,7 @@ import { useGitStore } from '../stores/git'
 import { useGitLabTabLoadStore } from '../stores/gitlab-tab-load'
 import { useMrDiffStore } from '../stores/mr-diff'
 import { useT } from '../lib/i18n'
-import { closeSessionAndSweepWorktree, makeSessionBackground } from '../lib/worktree-cleanup'
+import { closeSessionAndSweepWorktree } from '../lib/worktree-cleanup'
 import { splitWorktreeHostDir } from '../../../shared/worktree'
 import { WORKTREE_ICON } from './SessionsPanel'
 import { renameDialog } from './RenameDialog'
@@ -219,13 +218,6 @@ export function TabBar(): React.JSX.Element | null {
   const activeProjectKey = useTabsStore((s) => s.activeProjectKey)
   const activeHostId = useSessionsStore((s) => s.activeHostId)
   const activeAll = useSessionsStore((s) => s.active)
-  const settings = useSessionsStore((s) => s.settings)
-  const projects = useSessionsStore((s) => s.projects)
-  const backgroundSessions = settings !== null && advancedFlag(
-    settings,
-    projects.find((p) => projectKey(p.project) === activeProjectKey)?.project ?? null,
-    'backgroundSessions'
-  )
   const chatHosts = useChatStore((s) => s.hosts)
   const deploySyncStates = useDeploySyncStore((s) => s.byTab)
   const gitlabLoading = useGitLabTabLoadStore((s) => s.loadingIds)
@@ -237,7 +229,7 @@ export function TabBar(): React.JSX.Element | null {
   const centerProject = useCenterProject()
 
   // Фоновые сессии (вкладка закрыта, агент работает) не рисуются вкладками — только строка в панели.
-  const sessionRows = activeProjectKey !== null ? activeAll.filter((r) => !r.background && parentTabKey(r.project) === activeProjectKey) : []
+  const sessionRows = activeProjectKey !== null ? activeAll.filter((r) => parentTabKey(r.project) === activeProjectKey) : []
   const regularRows = sessionRows.filter((r) => splitWorktreeHostDir(r.project.dir) === null)
   const wtRows = sessionRows.filter((r) => splitWorktreeHostDir(r.project.dir) !== null)
   const sessionActive = sessionRows.some((r) => r.hostId === activeHostId) && (entry?.activeId ?? null) === null
@@ -434,32 +426,16 @@ export function TabBar(): React.JSX.Element | null {
           >
             <span className={`dot ${cls}${off ? ' dot-off' : ''}`} />
             <span className="tab-name">{r.title}</span>
-            {backgroundSessions && r.dot !== 'idle' ? (
-              <button
-                className="icon tab-close eject"
-                title={t('Make background')}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  void makeSessionBackground(r.hostId)
-                }}
-              >
-                <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M12 4.5l8 8.5H4z" fill="currentColor" />
-                  <rect x="4" y="16.5" width="16" height="3" rx="1" fill="currentColor" />
-                </svg>
-              </button>
-            ) : (
-              <button
-                className="icon tab-close"
-                title={t('Close session')}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  void closeSession(r.hostId)
-                }}
-              >
-                ×
-              </button>
-            )}
+            <button
+              className="icon tab-close"
+              title={t('Close session')}
+              onClick={(e) => {
+                e.stopPropagation()
+                void closeSession(r.hostId)
+              }}
+            >
+              ×
+            </button>
           </div>
         )
   }

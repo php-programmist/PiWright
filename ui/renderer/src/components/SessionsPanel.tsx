@@ -5,8 +5,7 @@ import { parentTabKey, useTabsStore } from '../stores/tabs'
 import { useLang, useT } from '../lib/i18n'
 import { isWindows } from '../lib/platform'
 import { canReveal, isWeb } from '../api/web'
-import { closeSessionAndSweepWorktree, makeSessionBackground, stopSession } from '../lib/worktree-cleanup'
-import { mergeBackgroundSessions, type BgSessionRow } from '../lib/bg-sessions'
+import { closeSessionAndSweepWorktree } from '../lib/worktree-cleanup'
 import { persistPanel } from '../stores/panels-prefs'
 import { grantProjectTrust } from '../lib/project-trust'
 import { confirmDialog } from './ConfirmDialog'
@@ -14,8 +13,7 @@ import { SshProjectDialog } from './SshProjectDialog'
 import { LocalDirDialog } from './LocalDirDialog'
 import { renameDialog } from './RenameDialog'
 import { sameProjectDir, splitWorktreeHostDir } from '../../../shared/worktree'
-import { advancedFlag } from '../../../shared/advanced'
-import type { BackendMode, DaemonStatus, ProjectEntry, SessionSummary } from '../../../shared/ipc-contracts'
+import type { BackendMode, ProjectEntry, SessionSummary } from '../../../shared/ipc-contracts'
 
 const DOT_CLASS: Record<string, string> = {
   confirm: 'confirm',
@@ -255,7 +253,6 @@ function ProjectRow({
   const renameProject = useSessionsStore((s) => s.renameProject)
   const refreshHistory = useSessionsStore((s) => s.refreshHistory)
   const setShowAll = useSessionsStore((s) => s.setShowAll)
-  const backgroundSessions = useSessionsStore((s) => s.settings !== null && advancedFlag(s.settings, row.project, 'backgroundSessions'))
   const t = useT()
   const [menuOpen, setMenuOpen] = useState(false)
   const menuRef = useRef<HTMLSpanElement | null>(null)
@@ -533,38 +530,8 @@ function ProjectRow({
                   <span className="session-title" onDoubleClick={() => void startSessionRename(s.hostId, s.title)}>{s.title}</span>
                   {wt !== null && <span className="kind-badge" title={s.project.dir}>{wt.name}</span>}
                   <span className="spacer" />
-                  {s.background && (
-                    <button
-                      className="icon play"
-                      title={t('Attach session')}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        openSessionRow(s)
-                      }}
-                    >
-                      <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M7 4.5v15l13-7.5z" fill="currentColor" />
-                      </svg>
-                    </button>
-                  )}
                   <button className="icon" title={t('Rename (or double-click title)')} onClick={() => void startSessionRename(s.hostId, s.title)}>✎</button>
-                  {backgroundSessions && !s.background && s.dot !== 'idle' && (
-                    <button
-                      className="icon eject"
-                      title={t('Make background')}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        void makeSessionBackground(s.hostId)
-                      }}
-                    >
-                      <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
-                        <path d="M12 4.5l8 8.5H4z" fill="currentColor" />
-                        <rect x="4" y="16.5" width="16" height="3" rx="1" fill="currentColor" />
-                      </svg>
-                    </button>
-                  )}
-                  {backgroundSessions && <button className="icon stop" title={t('Stop session')} onClick={() => void stopSession(s.hostId)}>■</button>}
-                  {!backgroundSessions && <button className="icon remove" title={t('Close session')} onClick={() => void closeSession(s.hostId)}>×</button>}
+                  <button className="icon remove" title={t('Close session')} onClick={() => void closeSession(s.hostId)}>×</button>
                 </div>
                 {sub.length > 0 && subOpen[s.sessionFile!] &&
                   sub.filter((c) => matches(c.title)).map((c) => <TranscriptItem key={c.path} project={row.project} summary={c} onOpen={openTranscript} />)}
@@ -615,14 +582,8 @@ export function SessionsPanel(): React.JSX.Element {
   const width = useSessionsStore((s) => s.sidebarWidth)
   const setSidebarWidth = useSessionsStore((s) => s.setSidebarWidth)
   const setSidebarCollapsed = useSessionsStore((s) => s.setSidebarCollapsed)
-  const activeAll = useSessionsStore((s) => s.active)
   const t = useT()
   const [adding, setAdding] = useState(false)
-  const [daemon, setDaemon] = useState<DaemonStatus>({ alive: false, background: 0, skew: null, sessions: [] })
-  const [bgOpen, setBgOpen] = useState(false)
-  // Фоновые сессии: дети демона без клиентов + eject-сессии приложения (см. mergeBackgroundSessions).
-  const bgSessions = useMemo(() => mergeBackgroundSessions(daemon, activeAll), [daemon, activeAll])
-  const daemonBgRef = useRef<HTMLSpanElement>(null)
   const [query, setQuery] = useState('')
   // Panel search must see history of collapsed projects, so load every full catalog.
   useEffect(() => {
@@ -680,73 +641,6 @@ export function SessionsPanel(): React.JSX.Element {
     projectDragEnd()
     if (key.length === 0 || index === null) return
     useSessionsStore.getState().moveProject(key, index)
-  }
-
-  useEffect(() => {
-    // Демон фоновых сессий: индикатор «N в фоне» — опрос раз в 5 с (канал pull, пушей нет).
-    let cancelled = false
-    const pull = (): void => {
-      void window.piwright.daemonStatus().then((s) => {
-        if (!cancelled) setDaemon(s)
-      })
-    }
-    pull()
-    const timer = setInterval(pull, 5000)
-    return () => {
-      cancelled = true
-      clearInterval(timer)
-    }
-  }, [])
-
-  const stopBackground = async (): Promise<void> => {
-    if (!(await confirmDialog({ message: t('Stop background sessions? Running agents will be interrupted.'), confirmLabel: t('Stop'), danger: true }))) return
-    await window.piwright.stopBackgroundSessions()
-    // Eject-сессии демону не видны (их дети прицеплены) — останавливаем через их хосты.
-    for (const row of activeAll.filter((r) => r.background)) await stopSession(row.hostId)
-    void window.piwright.daemonStatus().then(setDaemon)
-  }
-
-  // Поповер фоновых сессий: клик вне и Escape закрывают (как у ContextBreakdownControl).
-  useEffect(() => {
-    if (!bgOpen) return
-    const onDown = (e: MouseEvent): void => {
-      if (daemonBgRef.current !== null && !daemonBgRef.current.contains(e.target as Node)) setBgOpen(false)
-    }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setBgOpen(false)
-    }
-    document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [bgOpen])
-
-  /** Аттач фоновой сессии из попапа: eject-сессия — активировать живой хост (как play-иконка
-   *  строки), сессия демона — открыть вкладку (ребёнок демона приатчится). */
-  const attachBgSession = async (s: BgSessionRow): Promise<void> => {
-    if (s.hostId !== undefined) {
-      const row = useSessionsStore.getState().active.find((r) => r.hostId === s.hostId)
-      if (row === undefined) return
-      useTabsStore.getState().setActiveProject(parentTabKey(row.project))
-      useTabsStore.getState().activateSession(row.project)
-      useSessionsStore.getState().setActive(row.hostId)
-      setBgOpen(false)
-      return
-    }
-    if (s.sessionFile === null) return
-    const project: ProjectEntry = { kind: s.mode, dir: s.projectDir }
-    const result = await window.piwright.openSession(project, s.sessionFile, s.title)
-    if (!result.ok) {
-      if (result.error !== null) window.alert(result.error)
-      return
-    }
-    setBgOpen(false)
-    useTabsStore.getState().setActiveProject(parentTabKey(project))
-    useTabsStore.getState().activateSession(project)
-    useSessionsStore.getState().setActive(result.hostId)
-    void window.piwright.daemonStatus().then(setDaemon)
   }
 
   const collapse = (): void => {
@@ -810,42 +704,6 @@ export function SessionsPanel(): React.JSX.Element {
         })}
         {dropIndex === projects.length && <div className="project-drop-line" />}
       </div>
-      {bgSessions.length > 0 && (
-        <div className="panel-foot">
-          <span className="daemon-bg" ref={daemonBgRef}>
-            <button
-              className="daemon-bg-count"
-              title={t('Sessions running in the background (PiWright closed or tab closed)')}
-              onClick={() => setBgOpen((v) => !v)}
-            >
-              {t('{count} in background', { count: bgSessions.length })}
-            </button>
-            <button className="icon daemon-bg-stop" title={t('Stop background sessions')} onClick={() => void stopBackground()}>■</button>
-            {bgOpen && (
-              <div className="daemon-bg-popover">
-                <div className="daemon-bg-head">{t('Background sessions')}</div>
-                {bgSessions.length === 0 && <div className="daemon-bg-empty">{t('No background sessions')}</div>}
-                {bgSessions.map((s) => {
-                  const label = s.title ?? (s.sessionFile !== null ? dirName(s.sessionFile).replace(/\.json$/, '') : '—')
-                  return (
-                    <button
-                      key={s.sessionKey}
-                      className="daemon-bg-row"
-                      disabled={s.hostId === undefined && s.sessionFile === null}
-                      title={s.hostId === undefined && s.sessionFile === null ? t('Session has no file yet') : t('Attach session')}
-                      onClick={() => void attachBgSession(s)}
-                    >
-                      {s.streaming && <span className="daemon-bg-dot" title={t('Agent is running')} />}
-                      <span className="daemon-bg-row-title">{label}</span>
-                      <span className="daemon-bg-row-project">{dirName(s.projectDir)}</span>
-                    </button>
-                  )
-                })}
-              </div>
-            )}
-          </span>
-        </div>
-      )}
     </aside>
   )
 }

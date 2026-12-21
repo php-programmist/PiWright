@@ -25,14 +25,13 @@ const STRING_FIELDS: [&str; 6] = [
     "piExtraArgs",
     "updateUrl",
 ];
-const BOOL_FIELDS: [&str; 12] = [
+const BOOL_FIELDS: [&str; 11] = [
     "sendOnEnter",
     "dbSqlPreview",
     "autoCopySelection",
     "loopsEnabled",
     "loopCloseSession",
     "kanbanEnabled",
-    "backgroundSessions",
     "autoSessionRename",
     "handoffEnabled",
     "gitlabEnabled",
@@ -129,7 +128,6 @@ pub fn defaults() -> Value {
         "loopsEnabled": false,
         "loopCloseSession": false,
         "kanbanEnabled": false,
-        "backgroundSessions": false,
         "autoSessionRename": false,
         "handoffEnabled": false,
         "gitlabEnabled": false,
@@ -143,8 +141,7 @@ pub fn defaults() -> Value {
         "notifications": {
             "sounds": { "completion": "", "await": "", "error": "", "pipelineSuccess": "", "pipelineFailure": "" },
             "telegram": { "chatId": "", "events": { "turnEnd": true, "permission": true, "question": true, "error": true, "loopEnd": false } },
-            "remote": { "enabled": false, "port": 7690, "staticPin": "" },
-            "backgroundGraceMinutes": 10
+            "remote": { "enabled": false, "port": 7690, "staticPin": "" }
         },
         "panels": {},
         "expandedProjects": {},

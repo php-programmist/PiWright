@@ -2,7 +2,6 @@
 
 use tokio::runtime::Builder;
 
-pub mod daemon;
 pub mod db;
 pub mod deploy;
 pub mod files;

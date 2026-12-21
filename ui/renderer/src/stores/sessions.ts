@@ -19,9 +19,6 @@ export interface SessionRow {
   telegram: boolean
   /** Сессия расшарена на телефон глобусом (RemoteBridge, в памяти). */
   shared: boolean
-  /** Фоновая сессия: вкладка закрыта крестиком при идущем ходе, агент работает — строка
-   *  остаётся в панели с живым индикатором и play-иконкой аттача. */
-  background: boolean
 }
 
 /** Проект панели: строка + его история (подгружается лениво — при первом переключении/раскрытии). */
@@ -60,11 +57,8 @@ interface SessionsState {
   load: () => Promise<void>
   applyStatus: (status: import('../../../shared/ipc-contracts').PiStatus) => void
   forgetHost: (hostId: string) => void
-  /** Сессия уходит в фон/возвращается (play-иконка, клик по строке): флаг + переключение активной вкладки. */
-  setBackground: (hostId: string, background: boolean) => void
-  /** Закрыть строку сессии: остановить процесс (keepAlive — отключиться, если есть чему жить),
-   *  убрать чат и строку, обновить историю проекта. */
-  closeSessionRow: (hostId: string, keepAlive: boolean) => Promise<void>
+  /** Закрыть строку сессии: остановить процесс, убрать чат и строку, обновить историю проекта. */
+  closeSessionRow: (hostId: string) => Promise<void>
   setActive: (hostId: string | null) => void
   /** Тоггл telegram-уведомлений сессии (оптимистично, флаг живёт в main). */
   toggleTelegram: (hostId: string) => void
@@ -130,15 +124,14 @@ export function projectForKey(key: string): ProjectEntry {
 }
 
 /** Активировать предыдущую вкладку/сессию проекта после ухода активной сессии: MRU → первая
- *  не-фоновая сессия проекта → первая вкладка проекта → первая не-фоновая сессия. Фоновые
- *  сессии (вкладка закрыта) не подхватываются — их открывает только явный клик/play. */
+ *  сессия проекта → первая вкладка проекта → первая сессия. */
 function activateNextAfter(hostId: string, project: ProjectEntry): void {
   const key = parentTabKey(project)
   const tabsStore = useTabsStore.getState()
   const prev = tabsStore.mru.find((e) => e.key === key && !(e.kind === 'session' && e.hostId === hostId) && mruAlive(e))
   if (prev !== undefined && tabsStore.activateMru(prev)) return
   const st = useSessionsStore.getState()
-  const host = st.active.find((r) => !r.background && r.hostId !== hostId && parentTabKey(r.project) === key)?.hostId
+  const host = st.active.find((r) => r.hostId !== hostId && parentTabKey(r.project) === key)?.hostId
   if (host !== undefined) {
     st.setActive(host)
     return
@@ -149,7 +142,7 @@ function activateNextAfter(hostId: string, project: ProjectEntry): void {
     tabsStore.setActive(tab.project, tabId(tab))
     return
   }
-  useSessionsStore.setState({ activeHostId: st.active.find((r) => !r.background)?.hostId ?? null })
+  useSessionsStore.setState({ activeHostId: st.active[0]?.hostId ?? null })
 }
 
 export const useSessionsStore = create<SessionsState>((set, get) => ({
@@ -193,8 +186,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
         sessionId: s.sessionId,
         sessionFile: s.sessionFile,
         telegram: s.telegram ?? false,
-        shared: s.shared ?? false,
-        background: false
+        shared: s.shared ?? false
       })),
       activeHostId: state.activeHostId ?? snapshot.active[0]?.hostId ?? null,
       settings: startupExpanded !== null ? { ...settings, expandedProjects: startupExpanded } : settings,
@@ -228,8 +220,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
         sessionId: status.sessionId,
         sessionFile: status.sessionFile,
         telegram: status.telegram ?? state.active.find((r) => r.hostId === status.hostId)?.telegram ?? false,
-        shared: status.shared ?? state.active.find((r) => r.hostId === status.hostId)?.shared ?? false,
-        background: state.active.find((r) => r.hostId === status.hostId)?.background ?? false
+        shared: status.shared ?? state.active.find((r) => r.hostId === status.hostId)?.shared ?? false
       })
       return { active }
     })
@@ -247,31 +238,15 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
     activateNextAfter(hostId, closedRow.project)
   },
 
-  setBackground: (hostId, background) => {
+  closeSessionRow: async (hostId) => {
     const row = get().active.find((r) => r.hostId === hostId)
-    if (row === undefined || row.background === background) return
-    set((state) => ({ active: state.active.map((r) => (r.hostId === hostId ? { ...r, background } : r)) }))
-    if (!background) return
-    // Вкладка закрыта: если сессия была активной — переключиться на предыдущую (как forgetHost).
-    useTabsStore.getState().pruneMru()
-    if (get().activeHostId !== hostId) return
-    set({ activeHostId: null })
-    activateNextAfter(hostId, row.project)
-  },
-
-  closeSessionRow: async (hostId, keepAlive) => {
-    const row = get().active.find((r) => r.hostId === hostId)
-    await window.piwright.closeSession(hostId, keepAlive)
+    await window.piwright.closeSession(hostId)
     useChatStore.getState().removeHost(hostId)
     get().forgetHost(hostId)
     if (row !== undefined) void get().refreshHistory(row.project)
   },
 
   setActive: (hostId) => {
-    // Явная активация (клик по строке/вкладке, play) возвращает сессию из фона — вкладка открывается.
-    if (hostId !== null && get().active.find((r) => r.hostId === hostId)?.background === true) {
-      set((state) => ({ active: state.active.map((r) => (r.hostId === hostId ? { ...r, background: false } : r)) }))
-    }
     set({ activeHostId: hostId })
     if (hostId !== null) useTabsStore.getState().touchSession(hostId)
   },

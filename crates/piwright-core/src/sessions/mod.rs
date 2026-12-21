@@ -40,7 +40,6 @@ type Sessions = Arc<Mutex<HashMap<String, Arc<Session>>>>;
 
 pub struct SessionHub {
     events: broadcast::Sender<ServerFrame>,
-    clients: Arc<AtomicU64>,
     sessions: Sessions,
     plan_tx: mpsc::UnboundedSender<plan::Msg>,
     plan_rx: std::sync::Mutex<Option<mpsc::UnboundedReceiver<plan::Msg>>>,
@@ -83,11 +82,10 @@ struct Meta {
 }
 
 impl SessionHub {
-    pub fn new(events: broadcast::Sender<ServerFrame>, clients: Arc<AtomicU64>) -> Self {
+    pub fn new(events: broadcast::Sender<ServerFrame>) -> Self {
         let (plan_tx, plan_rx) = mpsc::unbounded_channel();
         Self {
             events,
-            clients,
             sessions: Arc::new(Mutex::new(HashMap::new())),
             plan_tx,
             plan_rx: std::sync::Mutex::new(Some(plan_rx)),
@@ -237,39 +235,6 @@ impl SessionHub {
         Ok(json!({ "ok": true, "error": null }))
     }
 
-    pub async fn daemon_status(&self) -> Value {
-        let background = self.clients.load(Ordering::SeqCst) == 0;
-        let entries: Vec<Arc<Session>> = self.sessions.lock().expect("sessions lock").values().cloned().collect();
-        let mut list = Vec::new();
-        if background {
-            for entry in entries {
-                list.push(entry.bg_json().await);
-            }
-        }
-        json!({
-            "alive": true,
-            "background": list.len(),
-            "skew": null,
-            "sessions": list
-        })
-    }
-
-    pub async fn stop_background(&self) -> usize {
-        if self.clients.load(Ordering::SeqCst) > 0 {
-            return 0;
-        }
-        let mut stopped = 0;
-        let entries: Vec<Arc<Session>> = self.sessions.lock().expect("sessions lock").values().cloned().collect();
-        for entry in entries {
-            if let Some(mut child) = entry.child.lock().expect("child lock").take() {
-                if child.start_kill().is_ok() {
-                    stopped += 1;
-                }
-            }
-        }
-        stopped
-    }
-
     async fn entry(&self, host_id: &str) -> Option<Arc<Session>> {
         self.sessions.lock().expect("sessions lock").get(host_id).cloned()
     }
@@ -355,7 +320,6 @@ impl SessionHub {
             stdout,
             self.events.clone(),
             self.sessions.clone(),
-            self.clients.clone(),
             self.plan_tx.clone(),
         ));
         self.emit_status(&entry).await;
@@ -540,18 +504,6 @@ impl Session {
             "dot": if self.streaming.load(Ordering::SeqCst) { "busy" } else { "idle" }
         })
     }
-
-    async fn bg_json(&self) -> Value {
-        let meta = self.meta.lock().expect("meta lock");
-        json!({
-            "sessionKey": self.host_id,
-            "sessionFile": meta.session_file,
-            "mode": "native",
-            "projectDir": self.project.get("dir").and_then(Value::as_str).unwrap_or(""),
-            "title": meta.title,
-            "streaming": self.streaming.load(Ordering::SeqCst)
-        })
-    }
 }
 
 async fn writer_task(mut stdin: ChildStdin, mut rx: mpsc::Receiver<Value>) {
@@ -576,7 +528,6 @@ async fn reader_task(
     stdout: ChildStdout,
     events: broadcast::Sender<ServerFrame>,
     sessions: Sessions,
-    clients: Arc<AtomicU64>,
     plan_tx: mpsc::UnboundedSender<plan::Msg>,
 ) {
     let mut reader = BufReader::new(stdout);
@@ -612,11 +563,11 @@ async fn reader_task(
                 let _ = plan_tx.send(msg);
             }
             if let Some((msg_kind, msg_id)) = plan::subagent_entry(&value) {
-                subagent_activity(&entry, &events, &plan_tx, clients.load(Ordering::SeqCst), msg_kind, msg_id.as_deref());
+                subagent_activity(&entry, &events, &plan_tx, msg_kind, msg_id.as_deref());
             }
             continue;
         }
-        translate(&entry, &events, &value, kind, clients.load(Ordering::SeqCst), &plan_tx);
+        translate(&entry, &events, &value, kind, &plan_tx);
     }
     entry.grace_gen.fetch_add(1, Ordering::SeqCst);
     if entry.closed.load(Ordering::SeqCst) {
@@ -637,7 +588,6 @@ fn translate(
     events: &broadcast::Sender<ServerFrame>,
     value: &Value,
     kind: &str,
-    clients: u64,
     plan_tx: &mpsc::UnboundedSender<plan::Msg>,
 ) {
     match kind {
@@ -688,25 +638,25 @@ fn translate(
             }
             if entry.subagent_tool_seen.load(Ordering::SeqCst) {
                 entry.state.store(STATE_WAITING, Ordering::SeqCst);
-                arm_session_grace(entry, events, plan_tx, clients);
+                arm_session_grace(entry, events, plan_tx);
                 return;
             }
-            finish_turn(entry, events, clients, plan_tx);
+            finish_turn(entry, events, plan_tx);
         }
         "subagents:created" | "subagents:started" => {
-            subagent_activity(entry, events, plan_tx, clients, "started", value.get("id").and_then(Value::as_str));
+            subagent_activity(entry, events, plan_tx, "started", value.get("id").and_then(Value::as_str));
         }
         "subagents:completed" | "subagents:failed" => {
-            subagent_activity(entry, events, plan_tx, clients, "completed", value.get("id").and_then(Value::as_str));
+            subagent_activity(entry, events, plan_tx, "completed", value.get("id").and_then(Value::as_str));
         }
         "subagents:workflow_started" => {
-            subagent_activity(entry, events, plan_tx, clients, "workflow_started", value.get("id").and_then(Value::as_str));
+            subagent_activity(entry, events, plan_tx, "workflow_started", value.get("id").and_then(Value::as_str));
         }
         "subagents:workflow_settled" => {
-            subagent_activity(entry, events, plan_tx, clients, "workflow_settled", value.get("id").and_then(Value::as_str));
+            subagent_activity(entry, events, plan_tx, "workflow_settled", value.get("id").and_then(Value::as_str));
         }
         "subagents:disposed" => {
-            subagent_activity(entry, events, plan_tx, clients, "disposed", None);
+            subagent_activity(entry, events, plan_tx, "disposed", None);
         }
         "message_update" => {
             let Some(event) = value.get("assistantMessageEvent") else {
@@ -761,12 +711,11 @@ fn subagent_activity(
     entry: &Arc<Session>,
     events: &broadcast::Sender<ServerFrame>,
     plan_tx: &mpsc::UnboundedSender<plan::Msg>,
-    clients: u64,
     msg_kind: &'static str,
     id: Option<&str>,
 ) {
     emit_event(events, &entry.host_id, json!({ "type": "subagents_activity", "kind": msg_kind, "id": id }));
-    track_subagents(entry, events, plan_tx, clients, msg_kind, id);
+    track_subagents(entry, events, plan_tx, msg_kind, id);
     let _ = plan_tx.send(plan::Msg::Subagents {
         host_id: entry.host_id.clone(),
         kind: msg_kind,
@@ -778,7 +727,6 @@ fn track_subagents(
     entry: &Arc<Session>,
     events: &broadcast::Sender<ServerFrame>,
     plan_tx: &mpsc::UnboundedSender<plan::Msg>,
-    clients: u64,
     kind: &str,
     id: Option<&str>,
 ) {
@@ -807,7 +755,7 @@ fn track_subagents(
     let empty = subagents.is_empty() && workflows.is_empty();
     drop((subagents, workflows));
     if waiting && empty {
-        arm_session_grace(entry, events, plan_tx, clients);
+        arm_session_grace(entry, events, plan_tx);
     }
 }
 
@@ -815,7 +763,6 @@ fn arm_session_grace(
     entry: &Arc<Session>,
     events: &broadcast::Sender<ServerFrame>,
     plan_tx: &mpsc::UnboundedSender<plan::Msg>,
-    clients: u64,
 ) {
     let gen = entry.grace_gen.load(Ordering::SeqCst);
     let entry = entry.clone();
@@ -829,14 +776,14 @@ fn arm_session_grace(
         let empty = entry.subagents.lock().expect("subagents").is_empty()
             && entry.workflows.lock().expect("workflows").is_empty();
         if empty {
-            finish_turn(&entry, &events, clients, &plan_tx);
+            finish_turn(&entry, &events, &plan_tx);
         } else {
             entry.waiting_subagents.store(true, Ordering::SeqCst);
         }
     });
 }
 
-fn finish_turn(entry: &Session, events: &broadcast::Sender<ServerFrame>, clients: u64, plan_tx: &mpsc::UnboundedSender<plan::Msg>) {
+fn finish_turn(entry: &Session, events: &broadcast::Sender<ServerFrame>, plan_tx: &mpsc::UnboundedSender<plan::Msg>) {
     if entry.turn_finished.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -850,7 +797,6 @@ fn finish_turn(entry: &Session, events: &broadcast::Sender<ServerFrame>, clients
         &entry.host_id,
         "turn_end",
         entry.telegram.load(Ordering::SeqCst),
-        clients,
     );
 }
 

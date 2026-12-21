@@ -95,11 +95,10 @@ export function mruIdent(entry: MruEntry): string {
   return entry.kind === 'session' ? `s:${entry.hostId}` : `t:${entry.key}:${entry.id}`
 }
 
-/** Жива ли запись MRU: сессия ещё открыта и не в фоне (вкладка закрыта) / вкладка ещё существует. */
+/** Жива ли запись MRU: сессия ещё открыта / вкладка ещё существует. */
 export function mruAlive(entry: MruEntry): boolean {
   if (entry.kind === 'session') {
-    const row = useSessionsStore.getState().active.find((r) => r.hostId === entry.hostId)
-    return row !== undefined && !row.background
+    return useSessionsStore.getState().active.some((r) => r.hostId === entry.hostId)
   }
   return useTabsStore.getState().byProject[entry.key]?.tabs.some((t) => tabId(t) === entry.id) ?? false
 }
@@ -171,9 +170,9 @@ function persistLastProject(key: string | null): void {
     .catch(() => {})
 }
 
-/** hostId первой не-фоновой сессии проекта (для авто-активации вкладки чата). */
+/** hostId первой сессии проекта (для авто-активации вкладки чата). */
 function firstSessionHost(key: string): string | null {
-  return useSessionsStore.getState().active.find((r) => !r.background && parentTabKey(r.project) === key)?.hostId ?? null
+  return useSessionsStore.getState().active.find((r) => parentTabKey(r.project) === key)?.hostId ?? null
 }
 
 interface TabsState {

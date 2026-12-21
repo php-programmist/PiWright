@@ -227,8 +227,6 @@ export interface Settings {
   loopCloseSession: boolean
   /** Канбан-доски проекта: бандл-расширение resources/kanban (туы агента) + UI-панель. */
   kanbanEnabled: boolean
-  /** Фоновые сессии: демон-хост (сессии переживают закрытие приложения) + кнопки остановки в UI. */
-  backgroundSessions: boolean
   /** Автоназвание новой сессии по первому промпту (одноразовый pi). Ручной rename и rename_session не трогает. */
   autoSessionRename: boolean
   /** Кнопка передачи эстафеты и инструмент handoff в новых сессиях. */
@@ -265,7 +263,7 @@ export interface Settings {
   terminalTabs: Record<string, TerminalTabsSnapshot>
   /** Вкладки проекта (файлы/диффы/MCP/навыки; ключ projectKey) — переживают перезапуск, сессии не сохраняются. */
   projectTabs: Record<string, ProjectTabsSnapshot>
-  /** Открытые вкладки сессий — при старте восстанавливаются (живые дети демона аттачатся). Пишет только main. */
+  /** Открытые вкладки сессий — при старте восстанавливаются (ребёнок pi поднимается заново). Пишет только main. */
   openSessionTabs: SavedSessionTab[]
   /** Тогглы сессии по файлу (telegram/shared) — восстанавливаются при открытии сессии из истории. Пишет только main. */
   sessionToggles: Record<string, SessionToggles>
@@ -326,8 +324,6 @@ export interface NotificationSettings {
     events: { turnEnd: boolean; permission: boolean; question: boolean; error: boolean; loopEnd: boolean }
   }
   remote: { enabled: boolean; port: number; staticPin: string }
-  /** Минуты grace-периода фоновой сессии после уведомления, до kill процесса (0 — сразу). */
-  backgroundGraceMinutes: number
 }
 
 export interface PanelPrefs {
@@ -341,8 +337,8 @@ export interface PanelPrefs {
 
 export type PanelName = 'git' | 'files' | 'terminal' | 'gitlog' | 'transferlog' | 'kanban' | 'db' | 'deploy' | 'sessions' | 'gitlab'
 
-/** Сохранённая вкладка сессии для восстановления после рестарта (эффект Herdr): при старте
- *  хост пересоздаётся; живой ребёнок демона аттачится, мёртвый — обычный респавн с --session;
+/** Сохранённая вкладка сессии для восстановления после рестарта: при старте хост
+ *  пересоздаётся, ребёнок pi поднимается заново с --session;
  *  title — кэш заголовка для первого статуса, в pi не отправляется. */
 export interface SavedSessionTab {
   project: ProjectEntry
@@ -1237,45 +1233,6 @@ export interface ModelsOpResult {
   error: string | null
 }
 
-/** Расхождение версии протокола демона (пережил обновление): решить — остановить или продолжить. */
-export interface DaemonSkewInfo {
-  daemonProto: number
-  appProto: number
-  daemonAppVersion: string
-}
-
-/** Одна фоновая сессия демона (строка попапа счётчика «N в фоне»). */
-export interface DaemonBgSession {
-  sessionKey: string
-  sessionFile: string | null
-  mode: BackendMode
-  /** Каталог проекта (cwd спавна). */
-  projectDir: string
-  /** Имя сессии; null — не задано (показываем имя файла сессии). */
-  title: string | null
-  /** Идёт ход агента. */
-  streaming: boolean
-}
-
-/** Состояние демона фоновых сессий (индикатор в футере панели проектов). */
-export interface DaemonStatus {
-  /** Живой канал к демону (подключён прямо сейчас). */
-  alive: boolean
-  /** Дети демона без клиентов — фоновые сессии. */
-  background: number
-  /** Нерешённое расхождение версии протокола. */
-  skew: DaemonSkewInfo | null
-  /** Список фоновых сессий (для попапа по клику на счётчик). */
-  sessions: DaemonBgSession[]
-}
-
-/** Результат «Остановить фоновые сессии». */
-export interface DaemonStopResult {
-  ok: boolean
-  stopped: number
-  error: string | null
-}
-
 /** Состояние remote-моста (вкладка General). */
 export interface RemoteStatus {
   running: boolean
@@ -1440,12 +1397,7 @@ export interface PiWrightApi {
   sessionTranscript(project: ProjectEntry, sessionPath: string): Promise<SessionTranscriptResult>
   newSession(project: ProjectEntry): Promise<HostRef>
   openSession(project: ProjectEntry, sessionFile: string, title?: string | null): Promise<SessionOpenResult>
-  /** keepAlive=true (крестик вкладки) — отключиться от сессии, ребёнок демона живёт;
-   *  false/undefined — остановить процесс («Остановить сессию», worktree-пути). */
-  closeSession(hostId: string, keepAlive?: boolean): Promise<PromptResult>
-  /** Сессия уходит в фон (крестик при идущем ходе): процесс не трогать, забыть вкладку
-   *  восстановления — после рестарта она не откроется заново. */
-  backgroundSession(hostId: string): Promise<PromptResult>
+  closeSession(hostId: string): Promise<PromptResult>
   renameSession(hostId: string, name: string): Promise<PromptResult>
   deleteHistorySession(project: ProjectEntry, sessionPath: string): Promise<PromptResult>
   chooseProjectDir(kind: BackendMode): Promise<{ ok: boolean; dir: string | null }>
@@ -1747,14 +1699,6 @@ export interface PiWrightApi {
   remoteCheckPort(port: number): Promise<{ busy: boolean }>
   /** Немедленная повторная попытка поднять remote-сервер (кнопка «Повторить»); false — нечего повторять. */
   remoteRetry(): Promise<boolean>
-  /** Состояние демона фоновых сессий: жив ли канал и сколько детей без клиентов (фоновых). */
-  daemonStatus(): Promise<DaemonStatus>
-  /** «Остановить фоновые сессии»: kill детей демона без клиентов; stopped — сколько убито. */
-  stopBackgroundSessions(): Promise<DaemonStopResult>
-  /** Ответ на диалог version-skew: true — погасить старый демон, false — продолжить с ним. */
-  resolveVersionSkew(stop: boolean): Promise<{ ok: boolean }>
-  /** Push при расхождении protoVersion (демон от старой версии пережил обновление). */
-  onDaemonSkew(cb: (info: DaemonSkewInfo) => void): () => void
   modelsList(backend: BackendMode, serverId?: string): Promise<ModelsListResult>
   modelsSave(backend: BackendMode, doc: unknown, serverId?: string): Promise<ModelsOpResult>
   modelsReveal(backend: BackendMode, serverId?: string): Promise<ModelsOpResult>
@@ -1807,7 +1751,6 @@ export const SESSIONS_TRANSCRIPT_CHANNEL = 'sessions:transcript'
 export const SESSIONS_NEW_CHANNEL = 'sessions:new'
 export const SESSIONS_OPEN_CHANNEL = 'sessions:open'
 export const SESSIONS_CLOSE_CHANNEL = 'sessions:close'
-export const SESSIONS_BACKGROUND_CHANNEL = 'sessions:background'
 export const SESSIONS_RENAME_CHANNEL = 'sessions:rename'
 export const SESSIONS_DELETE_HISTORY_CHANNEL = 'sessions:delete-history'
 export const SESSIONS_CHOOSE_DIR_CHANNEL = 'sessions:choose-dir'
@@ -1977,10 +1920,6 @@ export const REMOTE_STATUS_CHANNEL = 'remote:status'
 export const REMOTE_CHECK_PORT_CHANNEL = 'remote:check-port'
 export const REMOTE_RETRY_CHANNEL = 'remote:retry'
 export const REMOTE_SHARE_SESSION_CHANNEL = 'remote:share-session'
-export const DAEMON_STATUS_CHANNEL = 'daemon:status'
-export const DAEMON_STOP_BACKGROUND_CHANNEL = 'daemon:stop-background'
-export const DAEMON_SKEW_CHANNEL = 'daemon:skew'
-export const DAEMON_RESOLVE_SKEW_CHANNEL = 'daemon:resolve-skew'
 export const MODELS_LIST_CHANNEL = 'models:list'
 export const MODELS_SAVE_CHANNEL = 'models:save'
 export const MODELS_REVEAL_CHANNEL = 'models:reveal'

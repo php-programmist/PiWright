@@ -54,8 +54,7 @@ fn notifications(enabled: bool, port: u16, pin: &str, chat_id: &str) -> Value {
             "chatId": chat_id,
             "events": { "turnEnd": true, "permission": true, "question": true, "error": true, "loopEnd": false }
         },
-        "remote": { "enabled": enabled, "port": port, "staticPin": pin },
-        "backgroundGraceMinutes": 10
+        "remote": { "enabled": enabled, "port": port, "staticPin": pin }
     })
 }
 
@@ -277,7 +276,7 @@ async fn sounds_read_returns_file_bytes() {
 }
 
 #[tokio::test]
-async fn telegram_token_never_reaches_the_log_and_daemon_sends() {
+async fn telegram_token_never_reaches_the_log_and_owner_sends() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let lines = logger();
     let dir = fresh_dir("tg");
@@ -305,10 +304,9 @@ async fn telegram_token_never_reaches_the_log_and_daemon_sends() {
     )
     .await;
     invoke(&mut socket, 2, "telegram:set-token", json!([token])).await;
-    notify::set_daemon(true);
     notify::clear_phone();
     let before = mock.hits.load(Ordering::SeqCst);
-    notify::from_owner("host-1", "turn_end", true, 0);
+    notify::from_owner("host-1", "turn_end", true);
     let mut sent = false;
     for _ in 0..50 {
         if mock.hits.load(Ordering::SeqCst) > before {
@@ -317,16 +315,17 @@ async fn telegram_token_never_reaches_the_log_and_daemon_sends() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    assert!(sent, "daemon sends with the stored token when no window client is attached");
+    assert!(sent, "core sends with the stored token when no phone client is attached");
     let after = mock.hits.load(Ordering::SeqCst);
-    notify::from_owner("host-1", "turn_end", true, 1);
+    notify::phone_inc();
+    notify::from_owner("host-1", "turn_end", true);
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert_eq!(mock.hits.load(Ordering::SeqCst), after, "window attached: daemon stays quiet");
+    notify::phone_dec();
+    assert_eq!(mock.hits.load(Ordering::SeqCst), after, "phone attached: core stays quiet");
     lines.lock().unwrap().clear();
     let _ = notify::send(&token, "42", "again").await;
     let logged = lines.lock().unwrap().clone();
     assert!(logged.iter().all(|line| !line.contains(&token)));
-    notify::set_daemon(false);
     notify::clear_phone();
     std::env::remove_var("PIWRIGHT_TELEGRAM_API");
     std::env::remove_var("PIWRIGHT_RUST_USER_DATA");

@@ -4,32 +4,21 @@ import { confirmDialog } from '../components/ConfirmDialog'
 import { useSessionsStore } from '../stores/sessions'
 import { tFor, type TFunc } from './i18n'
 import { sameProjectDir, splitWorktreeHostDir } from '../../../shared/worktree'
-import { advancedFlag } from '../../../shared/advanced'
 
 function translator(): TFunc {
   return tFor(useSessionsStore.getState().settings?.language ?? 'en')
 }
 
-/** Закрыть вкладку сессии. Не-idle сессия (ход/диалог/ошибка) при включённых фоновых сессиях:
- *  крестик закрывает только вкладку — сессия работает дальше в фоне, строка остаётся в панели
- *  с живым индикатором и play-иконкой аттача; повторный крестик у фоновой строки закрывает
- *  сессию как раньше (решение main: ход идёт — агент дозреет в фоне и закроется по грейсу,
- *  ход не идёт — процесс остановится). Фоновые сессии выключены — не-idle сессия закрывается
- *  с остановкой процесса (режим 0.5.0: сессии живут в процессе приложения).
+/** Закрыть вкладку сессии: процесс агента останавливается (сессии живут в процессе приложения).
  *  Worktree-сессия — всегда kill (живой агент держит каталог и `git worktree remove` упадёт).
  *  askCleanup=false — не дергать диалог. */
 export async function closeSessionAndSweepWorktree(hostId: string, askCleanup = true): Promise<void> {
   const sessions = useSessionsStore.getState()
   const row = sessions.active.find((r) => r.hostId === hostId)
-  const backgroundOn = sessions.settings !== null && row !== undefined && advancedFlag(sessions.settings, row.project, 'backgroundSessions')
-  if (row !== undefined && !row.background && row.dot !== 'idle' && backgroundOn) {
-    void window.piwright.backgroundSession(hostId)
-    sessions.setBackground(hostId, true)
-    return
-  }
-  const wt = row !== undefined ? splitWorktreeHostDir(row.project.dir) : null
-  await sessions.closeSessionRow(hostId, wt === null)
-  if (row === undefined || wt === null || !askCleanup) return
+  await sessions.closeSessionRow(hostId)
+  if (row === undefined || !askCleanup) return
+  const wt = splitWorktreeHostDir(row.project.dir)
+  if (wt === null) return
   const stillOpen = useSessionsStore.getState().active.some((r) => {
     const w = splitWorktreeHostDir(r.project.dir)
     return w !== null && w.name === wt.name && sameProjectDir(w.root, wt.root)
@@ -42,17 +31,4 @@ export async function closeSessionAndSweepWorktree(hostId: string, askCleanup = 
     result = await window.piwright.worktreeRemove(row.project, wt.name, true)
   }
   if (!result.ok) window.alert(result.error)
-}
-
-/** «Сделать фоновой» — закрыть вкладку, агент продолжает ход в фоне (режим фоновых сессий). */
-export async function makeSessionBackground(hostId: string): Promise<void> {
-  const result = await window.piwright.backgroundSession(hostId)
-  if (!result.ok) return
-  useSessionsStore.getState().setBackground(hostId, true)
-}
-
-/** «Остановить сессию» — явная остановка: убить процесс агента (в отличие от крестика —
- *  отключиться и оставить агента работать в фоне). */
-export async function stopSession(hostId: string): Promise<void> {
-  await useSessionsStore.getState().closeSessionRow(hostId, false)
 }

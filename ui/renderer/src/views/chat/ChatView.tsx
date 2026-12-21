@@ -24,7 +24,6 @@ import { base64FromBytes, isImageFilePath, removeAttachmentRef, splitAttachmentR
 import { errorMessage } from '../../../../shared/errors'
 import { PLAN_WIDGET_KEY, TODO_WIDGET_KEY, parseTodoLines } from '../../../../shared/todo'
 import { useT } from '../../lib/i18n'
-import { stopSession } from '../../lib/worktree-cleanup'
 import { formatCompactDuration } from '../../lib/duration'
 import { injectIntoPrompt, onPromptInject } from '../../lib/prompt-inject'
 import { onAttachmentInject } from '../../lib/attachment-inject'
@@ -331,7 +330,6 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
   const placement = useSessionsStore((s) => s.settings?.selectorPlacement ?? 'top')
   const sendOnEnter = useSessionsStore((s) => s.settings?.sendOnEnter ?? true)
   const loopsEnabled = useSessionsStore((s) => s.settings !== null && advancedFlag(s.settings, s.active.find((r) => r.hostId === s.activeHostId)?.project ?? null, 'loopsEnabled'))
-  const backgroundSessions = useSessionsStore((s) => s.settings !== null && advancedFlag(s.settings, s.active.find((r) => r.hostId === s.activeHostId)?.project ?? null, 'backgroundSessions'))
   const handoffEnabled = useSessionsStore((s) => s.settings !== null && advancedFlag(s.settings, s.active.find((r) => r.hostId === s.activeHostId)?.project ?? null, 'handoffEnabled'))
   const autoCopySelection = useSessionsStore((s) => s.settings?.autoCopySelection ?? false)
   const t = useT()
@@ -1178,13 +1176,6 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
               <circle cx="6" cy="18" r="2.4" fill="none" stroke="currentColor" strokeWidth="1.6" />
               <circle cx="18" cy="12" r="2.4" fill="none" stroke="currentColor" strokeWidth="1.6" />
               <path d="M6 8.4v7.2M8.4 6h4.1a3 3 0 0 1 3 3v.6" fill="none" stroke="currentColor" strokeWidth="1.6" />
-            </svg>
-          </button>
-        )}
-        {activeHostId !== null && backgroundSessions && (
-          <button className="icon stop" title={t('Stop session')} onClick={() => void stopSession(activeHostId)}>
-            <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-              <rect x="5" y="5" width="14" height="14" rx="2" fill="none" stroke="currentColor" strokeWidth="1.6" />
             </svg>
           </button>
         )}

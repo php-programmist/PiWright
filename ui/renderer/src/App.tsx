@@ -34,7 +34,7 @@ import { McpView } from './views/mcp/McpView'
 import { SkillsView } from './views/skills/SkillsView'
 import { SettingsView } from './views/settings/SettingsView'
 import { StatsView } from './views/stats/StatsView'
-import { ConfirmDialogHost, confirmDialog } from './components/ConfirmDialog'
+import { ConfirmDialogHost } from './components/ConfirmDialog'
 import { GitLabPipelineWatch } from './lib/gitlab-pipeline-watch'
 import { CheckoutProblemDialog } from './components/CheckoutProblemDialog'
 import { RenameDialogHost } from './components/RenameDialog'
@@ -62,7 +62,6 @@ import { hydratePanels, persistPanel } from './stores/panels-prefs'
 import { mergePanelPrefs } from '../../shared/panel-prefs'
 import { useLeftRailStore } from './stores/left-rail'
 import { closeSessionAndSweepWorktree } from './lib/worktree-cleanup'
-import { rearmBackgroundWatchdogs } from './lib/background-watchdog'
 import { applyAppearance, applyKanbanTheme } from './lib/appearance'
 import { useKanbanThemeStore } from './stores/kanban-theme'
 import { resolveBoardTheme } from './lib/kanban-tree-prefs'
@@ -108,12 +107,6 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     applyAppearance(theme, chatFontSize)
   }, [theme, chatFontSize])
-
-  // Вотчдог фоновых сессий: завершённая строка уходит в историю после грейса простоя.
-  useEffect(() => {
-    rearmBackgroundWatchdogs()
-    return useSessionsStore.subscribe(rearmBackgroundWatchdogs)
-  }, [])
 
   // Правка models.json вне приложения: вернулись в окно — перечитать каталог моделей у живых сессий.
   useEffect(() => {
@@ -424,8 +417,7 @@ export function App(): React.JSX.Element {
     persistPanel('gitlab', { open: useGitLabStore.getState().open })
   }
   const chat = useChatStore((s) => (activeHostId !== null ? s.hosts[activeHostId] : undefined))
-  // Фоновые сессии (вкладка закрыта) не считаются активным контентом чата.
-  const sessionRows = activeProjectKey !== null ? activeAll.filter((r) => !r.background && parentTabKey(r.project) === activeProjectKey) : []
+  const sessionRows = activeProjectKey !== null ? activeAll.filter((r) => parentTabKey(r.project) === activeProjectKey) : []
   const sessionActive = sessionRows.some((r) => r.hostId === activeHostId) && (tabEntry?.activeId ?? null) === null
   const activeTab = !sessionActive && tabEntry !== undefined ? (tabEntry.tabs.find((tab) => tabId(tab) === tabEntry.activeId) ?? null) : null
   const closeActiveTab = (): void => {
@@ -494,19 +486,6 @@ export function App(): React.JSX.Element {
     const offMenuSettings = window.piwright.onMenuSettings(() => useSessionsStore.getState().openSettings())
     const offMenuStats = window.piwright.onMenuStats(() => useStatsStore.getState().openModal())
     const offScheduled = window.piwright.onScheduledChanged(() => void useScheduledStore.getState().refresh())
-    // Version-skew: демон от старой версии пережил обновление — остановить детей или продолжить.
-    const offDaemonSkew = window.piwright.onDaemonSkew((info) => {
-      void confirmDialog({
-        message: t(
-          'Background sessions from version {version} are running. Stop them (agents will be interrupted) or continue as is?',
-          { version: info.daemonAppVersion || `proto ${info.daemonProto}` }
-        ),
-        confirmLabel: t('Stop sessions'),
-        danger: true
-      }).then((stop) => {
-        void window.piwright.resolveVersionSkew(stop)
-      })
-    })
     void useScheduledStore.getState().refresh()
     void load()
     void window.piwright.getPendingDialogs().then((pending) => {
@@ -527,7 +506,6 @@ export function App(): React.JSX.Element {
       offMenuSettings()
       offMenuStats()
       offScheduled()
-      offDaemonSkew()
     }
   }, [applyEvent, applyChatStatus, applySessionsStatus, load, t])
 

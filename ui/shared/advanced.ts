@@ -7,7 +7,6 @@ export const ADVANCED_KEYS = [
   'loopCloseSession',
   'kanbanEnabled',
   'dbSqlPreview',
-  'backgroundSessions',
   'autoSessionRename',
   'handoffEnabled',
   'gitlabEnabled',
@@ -25,7 +24,6 @@ export interface AdvancedSource {
   loopCloseSession: boolean
   kanbanEnabled: boolean
   dbSqlPreview: boolean
-  backgroundSessions: boolean
   autoSessionRename: boolean
   handoffEnabled: boolean
   gitlabEnabled: boolean
@@ -72,16 +70,6 @@ export function advancedFlag(settings: AdvancedSource, project: { kind: string; 
   if (project === undefined || project === null || !projectFileBacked(project)) return global
   const override = settings.projectAdvanced[advancedProjectKey(project)]?.[key]
   return override ?? global
-}
-
-/** Сервис на процесс (демон): жив, если глобально включён или хотя бы один проект явно включил.
- *  Явный false проекта глобальный сервис не гасит — он ещё нужен остальным. */
-export function advancedFlagAny(settings: AdvancedSource, key: AdvancedKey): boolean {
-  if (settings[key]) return true
-  for (const overrides of Object.values(settings.projectAdvanced)) {
-    if (overrides[key] === true) return true
-  }
-  return false
 }
 
 /** Одно переопределение. Совпадение с глобальным снимает ключ, пустой набор снимает проект. */

@@ -16,10 +16,6 @@ import {
   APP_VERSION_CHANNEL,
   ATTACHMENTS_CHOOSE_CHANNEL,
   ATTACHMENTS_PUT_CHANNEL,
-  DAEMON_RESOLVE_SKEW_CHANNEL,
-  DAEMON_SKEW_CHANNEL,
-  DAEMON_STATUS_CHANNEL,
-  DAEMON_STOP_BACKGROUND_CHANNEL,
   FILES_CHANGED_CHANNEL,
   FILES_DELETE_CHANNEL,
   FILES_DELETE_MANY_CHANNEL,
@@ -153,7 +149,6 @@ import {
   REMOTE_SHARE_SESSION_CHANNEL,
   REMOTE_STATUS_CHANNEL,
   SCHEDULED_CHANGED_CHANNEL,
-  SESSIONS_BACKGROUND_CHANNEL,
   SESSIONS_CHOOSE_DIR_CHANNEL,
   SESSIONS_CLOSE_CHANNEL,
   SESSIONS_ACTIVATE_PROJECT_CHANNEL,
@@ -242,7 +237,6 @@ import {
 } from './ipc-contracts'
 import type {
   BackendMode,
-  DaemonSkewInfo,
   ForkSessionResult,
   McpScope,
   McpServerEntry,
@@ -293,8 +287,7 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     newSession: (project: ProjectEntry) => invoke(SESSIONS_NEW_CHANNEL, project),
     openSession: (project: ProjectEntry, sessionFile: string, title?: string | null) =>
       invoke(SESSIONS_OPEN_CHANNEL, project, sessionFile, title ?? null),
-    closeSession: (hostId: string, keepAlive?: boolean) => invoke(SESSIONS_CLOSE_CHANNEL, hostId, keepAlive ?? null),
-    backgroundSession: (hostId: string) => invoke(SESSIONS_BACKGROUND_CHANNEL, hostId),
+    closeSession: (hostId: string) => invoke(SESSIONS_CLOSE_CHANNEL, hostId),
     renameSession: (hostId: string, name: string) => invoke(SESSIONS_RENAME_CHANNEL, hostId, name),
     deleteHistorySession: (project: ProjectEntry, sessionPath: string) =>
       invoke(SESSIONS_DELETE_HISTORY_CHANNEL, project, sessionPath),
@@ -506,10 +499,6 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     remoteStatus: () => invoke(REMOTE_STATUS_CHANNEL),
     remoteCheckPort: (port: number) => invoke(REMOTE_CHECK_PORT_CHANNEL, port),
     remoteRetry: () => invoke(REMOTE_RETRY_CHANNEL),
-    daemonStatus: () => invoke(DAEMON_STATUS_CHANNEL),
-    stopBackgroundSessions: () => invoke(DAEMON_STOP_BACKGROUND_CHANNEL),
-    resolveVersionSkew: (stop: boolean) => invoke(DAEMON_RESOLVE_SKEW_CHANNEL, stop),
-    onDaemonSkew: (cb: (info: DaemonSkewInfo) => void) => on<DaemonSkewInfo>(transport, DAEMON_SKEW_CHANNEL)(cb),
     modelsList: (backend: BackendMode, serverId?: string) => invoke(MODELS_LIST_CHANNEL, backend, serverId ?? null),
     modelsSave: (backend: BackendMode, doc: unknown, serverId?: string) => invoke(MODELS_SAVE_CHANNEL, backend, doc, serverId ?? null),
     modelsReveal: (backend: BackendMode, serverId?: string) => invoke(MODELS_REVEAL_CHANNEL, backend, serverId ?? null),
