@@ -385,3 +385,143 @@ async fn rename_updates_title_and_rejects_empty_name() {
     std::env::remove_var("PIWRIGHT_FAKE_SESSION");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[tokio::test]
+async fn set_thinking_updates_status_and_persists_choice() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("set-thinking");
+    let user = fresh_dir("set-thinking-user");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_FAKE_THINKING_LEVELS", "off,low,high");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let status = wait_status(&mut socket, &host).await;
+    assert_eq!(status["hostId"], json!(host));
+    send_invoke_args(&mut socket, 2, "session:set-thinking", json!([host, "high"])).await;
+    let (result, _) = collect(&mut socket, 2, 0).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    send_invoke_args(&mut socket, 3, "sessions:list", json!([])).await;
+    let (listed, _) = collect(&mut socket, 3, 0).await;
+    let active = listed["value"]["active"].as_array().expect("active").clone();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0]["thinkingLevel"], json!("high"));
+    let saved: Value = serde_json::from_str(
+        &std::fs::read_to_string(user.join("settings.json")).expect("settings file"),
+    )
+    .expect("valid json");
+    assert_eq!(saved["lastThinkingLevel"], json!("high"));
+    assert_eq!(saved["thinkingLevelByModel"], json!({ "fake/fake": "high" }));
+    send_invoke_args(&mut socket, 4, "session:set-thinking", json!([host, ""])).await;
+    let (empty, _) = collect(&mut socket, 4, 0).await;
+    assert_eq!(empty["value"], json!({ "ok": false, "error": "Thinking level is empty" }));
+    send_invoke_args(&mut socket, 5, "session:set-thinking", json!([host, "max"])).await;
+    let (rejected, _) = collect(&mut socket, 5, 0).await;
+    assert_eq!(rejected["value"]["ok"], json!(false));
+    assert!(rejected["value"]["error"].as_str().is_some_and(|error| !error.is_empty()));
+    send_invoke_args(&mut socket, 6, "sessions:list", json!([])).await;
+    let (listed_again, _) = collect(&mut socket, 6, 0).await;
+    let active_again = listed_again["value"]["active"].as_array().expect("active").clone();
+    assert_eq!(active_again[0]["thinkingLevel"], json!("high"));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::env::remove_var("PIWRIGHT_FAKE_THINKING_LEVELS");
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&user).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn new_session_seeds_thinking_from_settings() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("seed-thinking");
+    let user = fresh_dir("seed-thinking-user");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_FAKE_THINKING_LEVELS", "off,low,high");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    std::fs::write(user.join("settings.json"), json!({ "lastThinkingLevel": "low" }).to_string()).expect("seed settings");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    send_invoke_args(&mut socket, 2, "sessions:list", json!([])).await;
+    let (listed, _) = collect(&mut socket, 2, 0).await;
+    let active = listed["value"]["active"].as_array().expect("active").clone();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0]["thinkingLevel"], json!("low"));
+    let saved: Value = serde_json::from_str(
+        &std::fs::read_to_string(user.join("settings.json")).expect("settings file"),
+    )
+    .expect("valid json");
+    assert!(saved["thinkingLevelByModel"].is_null());
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::env::remove_var("PIWRIGHT_FAKE_THINKING_LEVELS");
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&user).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn set_model_restores_thinking_for_new_model() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("restore-thinking");
+    let user = fresh_dir("restore-thinking-user");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_FAKE_THINKING_LEVELS", "off,low,high");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    std::fs::write(user.join("settings.json"), json!({ "thinkingLevelByModel": { "other/model": "low" } }).to_string()).expect("seed settings");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let status = wait_status(&mut socket, &host).await;
+    assert_eq!(status["hostId"], json!(host));
+    send_invoke_args(&mut socket, 2, "session:set-thinking", json!([host, "high"])).await;
+    let (result, _) = collect(&mut socket, 2, 0).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    send_invoke_args(&mut socket, 3, "session:set-model", json!([host, "other/model"])).await;
+    let (switched, _) = collect(&mut socket, 3, 0).await;
+    assert_eq!(switched["value"], json!({ "ok": true, "error": null }));
+    send_invoke_args(&mut socket, 4, "sessions:list", json!([])).await;
+    let (listed, _) = collect(&mut socket, 4, 0).await;
+    let active = listed["value"]["active"].as_array().expect("active").clone();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0]["model"], json!("other/model"));
+    assert_eq!(active[0]["thinkingLevel"], json!("low"));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::env::remove_var("PIWRIGHT_FAKE_THINKING_LEVELS");
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&user).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn set_thinking_unknown_host_fails() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("thinking-unknown");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "session:set-thinking", json!(["no-such-host", "high"])).await;
+    let (result, _) = collect(&mut socket, 1, 0).await;
+    assert_eq!(result["value"], json!({ "ok": false, "error": "Session not found" }));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}

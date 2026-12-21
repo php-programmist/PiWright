@@ -578,6 +578,25 @@ fn sanitize_patch(patch: &Map<String, Value>) -> Map<String, Value> {
         }
         _ => {}
     }
+    match patch.get("lastThinkingLevel") {
+        Some(value) if value.is_null() || value.is_string() => {
+            out.insert("lastThinkingLevel".to_string(), value.clone());
+        }
+        _ => {}
+    }
+    // Electron mergeThinkingLevelByModel (settings.ts): string keys and non-empty string levels only.
+    if let Some(map) = patch.get("thinkingLevelByModel").and_then(Value::as_object) {
+        let mut clean = Map::new();
+        for (key, value) in map {
+            if key.is_empty() {
+                continue;
+            }
+            if let Some(level) = value.as_str().filter(|level| !level.is_empty()) {
+                clean.insert(key.clone(), json!(level));
+            }
+        }
+        out.insert("thinkingLevelByModel".to_string(), Value::Object(clean));
+    }
     out
 }
 

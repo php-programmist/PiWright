@@ -203,6 +203,24 @@ impl SessionHub {
         self.call(&entry, "set_model", Some(&json!({ "provider": provider, "modelId": model_id }))).await?;
         entry.meta.lock().expect("meta lock").model = Some(trimmed.to_string());
         self.emit_status(&entry).await;
+        // pi clamps the level on a model switch (Electron applyModelKey) — restore the level remembered for the new model.
+        let settings = settings::get();
+        if let Some(remembered) = settings
+            .get("thinkingLevelByModel")
+            .and_then(Value::as_object)
+            .and_then(|map| map.get(trimmed))
+            .and_then(Value::as_str)
+            .filter(|level| !level.is_empty())
+        {
+            let restore = {
+                let meta = entry.meta.lock().expect("meta lock");
+                meta.thinking_levels.iter().any(|level| level == remembered)
+                    && meta.thinking_level.as_deref() != Some(remembered)
+            };
+            if restore {
+                let _ = self.apply_thinking(&entry, remembered, true).await;
+            }
+        }
         Ok(json!({ "ok": true, "error": null }))
     }
 
@@ -235,10 +253,53 @@ impl SessionHub {
         Ok(json!({ "ok": true, "error": null }))
     }
 
-    pub(super) async fn set_thinking(&self, host_id: &str, level: &str) -> Result<(), String> {
-        let entry = self.entry(host_id).await.ok_or_else(|| "unknown host".to_string())?;
-        self.call(&entry, "set_thinking_level", Some(&json!({ "level": level }))).await?;
+    pub async fn set_thinking(&self, host_id: &str, level: &str) -> Result<(), String> {
+        let entry = self.entry(host_id).await.ok_or_else(|| "Session not found".to_string())?;
+        self.apply_thinking(&entry, level, true).await
+    }
+
+    async fn apply_thinking(&self, entry: &Session, level: &str, persist: bool) -> Result<(), String> {
+        self.call(entry, "set_thinking_level", Some(&json!({ "level": level }))).await?;
+        entry.meta.lock().expect("meta lock").thinking_level = Some(level.to_string());
+        if persist {
+            self.remember_thinking(entry, level);
+        }
+        self.refresh_thinking(entry).await;
         Ok(())
+    }
+
+    async fn refresh_thinking(&self, entry: &Session) {
+        if let Ok(response) = self.call(entry, "get_available_thinking_levels", None).await {
+            self.apply_thinking_levels(entry, response.get("data"));
+        }
+        if let Ok(response) = self.call(entry, "get_state", None).await {
+            self.apply_thinking_level(entry, response.get("data"));
+        }
+        self.emit_status(entry).await;
+    }
+
+    fn apply_thinking_levels(&self, entry: &Session, data: Option<&Value>) {
+        let levels = string_array(data.and_then(|data| data.get("levels")));
+        entry.meta.lock().expect("meta lock").thinking_levels = levels;
+    }
+
+    fn apply_thinking_level(&self, entry: &Session, data: Option<&Value>) {
+        if let Some(level) = data.and_then(|data| data.get("thinkingLevel")).and_then(Value::as_str) {
+            entry.meta.lock().expect("meta lock").thinking_level = Some(level.to_string());
+        }
+    }
+
+    fn remember_thinking(&self, entry: &Session, level: &str) {
+        let key = entry.meta.lock().expect("meta lock").model.clone();
+        let Some(key) = key else { return };
+        let settings = settings::get();
+        let existing = settings.get("thinkingLevelByModel").and_then(Value::as_object);
+        if existing.and_then(|map| map.get(&key)).and_then(Value::as_str) == Some(level) {
+            return;
+        }
+        let mut map = existing.cloned().unwrap_or_default();
+        map.insert(key, json!(level));
+        let _ = settings::set(&json!({ "thinkingLevelByModel": Value::Object(map) }));
     }
 
     pub async fn set_telegram(&self, host_id: &str, enabled: bool) -> Result<(), String> {
@@ -453,6 +514,11 @@ impl SessionHub {
             self.sessions.clone(),
             self.plan_tx.clone(),
         ));
+        let thinking = match extra.thinking {
+            Some(level) => Some(level.to_string()),
+            None if replay => None,
+            None => thinking_seed(),
+        };
         let startup = async {
             if let Some(parent) = extra.parent_session {
                 self.call(entry, "new_session", Some(&json!({ "parentSession": parent }))).await?;
@@ -464,8 +530,17 @@ impl SessionHub {
             if let Some(model) = extra.model {
                 let _ = self.set_model(&entry.host_id, model).await;
             }
-            if let Some(level) = extra.thinking {
-                let _ = self.set_thinking(&entry.host_id, level).await;
+            // Handshake semantics (handshake.ts): apply only when the level is available at pi and differs from the current one.
+            if let Some(level) = thinking {
+                let apply = {
+                    let meta = entry.meta.lock().expect("meta lock");
+                    !level.is_empty()
+                        && meta.thinking_levels.iter().any(|available| *available == level)
+                        && meta.thinking_level.as_deref() != Some(level.as_str())
+                };
+                if apply {
+                    let _ = self.apply_thinking(entry, &level, false).await;
+                }
             }
             Ok(())
         };
@@ -526,14 +601,7 @@ impl SessionHub {
                         .unwrap_or_default();
                     entry.meta.lock().expect("meta lock").models = models;
                 }
-                "get_available_thinking_levels" => {
-                    let levels = data
-                        .and_then(|data| data.get("levels"))
-                        .and_then(Value::as_array)
-                        .map(|list| string_array(Some(&Value::Array(list.clone()))))
-                        .unwrap_or_default();
-                    entry.meta.lock().expect("meta lock").thinking_levels = levels;
-                }
+                "get_available_thinking_levels" => self.apply_thinking_levels(entry, data),
                 _ => {}
             }
         }
@@ -1096,6 +1164,18 @@ fn supported_thinking_levels(value: &Value) -> Vec<String> {
         })
         .map(|level| (*level).to_string())
         .collect()
+}
+
+fn thinking_seed() -> Option<String> {
+    let settings = settings::get();
+    let model = settings.get("lastModel").and_then(Value::as_str).unwrap_or("");
+    settings
+        .get("thinkingLevelByModel")
+        .and_then(Value::as_object)
+        .and_then(|map| map.get(model))
+        .and_then(Value::as_str)
+        .or_else(|| settings.get("lastThinkingLevel").and_then(Value::as_str))
+        .map(str::to_string)
 }
 
 fn state_name(state: u8) -> &'static str {

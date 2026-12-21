@@ -35,6 +35,17 @@ fn rpc_loop() {
     }
     let session_file =
         std::env::var("PIWRIGHT_FAKE_SESSION").unwrap_or_else(|_| "fake-session.jsonl".to_string());
+    let starting_thinking =
+        std::env::var("PIWRIGHT_FAKE_STARTING_THINKING").unwrap_or_else(|_| "off".to_string());
+    let mut thinking = starting_thinking.clone();
+    let levels: Vec<String> = std::env::var("PIWRIGHT_FAKE_THINKING_LEVELS")
+        .map(|raw| {
+            raw.split(',')
+                .map(|level| level.trim().to_string())
+                .filter(|level| !level.is_empty())
+                .collect()
+        })
+        .unwrap_or_else(|_| vec!["off".to_string()]);
     let mut line = String::new();
     loop {
         line.clear();
@@ -66,7 +77,7 @@ fn rpc_loop() {
                     "contextWindow": 1000,
                     "imageInput": std::env::var("PIWRIGHT_FAKE_IMAGE").ok().as_deref() == Some("1")
                 },
-                "thinkingLevel": "off"
+                "thinkingLevel": thinking.clone()
             })),
             "get_available_models" => respond(&id, command, json!({ "models": [] })),
             "get_commands" => respond(&id, command, json!({ "commands": [] })),
@@ -75,7 +86,20 @@ fn rpc_loop() {
                 command,
                 json!({ "tokens": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } }),
             ),
-            "get_available_thinking_levels" => respond(&id, command, json!({ "levels": ["off"] })),
+            "get_available_thinking_levels" => respond(&id, command, json!({ "levels": levels.clone() })),
+            "set_model" => {
+                thinking = starting_thinking.clone();
+                respond(&id, command, json!({}));
+            }
+            "set_thinking_level" => {
+                let level = request.get("level").and_then(Value::as_str).unwrap_or("");
+                if levels.iter().any(|available| available == level) {
+                    thinking = level.to_string();
+                    respond(&id, command, json!({}));
+                } else {
+                    respond_err(&id, command, "unknown thinking level");
+                }
+            }
             "clear_queue" => respond(&id, command, json!({ "steering": [], "followUp": [] })),
             "get_messages" => respond(&id, command, json!({ "messages": [
                 { "role": "user", "content": [{ "type": "text", "text": "one" }] },
@@ -183,5 +207,12 @@ fn respond(id: &Value, command: &str, data: Value) {
     println!(
         "{}",
         json!({ "type": "response", "command": command, "success": true, "id": id, "data": data })
+    );
+}
+
+fn respond_err(id: &Value, command: &str, error: &str) {
+    println!(
+        "{}",
+        json!({ "type": "response", "command": command, "success": false, "id": id, "error": error })
     );
 }

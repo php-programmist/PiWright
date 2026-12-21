@@ -377,6 +377,7 @@ fn is_session_channel(channel: &str) -> bool {
             | "stats:query"
             | "session:abort"
             | "session:set-model"
+            | "session:set-thinking"
             | "session:respond-dialog"
             | "session:pending-dialogs"
             | "telegram:toggle-session"
@@ -489,6 +490,21 @@ async fn local_session_frame(frame: &ClientFrame, hub: &Arc<SessionHub>) -> Serv
                         let _ = settings::set(&json!({ "lastModel": key.trim() }));
                     }
                     value_result(frame.id, value)
+                }
+                Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
+            }
+        }
+        "session:set-thinking" => {
+            let host_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
+            let level = frame.args.get(1).and_then(Value::as_str).unwrap_or("");
+            if level.trim().is_empty() {
+                return value_result(frame.id, json!({ "ok": false, "error": "Thinking level is empty" }));
+            }
+            hub.await_ready(host_id).await;
+            match hub.set_thinking(host_id, level).await {
+                Ok(()) => {
+                    let _ = settings::set(&json!({ "lastThinkingLevel": level }));
+                    value_result(frame.id, json!({ "ok": true, "error": null }))
                 }
                 Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
             }
