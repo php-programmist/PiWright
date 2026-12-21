@@ -8,6 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{broadcast, mpsc, oneshot};
 
+use crate::extensions;
 use crate::git::exec::{wsl_cwd_for, wsl_distro};
 use crate::pi::native::{
     native_spawn_command, path_dirs_from_env, posix_pi_candidates, resolve_local_pi, windows_pi_candidates,
@@ -265,7 +266,9 @@ impl SessionHub {
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or("native");
-        let mut args = pi_args();
+        let settings = settings::get();
+        let extension_paths = extensions::ensure_piwright_extensions(&project, &settings);
+        let mut args = pi_args(&extension_paths);
         if let Some(file) = session_file {
             args.push("--session".to_string());
             args.push(file.to_string());
@@ -1027,14 +1030,19 @@ fn probe_wsl_pi(distro: &str) -> Option<String> {
     parse_wsl_pi_path(&String::from_utf8_lossy(&output.stdout))
 }
 
-fn pi_args() -> Vec<String> {
+fn pi_args(extension_paths: &[String]) -> Vec<String> {
     if let Ok(raw) = std::env::var("PIWRIGHT_PI_ARGS") {
         let args: Vec<String> = raw.split_whitespace().map(str::to_string).collect();
         if !args.is_empty() {
             return args;
         }
     }
-    vec!["--mode".to_string(), "rpc".to_string()]
+    let mut args = vec!["--mode".to_string(), "rpc".to_string()];
+    for path in extension_paths {
+        args.push("-e".to_string());
+        args.push(path.clone());
+    }
+    args
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1043,7 +1051,7 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_pi_model, filter_settings_pi_path};
+    use super::{decode_pi_model, filter_settings_pi_path, pi_args};
     use crate::pi::native::{resolve_local_pi, windows_pi_candidates};
     use serde_json::json;
 
@@ -1081,5 +1089,18 @@ mod tests {
         assert_eq!(posix, None);
         let resolved = resolve_local_pi(posix.as_deref(), &dirs, &names, &candidates, &exists);
         assert_eq!(resolved.as_deref(), Some("C:\\tools\\pi.cmd"));
+    }
+
+    #[test]
+    fn pi_args_extension_order_and_env_override() {
+        assert_eq!(pi_args(&[]), vec!["--mode", "rpc"]);
+        assert_eq!(
+            pi_args(&["ext-a".to_string(), "ext-b".to_string()]),
+            vec!["--mode", "rpc", "-e", "ext-a", "-e", "ext-b"]
+        );
+        std::env::set_var("PIWRIGHT_PI_ARGS", "custom flag");
+        let overridden = pi_args(&["ext-a".to_string()]);
+        std::env::remove_var("PIWRIGHT_PI_ARGS");
+        assert_eq!(overridden, vec!["custom", "flag"]);
     }
 }

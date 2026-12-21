@@ -4,6 +4,7 @@ use tokio::runtime::Builder;
 
 pub mod db;
 pub mod deploy;
+pub(crate) mod extensions;
 pub mod files;
 pub mod notify;
 pub mod git;
