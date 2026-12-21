@@ -87,7 +87,7 @@ fn list_project_sessions(root: &Path, project_cwd: &str, limit: Option<usize>) -
             files.push((path, mtime));
         }
     }
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.sort_by_key(|file| std::cmp::Reverse(file.1));
     match limit {
         None => {
             let mut summaries: Vec<SessionSummary> = Vec::new();
@@ -145,7 +145,7 @@ fn list_project_sessions(root: &Path, project_cwd: &str, limit: Option<usize>) -
 }
 
 fn sort_summaries(summaries: &mut [SessionSummary]) {
-    summaries.sort_by(|a, b| b.last_activity_ms.cmp(&a.last_activity_ms));
+    summaries.sort_by_key(|summary| std::cmp::Reverse(summary.last_activity_ms));
 }
 
 fn summary_value(summary: &SessionSummary) -> Value {
@@ -182,10 +182,7 @@ fn summarize(path: &Path, mtime_ms: i64) -> Option<SessionSummary> {
     let mut name: Option<String> = None;
     let mut first_user_text: Option<String> = None;
     let mut consumed = 0usize;
-    loop {
-        let Some(Ok(line)) = lines.next() else {
-            break;
-        };
+    while let Some(Ok(line)) = lines.next() {
         if line.contains("\"type\":\"session_info\"") {
             if let Some(candidate) = parse_object(&line).and_then(|record| record.get("name").and_then(Value::as_str).map(String::from)) {
                 if !candidate.trim().is_empty() {
