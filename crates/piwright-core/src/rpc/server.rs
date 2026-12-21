@@ -358,6 +358,12 @@ async fn invoke_frame(
         let limit = history::parse_limit(frame.args.get(1));
         return value_result(frame.id, Value::Array(history::list_project_history(&project, limit)));
     }
+    if frame.channel == "sessions:activate-project" {
+        if let Some(key) = frame.args.first().and_then(Value::as_str) {
+            hub.activate_project(key).await;
+        }
+        return ServerFrame::Result { id: frame.id, ok: true, value: None, error: None };
+    }
     if frame.channel == "telegram:test" {
         let chat_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
         let token = frame.args.get(1).and_then(Value::as_str).unwrap_or("");

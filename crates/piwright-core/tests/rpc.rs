@@ -955,3 +955,39 @@ async fn sessions_history_invalid_and_non_native_projects_return_empty() {
     assert_eq!(next_frame(&mut socket).await["value"], json!("pong"));
     drop_server(server).await;
 }
+
+#[tokio::test]
+async fn settings_set_filters_open_session_tabs() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("tabs-sanitize");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let mut tabs = vec![
+        json!({ "project": { "kind": "ftp", "dir": "/x" }, "sessionFile": "/s1" }),
+        json!({ "project": { "kind": "native", "dir": "" }, "sessionFile": "/s2" }),
+        json!({ "project": { "kind": "native", "dir": "/x" }, "sessionFile": "" }),
+        json!({ "project": { "kind": "native", "dir": "/x" }, "sessionFile": "/s4", "title": "New Chat" }),
+        json!({ "project": { "kind": "native", "dir": "/x", "name": "X" }, "sessionFile": "/s5", "title": "Kept" }),
+    ];
+    for index in 0..40 {
+        tabs.push(json!({ "project": { "kind": "native", "dir": "/x" }, "sessionFile": format!("/m{index}") }));
+    }
+    send_invoke_args(&mut socket, 1, "settings:set", json!([json!({ "openSessionTabs": tabs })])).await;
+    let result = next_frame(&mut socket).await;
+    let kept = result["value"]["openSessionTabs"].as_array().expect("tabs array");
+    assert_eq!(kept.len(), 32);
+    assert_eq!(kept[0]["sessionFile"], json!("/s4"));
+    assert!(kept[0].get("title").is_none());
+    assert_eq!(kept[1]["sessionFile"], json!("/s5"));
+    assert_eq!(kept[1]["title"], json!("Kept"));
+    assert_eq!(kept[1]["project"]["name"], json!("X"));
+    assert_eq!(kept[31]["sessionFile"], json!("/m29"));
+    let text = std::fs::read_to_string(dir.join("settings.json")).expect("settings file");
+    let saved: Value = serde_json::from_str(&text).expect("valid json");
+    assert_eq!(saved["openSessionTabs"].as_array().expect("saved tabs").len(), 32);
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+    drop_server(server).await;
+}

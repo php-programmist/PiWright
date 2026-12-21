@@ -25,6 +25,7 @@ use crate::win_spawn::hide_console;
 mod dialogs;
 pub(crate) mod history;
 mod plan;
+mod tabs;
 
 use dialogs::{
     decode_extension_dialog, decode_extension_ui, encode_dialog_answer, telegram_text, DIALOG_EXPIRY_GRACE_MS,
@@ -147,6 +148,35 @@ impl SessionHub {
         Ok(entry.host_id.clone())
     }
 
+    /// Переключение проекта: поднять отложенные восстановленные вкладки (Electron activateProject).
+    pub async fn activate_project(self: &Arc<Self>, key: &str) {
+        let tabs = tabs::list_tabs();
+        let mut matched = Vec::new();
+        let mut kept = Vec::new();
+        for tab in tabs {
+            let project = tab.get("project").cloned().unwrap_or(Value::Null);
+            match tabs::tab_key_of(&project) {
+                Some(tab_key) if tab_key == key => matched.push(tab),
+                _ => kept.push(tab),
+            }
+        }
+        if matched.is_empty() {
+            return;
+        }
+        let _ = settings::set(&json!({ "openSessionTabs": Value::Array(kept) }));
+        for tab in matched {
+            let Some(session_file) = tab.get("sessionFile").and_then(Value::as_str) else {
+                continue;
+            };
+            if self.find_by_file(session_file).await.is_some() {
+                continue;
+            }
+            let title = tab.get("title").and_then(Value::as_str);
+            let project = tab.get("project").cloned().unwrap_or(Value::Null);
+            let _ = self.open_session(project, session_file, title).await;
+        }
+    }
+
     pub async fn list_sessions(&self) -> Value {
         let entries: Vec<Arc<Session>> = self.sessions.lock().expect("sessions lock").values().cloned().collect();
         let mut active = Vec::new();
@@ -236,6 +266,9 @@ impl SessionHub {
         entry.closed.store(true, Ordering::SeqCst);
         self.sessions.lock().expect("sessions lock").remove(&entry.host_id);
         let _ = self.plan_tx.send(plan::Msg::HostGone(entry.host_id.clone()));
+        if let Some(session_file) = entry.meta.lock().expect("meta lock").session_file.clone() {
+            tabs::drop_tab(&session_file);
+        }
         if let Some(mut child) = entry.child.lock().expect("child lock").take() {
             let _ = child.start_kill();
         }
@@ -253,6 +286,13 @@ impl SessionHub {
         emit_event(&self.events, &entry.host_id, json!({ "type": "session_name", "name": trimmed }));
         self.call(&entry, "set_session_name", Some(&json!({ "name": trimmed }))).await?;
         self.emit_status(&entry).await;
+        let (session_file, title) = {
+            let meta = entry.meta.lock().expect("meta lock");
+            (meta.session_file.clone(), meta.title.clone())
+        };
+        if let Some(session_file) = session_file {
+            tabs::sync_tab(&entry.project, &session_file, &title);
+        }
         Ok(json!({ "ok": true, "error": null }))
     }
 
@@ -470,6 +510,9 @@ impl SessionHub {
         });
         self.sessions.lock().expect("sessions lock").insert(host_id.clone(), entry.clone());
         self.emit_status(&entry).await;
+        if let Some(session_file) = session_file {
+            tabs::sync_tab(&project, session_file, title.unwrap_or("New Chat"));
+        }
         Ok(entry)
     }
 
@@ -654,6 +697,7 @@ impl SessionHub {
     fn apply_state(&self, entry: &Session, data: Option<&Value>) {
         let Some(data) = data else { return };
         let mut meta = entry.meta.lock().expect("meta lock");
+        let old_file = meta.session_file.clone();
         if let Some(file) = data.get("sessionFile").and_then(Value::as_str) {
             meta.session_file = Some(file.to_string());
         }
@@ -674,6 +718,19 @@ impl SessionHub {
         }
         if let Some(level) = data.get("thinkingLevel").and_then(Value::as_str) {
             meta.thinking_level = Some(level.to_string());
+        }
+        let tab = match (meta.session_file.clone(), meta.title.clone()) {
+            (Some(session_file), title) => Some((session_file, title)),
+            _ => None,
+        };
+        drop(meta);
+        if let Some(old_file) = old_file {
+            if tab.as_ref().is_none_or(|(session_file, _)| session_file != &old_file) {
+                tabs::drop_tab(&old_file);
+            }
+        }
+        if let Some((session_file, title)) = tab {
+            tabs::sync_tab(&entry.project, &session_file, &title);
         }
     }
 

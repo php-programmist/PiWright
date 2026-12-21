@@ -104,8 +104,31 @@ async fn wait_ready(socket: &mut Socket, host: &str) {
     }
 }
 
+async fn wait_ready_all(socket: &mut Socket, hosts: &[String]) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut ready: std::collections::HashSet<String> = std::collections::HashSet::new();
+    while ready.len() < hosts.len() {
+        let frame = tokio::time::timeout_at(deadline, next_frame(socket))
+            .await
+            .expect("ready timeout");
+        if frame["t"].as_str() == Some("event")
+            && frame["channel"].as_str() == Some("pi:status")
+            && frame["value"]["state"].as_str() == Some("ready")
+            && frame["value"]["hostId"].as_str().is_some_and(|host| hosts.contains(&host.to_string()))
+        {
+            ready.insert(frame["value"]["hostId"].as_str().expect("hostId").to_string());
+        }
+    }
+}
+
 fn event_bodies(values: &[Value]) -> Vec<Value> {
     values.iter().map(|value| value["event"].clone()).collect()
+}
+
+fn read_tabs(user: &std::path::Path) -> Vec<Value> {
+    let text = std::fs::read_to_string(user.join("settings.json")).unwrap_or_default();
+    let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    value.get("openSessionTabs").and_then(Value::as_array).cloned().unwrap_or_default()
 }
 
 async fn drop_server(server: RpcServer) {
@@ -460,7 +483,7 @@ async fn new_session_seeds_thinking_from_settings() {
         &std::fs::read_to_string(user.join("settings.json")).expect("settings file"),
     )
     .expect("valid json");
-    assert!(saved["thinkingLevelByModel"].is_null());
+    assert_eq!(saved["thinkingLevelByModel"], json!({}));
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
     std::env::remove_var("PIWRIGHT_FAKE_THINKING_LEVELS");
@@ -599,4 +622,118 @@ async fn models_refresh_without_command_still_reloads_models() {
     std::env::remove_var("PIWRIGHT_PI_ARGS");
     std::env::remove_var("PIWRIGHT_FAKE_SESSION");
     std::fs::remove_dir_all(&dir).ok();
+}
+#[tokio::test]
+async fn open_tabs_persist_rename_and_close() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("tabs-basic");
+    let user = fresh_dir("tabs-basic-user");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    let tabs = read_tabs(&user);
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs[0]["project"]["kind"], json!("native"));
+    assert_eq!(tabs[0]["project"]["dir"], json!(dir.to_string_lossy()));
+    assert_eq!(tabs[0]["sessionFile"], json!(dir.join("fake.jsonl").to_string_lossy()));
+    assert_eq!(tabs[0]["title"], json!("Fake"));
+    send_invoke_args(&mut socket, 2, "sessions:rename", json!([host, "Renamed"])).await;
+    let (result, _) = collect(&mut socket, 2, 0).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    let tabs = read_tabs(&user);
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs[0]["title"], json!("Renamed"));
+    send_invoke_args(&mut socket, 3, "sessions:close", json!([host, false])).await;
+    let (result, _) = collect(&mut socket, 3, 0).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    assert!(read_tabs(&user).is_empty());
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&user).ok();
+}
+
+#[tokio::test]
+async fn activate_project_restores_deferred_tabs() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir_a = fresh_dir("tabs-a");
+    let dir_b = fresh_dir("tabs-b");
+    let user = fresh_dir("tabs-user");
+    let fake = dir_a.join("fake.jsonl");
+    set_pi_env(&fake.to_string_lossy());
+    std::env::set_var("PIWRIGHT_FAKE_STARTUP_MS", "1500");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    let key_a = format!("native\u{0}{}", dir_a.to_string_lossy().replace('\\', "/"));
+    let tab_b_path = dir_b.join("fake.jsonl");
+    let tab_b_file = tab_b_path.to_string_lossy();
+    let tab_b = json!({ "project": { "kind": "native", "dir": dir_b }, "sessionFile": tab_b_file });
+    std::fs::write(
+        user.join("settings.json"),
+        json!({
+            "openSessionTabs": [
+                { "project": { "kind": "native", "dir": dir_a }, "sessionFile": fake.to_string_lossy(), "title": "Tab One" },
+                { "project": { "kind": "native", "dir": dir_a }, "sessionFile": dir_a.join("second.jsonl").to_string_lossy() },
+                tab_b
+            ]
+        })
+        .to_string(),
+    )
+    .expect("seed settings");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:activate-project", json!([key_a])).await;
+    let (result, _) = collect(&mut socket, 1, 0).await;
+    assert_eq!(result["ok"], json!(true));
+    send_invoke_args(&mut socket, 2, "sessions:list", json!([])).await;
+    let (listed, _) = collect(&mut socket, 2, 0).await;
+    let active = listed["value"]["active"].as_array().expect("active").clone();
+    assert_eq!(active.len(), 2);
+    let titles: Vec<String> = active.iter().map(|s| s["title"].as_str().unwrap_or("").to_string()).collect();
+    assert!(titles.contains(&"Tab One".to_string()), "seeded title must show before handshake: {titles:?}");
+    let mut hosts: Vec<String> = active.iter().map(|s| s["hostId"].as_str().unwrap_or("").to_string()).collect();
+    hosts.sort();
+    wait_ready_all(&mut socket, &hosts).await;
+    send_invoke_args(&mut socket, 3, "sessions:list", json!([])).await;
+    let (listed, _) = collect(&mut socket, 3, 0).await;
+    let active = listed["value"]["active"].as_array().expect("active").clone();
+    assert_eq!(active.len(), 2);
+    assert!(active.iter().all(|s| s["sessionFile"].as_str() == Some(fake.to_string_lossy().as_ref())));
+    let tabs = read_tabs(&user);
+    assert_eq!(tabs.len(), 2);
+    assert!(tabs.iter().any(|tab| tab["project"]["dir"].as_str() == Some(dir_b.to_string_lossy().as_ref())));
+    assert!(tabs.iter().any(|tab| tab["project"]["dir"].as_str() == Some(dir_a.to_string_lossy().as_ref())));
+    send_invoke_args(&mut socket, 4, "sessions:activate-project", json!([key_a])).await;
+    let (result, _) = collect(&mut socket, 4, 0).await;
+    assert_eq!(result["ok"], json!(true));
+    send_invoke_args(&mut socket, 5, "sessions:list", json!([])).await;
+    let (listed, _) = collect(&mut socket, 5, 0).await;
+    let active = listed["value"]["active"].as_array().expect("active").clone();
+    assert_eq!(active.len(), 2);
+    let mut again: Vec<String> = active.iter().map(|s| s["hostId"].as_str().unwrap_or("").to_string()).collect();
+    again.sort();
+    assert_eq!(again, hosts);
+    let tabs = read_tabs(&user);
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs[0]["sessionFile"], json!(tab_b_file));
+    send_invoke_args(&mut socket, 6, "sessions:activate-project", json!(["native\u{0}/nowhere"])).await;
+    let (result, _) = collect(&mut socket, 6, 0).await;
+    assert_eq!(result["ok"], json!(true));
+    assert_eq!(read_tabs(&user).len(), 1);
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_FAKE_STARTUP_MS");
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir_a).ok();
+    std::fs::remove_dir_all(&dir_b).ok();
+    std::fs::remove_dir_all(&user).ok();
 }

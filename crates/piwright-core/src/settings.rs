@@ -56,7 +56,7 @@ const OBJECT_MAP_FIELDS: [&str; 16] = [
     "projectKanbanTheme",
     "projectGitlabSounds",
 ];
-const ARRAY_FIELDS: [&str; 3] = ["statusGroupOrder", "openSessionTabs", "loops"];
+const ARRAY_FIELDS: [&str; 2] = ["statusGroupOrder", "loops"];
 const PANEL_NAMES: [&str; 10] = [
     "git",
     "files",
@@ -404,7 +404,7 @@ pub fn project_key(kind: &str, dir: &str) -> String {
     format!("{kind}\u{0}{}", normalize_dir(dir))
 }
 
-fn override_key(kind: &str, dir: &str) -> String {
+pub(crate) fn override_key(kind: &str, dir: &str) -> String {
     let root = crate::git::ops::split_worktree_host_dir(dir)
         .map(|(root, _)| root)
         .unwrap_or(dir.to_string());
@@ -565,6 +565,9 @@ fn sanitize_patch(patch: &Map<String, Value>) -> Map<String, Value> {
             out.insert(field.to_string(), value.clone());
         }
     }
+    if let Some(value) = patch.get("openSessionTabs").filter(|value| value.is_array()) {
+        out.insert("openSessionTabs".to_string(), sanitize_open_tabs(value));
+    }
     match patch.get("lastProjectKey") {
         Some(value) if value.is_null() || value.is_string() => {
             out.insert("lastProjectKey".to_string(), value.clone());
@@ -598,6 +601,72 @@ fn sanitize_patch(patch: &Map<String, Value>) -> Map<String, Value> {
         out.insert("thinkingLevelByModel".to_string(), Value::Object(clean));
     }
     out
+}
+
+const OPEN_SESSION_TABS_MAX: usize = 32;
+const SESSION_TAB_FILE_MAX: usize = 2000;
+const SESSION_TAB_TITLE_MAX: usize = 300;
+
+fn project_kinds() -> &'static [&'static str] {
+    if cfg!(windows) {
+        &["native", "wsl", "ssh"]
+    } else {
+        &["native", "ssh"]
+    }
+}
+
+fn sanitize_open_tabs(value: &Value) -> Value {
+    let list = value.as_array().cloned().unwrap_or_default();
+    let mut out: Vec<Value> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for item in list {
+        if out.len() >= OPEN_SESSION_TABS_MAX {
+            break;
+        }
+        let Some(project) = item.get("project").filter(|project| project.is_object()) else {
+            continue;
+        };
+        let Some(kind) = project.get("kind").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(dir) = project.get("dir").and_then(Value::as_str).filter(|dir| !dir.is_empty()) else {
+            continue;
+        };
+        if !project_kinds().contains(&kind) {
+            continue;
+        }
+        let Some(session_file) = item
+            .get("sessionFile")
+            .and_then(Value::as_str)
+            .filter(|file| !file.is_empty() && file.chars().count() <= SESSION_TAB_FILE_MAX)
+        else {
+            continue;
+        };
+        let mut entry_project = json!({ "kind": kind, "dir": dir });
+        if let Some(name) = project.get("name").and_then(Value::as_str).filter(|name| !name.is_empty()) {
+            entry_project["name"] = json!(name);
+        }
+        if kind == "ssh" {
+            if let Some(server_id) = project.get("serverId").and_then(Value::as_str).filter(|id| !id.is_empty()) {
+                entry_project["serverId"] = json!(server_id);
+            }
+        }
+        let mut entry = json!({ "project": entry_project, "sessionFile": session_file });
+        if let Some(title) = item
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|title| !title.is_empty() && title.chars().count() <= SESSION_TAB_TITLE_MAX && *title != "New Chat")
+        {
+            entry["title"] = json!(title);
+        }
+        let key = format!("{kind}\u{0}{dir}\u{0}{session_file}");
+        if !seen.insert(key) {
+            continue;
+        }
+        out.push(entry);
+    }
+    Value::Array(out)
 }
 
 fn route_key(project: &(String, String, String), scoped: bool) -> &str {
