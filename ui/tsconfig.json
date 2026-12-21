@@ -14,5 +14,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["renderer/src/**/*.ts", "renderer/src/**/*.tsx", "shared/**/*.ts"]
+  "include": ["renderer/src/**/*.ts", "renderer/src/**/*.tsx", "shared/**/*.ts", "tests/**/*.ts"]
 }
