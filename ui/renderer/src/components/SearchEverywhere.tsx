@@ -9,6 +9,7 @@ import { projectKey, useSessionsStore } from '../stores/sessions'
 import { parentTabKey, useCenterProject, useTabsStore } from '../stores/tabs'
 import { useFilesStore } from '../stores/files'
 import { useKanbanStore } from '../stores/kanban'
+import { useErrorToastsStore } from '../stores/error-toasts'
 import type { ProjectEntry, SessionSummary } from '../../../shared/ipc-contracts'
 import type { KanbanBoard, KanbanCard } from '../../../shared/kanban'
 
@@ -80,7 +81,7 @@ function openSession(p: ProjectEntry, summary: SessionSummary): void {
   void (async () => {
     const result = await window.piwright.openSession(p, summary.path, summary.title)
     if (!result.ok) {
-      if (result.error !== null) window.alert(result.error)
+      if (result.error !== null) useErrorToastsStore.getState().push(result.error)
       return
     }
     useTabsStore.getState().setActiveProject(parentTabKey(p))

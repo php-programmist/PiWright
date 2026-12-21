@@ -2,6 +2,7 @@
  *  Порт логики удаления ChatView: обычный remove → при uncommitted переспрос → force. */
 import { confirmDialog } from '../components/ConfirmDialog'
 import { useSessionsStore } from '../stores/sessions'
+import { useErrorToastsStore } from '../stores/error-toasts'
 import { tFor, type TFunc } from './i18n'
 import { sameProjectDir, splitWorktreeHostDir } from '../../../shared/worktree'
 
@@ -30,5 +31,5 @@ export async function closeSessionAndSweepWorktree(hostId: string, askCleanup = 
   if (!result.ok && result.uncommitted && (await confirmDialog({ message: t('There are uncommitted changes. Force remove?') }))) {
     result = await window.piwright.worktreeRemove(row.project, wt.name, true)
   }
-  if (!result.ok) window.alert(result.error)
+  if (!result.ok && result.error !== null) useErrorToastsStore.getState().push(result.error)
 }

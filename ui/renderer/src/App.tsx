@@ -42,6 +42,7 @@ import { ResolveConflictsDialog } from './components/ResolveConflictsDialog'
 import { PushDialog } from './components/PushDialog'
 import { TabSwitcherHost } from './components/TabSwitcher'
 import { SearchEverywhereHost } from './components/SearchEverywhere'
+import { ErrorToasts } from './components/ErrorToasts'
 import { FindHost } from './views/find/FindPanel'
 import { useChatStore, atBottomMap } from './stores/chat'
 import { useFilesStore } from './stores/files'
@@ -521,6 +522,7 @@ export function App(): React.JSX.Element {
       <RenameDialogHost />
       <TabSwitcherHost />
       <SearchEverywhereHost />
+      <ErrorToasts />
       {settingsOpen && <SettingsView />}
       {statsOpen && <StatsView />}
       {(

@@ -19,6 +19,7 @@ import type { Entry, HostChat, PendingImage, RetryWait } from '../../stores/chat
 import { useFeedWindow } from './useFeedWindow'
 import { useSessionsStore } from '../../stores/sessions'
 import { useTabsStore, parentTabKey } from '../../stores/tabs'
+import { useErrorToastsStore } from '../../stores/error-toasts'
 import { cacheHitOf } from '../../../../shared/agent-events'
 import { base64FromBytes, isImageFilePath, removeAttachmentRef, splitAttachmentRefs } from '../../../../shared/attachments'
 import { errorMessage } from '../../../../shared/errors'
@@ -1001,7 +1002,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
       result = await window.piwright.worktreeRemove(project, worktree.name, true, hostIds)
     }
     if (!result.ok) {
-      window.alert(result.error)
+      if (result.error !== null) useErrorToastsStore.getState().push(result.error)
       return
     }
     for (const hostId of hostIds) {

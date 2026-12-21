@@ -8,6 +8,7 @@ import { canReveal, isWeb } from '../api/web'
 import { closeSessionAndSweepWorktree } from '../lib/worktree-cleanup'
 import { persistPanel } from '../stores/panels-prefs'
 import { grantProjectTrust } from '../lib/project-trust'
+import { useErrorToastsStore } from '../stores/error-toasts'
 import { confirmDialog } from './ConfirmDialog'
 import { SshProjectDialog } from './SshProjectDialog'
 import { LocalDirDialog } from './LocalDirDialog'
@@ -105,7 +106,7 @@ function HistoryItem({
   const openSession = async (): Promise<void> => {
     const result = await window.piwright.openSession(project, summary.path, summary.title)
     if (!result.ok) {
-      if (result.error !== null) window.alert(result.error)
+      if (result.error !== null) useErrorToastsStore.getState().push(result.error)
       return
     }
     useTabsStore.getState().setActiveProject(parentTabKey(project))
@@ -157,7 +158,7 @@ function TranscriptItem({ project, summary, onOpen }: { project: ProjectEntry; s
   const openChat = async (): Promise<void> => {
     const result = await window.piwright.openSession(project, summary.path, summary.title)
     if (!result.ok) {
-      if (result.error !== null) window.alert(result.error)
+      if (result.error !== null) useErrorToastsStore.getState().push(result.error)
       return
     }
     useTabsStore.getState().setActiveProject(parentTabKey(project))
@@ -279,7 +280,7 @@ function ProjectRow({
     if (name.length === 0) return
     const result = await window.piwright.worktreeCreate(row.project, name)
     if (!result.ok || result.dir === null) {
-      if (result.error !== null) window.alert(result.error)
+      if (result.error !== null) useErrorToastsStore.getState().push(result.error)
       return
     }
     const ref = await window.piwright.newSession({ kind: row.project.kind, dir: result.dir })
@@ -301,7 +302,7 @@ function ProjectRow({
     })
     if (!answer) return
     const result = await window.piwright.deleteHistorySession(row.project, summary.path)
-    if (!result.ok && result.error !== null) window.alert(result.error)
+    if (!result.ok && result.error !== null) useErrorToastsStore.getState().push(result.error)
     void refreshHistory(row.project)
   }
 
@@ -309,7 +310,7 @@ function ProjectRow({
     const name = await renameDialog({ title: t('Rename session'), initial: title })
     if (name === null) return
     const result = await window.piwright.renameSession(hostId, name)
-    if (!result.ok && result.error !== null) window.alert(result.error)
+    if (!result.ok && result.error !== null) useErrorToastsStore.getState().push(result.error)
   }
 
   const toggleSub = (path: string): void => {

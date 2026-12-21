@@ -6,6 +6,7 @@ import { useFeedWindow } from './useFeedWindow'
 import { transcriptEntries } from '../../stores/chat'
 import type { Entry } from '../../stores/chat'
 import { tabId, useTabsStore, parentTabKey } from '../../stores/tabs'
+import { useErrorToastsStore } from '../../stores/error-toasts'
 import { useSessionsStore } from '../../stores/sessions'
 import { useLang, useT } from '../../lib/i18n'
 import type { ProjectEntry, SessionSummary } from '../../../../shared/ipc-contracts'
@@ -21,7 +22,7 @@ export function TranscriptView({ project, summary }: { project: ProjectEntry; su
   const openChat = async (): Promise<void> => {
     const result = await window.piwright.openSession(project, summary.path, summary.title)
     if (!result.ok) {
-      if (result.error !== null) window.alert(result.error)
+      if (result.error !== null) useErrorToastsStore.getState().push(result.error)
       return
     }
     useTabsStore.getState().setActiveProject(parentTabKey(project))

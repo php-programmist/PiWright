@@ -4,6 +4,7 @@ import type { ProjectEntry, SessionSummary } from '../../../shared/ipc-contracts
 import { projectKey, useSessionsStore } from '../stores/sessions'
 import { advancedFlag } from '../../../shared/advanced'
 import { parentTabKey, useTabsStore } from '../stores/tabs'
+import { useErrorToastsStore } from '../stores/error-toasts'
 import { useLang, useT } from '../lib/i18n'
 import { LINK_TOKEN_RE } from './token-layout'
 
@@ -270,7 +271,7 @@ export function SessionChip({ project, session, at }: { project: ProjectEntry; s
     const resume = async (found: SessionSummary): Promise<void> => {
       const result = await window.piwright.openSession(project, found.path, found.title)
       if (!result.ok) {
-        if (result.error !== null) window.alert(result.error)
+        if (result.error !== null) useErrorToastsStore.getState().push(result.error)
         return
       }
       useTabsStore.getState().setActiveProject(parentTabKey(project))

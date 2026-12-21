@@ -4,6 +4,7 @@ import { SshTab } from './SshTab'
 import { KanbanThemeSection } from './KanbanThemeSection'
 import { useKanbanThemeStore } from '../../stores/kanban-theme'
 import { useSessionsStore } from '../../stores/sessions'
+import { useErrorToastsStore } from '../../stores/error-toasts'
 import { useT } from '../../lib/i18n'
 import { previewSound } from '../../lib/sounds'
 import { isWindows } from '../../lib/platform'
@@ -487,7 +488,7 @@ function ProjectGitlabSoundsSection({ project, settings }: { project: ProjectEnt
   const browseSound = async (field: 'pipelineSuccess' | 'pipelineFailure'): Promise<void> => {
     const res = await window.piwright.soundsChoose()
     if (res.ok && res.path.length > 0) updateValue({ [field]: res.path })
-    else if (!res.ok && res.error !== null) window.alert(res.error)
+    else if (!res.ok && res.error !== null) useErrorToastsStore.getState().push(res.error)
   }
 
   const soundField = (field: 'pipelineSuccess' | 'pipelineFailure', label: string): React.JSX.Element => (
@@ -909,7 +910,7 @@ function NotificationsTab({
   const browseSound = async (key: keyof NotificationSounds): Promise<void> => {
     const res = await window.piwright.soundsChoose()
     if (res.ok && res.path.length > 0) updateSounds({ [key]: res.path })
-    else if (!res.ok && res.error !== null) window.alert(res.error)
+    else if (!res.ok && res.error !== null) useErrorToastsStore.getState().push(res.error)
   }
 
   const soundField = (key: keyof NotificationSounds, label: string): React.JSX.Element => (

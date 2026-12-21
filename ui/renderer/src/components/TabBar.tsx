@@ -14,6 +14,7 @@ import { useGitStore } from '../stores/git'
 import { useGitLabTabLoadStore } from '../stores/gitlab-tab-load'
 import { useMrDiffStore } from '../stores/mr-diff'
 import { useT } from '../lib/i18n'
+import { useErrorToastsStore } from '../stores/error-toasts'
 import { closeSessionAndSweepWorktree } from '../lib/worktree-cleanup'
 import { splitWorktreeHostDir } from '../../../shared/worktree'
 import { WORKTREE_ICON } from './SessionsPanel'
@@ -279,7 +280,7 @@ export function TabBar(): React.JSX.Element | null {
     if (name.length === 0 || baseProject === null) return
     const result = await window.piwright.worktreeCreate(baseProject, name)
     if (!result.ok || result.dir === null) {
-      if (result.error !== null) window.alert(result.error)
+      if (result.error !== null) useErrorToastsStore.getState().push(result.error)
       return
     }
     const project = { kind: baseProject.kind, dir: result.dir }
@@ -294,7 +295,7 @@ export function TabBar(): React.JSX.Element | null {
     const name = await renameDialog({ title: t('Rename session'), initial: title })
     if (name === null) return
     const result = await window.piwright.renameSession(hostId, name)
-    if (!result.ok && result.error !== null) window.alert(result.error)
+    if (!result.ok && result.error !== null) useErrorToastsStore.getState().push(result.error)
   }
 
   const activateTab = (tab: ProjectTab): void => {

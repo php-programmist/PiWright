@@ -8,6 +8,10 @@ import type {
   RpcTransport
 } from '../../../shared/rpc-transport'
 import { RPC_MAX_MESSAGE_BYTES } from '../../../shared/rpc-transport'
+import { TERM_INPUT_CHANNEL, TERM_RESIZE_CHANNEL } from '../../../shared/ipc-contracts'
+import { useErrorToastsStore } from '../stores/error-toasts'
+
+const TOAST_EXCLUDED_CHANNELS = new Set([TERM_INPUT_CHANNEL, TERM_RESIZE_CHANNEL])
 
 /** Минимальный интерфейс сокета (структурно — браузерный WebSocket). */
 export interface WsLike {
@@ -50,7 +54,7 @@ export function connectWsRpc(
       reject(err instanceof Error ? err : new Error(String(err)))
       return
     }
-    const pending = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void }>()
+    const pending = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void; channel: string }>()
     const subscribers = new Map<string, Set<(value: unknown) => void>>()
     let nextId = 1
     let settled = false
@@ -112,7 +116,10 @@ export function connectWsRpc(
         if (entry === undefined) return
         pending.delete(frame.id)
         if (frame.ok) entry.resolve(frame.value)
-        else entry.reject(new Error(frame.error))
+        else {
+          if (!TOAST_EXCLUDED_CHANNELS.has(entry.channel)) useErrorToastsStore.getState().pushChannel(entry.channel, frame.error)
+          entry.reject(new Error(frame.error))
+        }
         return
       }
       if (frame.t === 'event') {
@@ -121,7 +128,10 @@ export function connectWsRpc(
         for (const cb of set) cb(frame.value)
         return
       }
-      // error: протокольная ошибка без id (malformed-запрос, сбой сериализации) — нечему реджектиться.
+      if (frame.t === 'error') {
+        useErrorToastsStore.getState().push(frame.error)
+        return
+      }
     }
 
     const transport: RpcTransport = {
@@ -146,7 +156,7 @@ export function connectWsRpc(
             rejectInvoke(new Error('Request is too large (limit is 64 MiB)'))
             return
           }
-          pending.set(id, { resolve: resolveInvoke, reject: rejectInvoke })
+          pending.set(id, { resolve: resolveInvoke, reject: rejectInvoke, channel })
           try {
             socket.send(text)
           } catch (err) {
