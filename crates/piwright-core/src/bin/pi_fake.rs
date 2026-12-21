@@ -2,7 +2,10 @@ use base64::Engine;
 use serde_json::{json, Value};
 
 fn main() {
-    if std::env::args().any(|arg| arg == "--rpc") {
+    let args: Vec<String> = std::env::args().collect();
+    let rpc = args.iter().any(|arg| arg == "--rpc")
+        || args.windows(2).any(|pair| pair[0] == "--mode" && pair[1] == "rpc");
+    if rpc {
         rpc_loop();
         return;
     }
@@ -35,6 +38,7 @@ fn rpc_loop() {
     }
     let session_file =
         std::env::var("PIWRIGHT_FAKE_SESSION").unwrap_or_else(|_| "fake-session.jsonl".to_string());
+    let session_name = std::env::var("PIWRIGHT_FAKE_NAME").unwrap_or_else(|_| "Fake".to_string());
     let starting_thinking =
         std::env::var("PIWRIGHT_FAKE_STARTING_THINKING").unwrap_or_else(|_| "off".to_string());
     let mut thinking = starting_thinking.clone();
@@ -82,7 +86,7 @@ fn rpc_loop() {
             "get_state" => respond(&id, command, json!({
                 "sessionId": "fake",
                 "sessionFile": session_file,
-                "sessionName": "Fake",
+                "sessionName": session_name,
                 "model": {
                     "provider": "fake",
                     "id": "fake",
@@ -170,6 +174,14 @@ fn rpc_loop() {
                                 "data": { "prompt": "carry context", "model": "fake/fake", "thinkingLevel": "low", "project": null }
                             }
                         }));
+                    }
+                    ("prompt", "rename-me") => emit(&json!({ "type": "session_info_changed", "name": "Agent Named" })),
+                    ("prompt", text) if text.starts_with("Invent a short title") => {
+                        emit(&json!({
+                            "type": "message_update",
+                            "assistantMessageEvent": { "type": "text_delta", "delta": "Auto Title" }
+                        }));
+                        emit(&json!({ "type": "agent_settled" }));
                     }
                     ("prompt", text) if text.starts_with("Проверь условие") => {
                         emit(&json!({ "type": "agent_start" }));

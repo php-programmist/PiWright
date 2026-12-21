@@ -805,6 +805,105 @@ async fn activate_project_restores_deferred_tabs() {
 }
 
 #[tokio::test]
+async fn agent_rename_updates_title_and_status() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("agent-rename");
+    let user = fresh_dir("agent-rename-user");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "rename-me", [], null])).await;
+    let (result, events, statuses) = collect_frames(&mut socket, 2, 1, 1).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    assert!(
+        event_bodies(&events).contains(&json!({ "type": "session_name", "name": "Agent Named" })),
+        "agent rename must reach the ui: {events:?}"
+    );
+    assert_eq!(statuses[0]["title"], json!("Agent Named"));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&user).ok();
+}
+
+#[tokio::test]
+async fn auto_session_rename_applies_generated_title() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("auto-rename");
+    let user = fresh_dir("auto-rename-user");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    std::env::set_var("PIWRIGHT_FAKE_NAME", "");
+    std::env::set_var("PIWRIGHT_FAKE_LOG", user.join("pi.log"));
+    std::fs::write(user.join("settings.json"), json!({ "autoSessionRename": true }).to_string()).expect("seed settings");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "hello world foo bar", [], null])).await;
+    let (result, _events, statuses) = collect_frames(&mut socket, 2, 0, 1).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    assert_eq!(statuses[0]["title"], json!("Auto Title"));
+    let log = std::fs::read_to_string(user.join("pi.log")).expect("pi log");
+    assert!(log.contains("set_session_name"), "rename must reach pi: {log}");
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::env::remove_var("PIWRIGHT_FAKE_NAME");
+    std::env::remove_var("PIWRIGHT_FAKE_LOG");
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&user).ok();
+}
+
+#[tokio::test]
+async fn auto_session_rename_disabled_keeps_seed_title() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("auto-rename-off");
+    let user = fresh_dir("auto-rename-off-user");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    std::env::set_var("PIWRIGHT_FAKE_NAME", "");
+    std::env::set_var("PIWRIGHT_FAKE_LOG", user.join("pi.log"));
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "hello world foo bar", [], null])).await;
+    let (result, _events, _statuses) = collect_frames(&mut socket, 2, 0, 0).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    send_invoke_args(&mut socket, 3, "sessions:list", json!([])).await;
+    let (listed, _) = collect(&mut socket, 3, 0).await;
+    let active = listed["value"]["active"].as_array().expect("active").clone();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0]["title"], json!("New Chat"));
+    let log = std::fs::read_to_string(user.join("pi.log")).expect("pi log");
+    assert!(!log.contains("set_session_name"), "no rename without the flag: {log}");
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::env::remove_var("PIWRIGHT_FAKE_NAME");
+    std::env::remove_var("PIWRIGHT_FAKE_LOG");
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&user).ok();
+}
+
+#[tokio::test]
 async fn turn_boundary_status_streaming_then_ready() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let dir = fresh_dir("status-turn");

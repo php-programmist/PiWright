@@ -26,6 +26,7 @@ mod dialogs;
 pub(crate) mod history;
 mod plan;
 mod tabs;
+mod title;
 
 use dialogs::{
     decode_extension_dialog, decode_extension_ui, encode_dialog_answer, telegram_text, DIALOG_EXPIRY_GRACE_MS,
@@ -92,6 +93,9 @@ struct Session {
 
 struct Meta {
     title: String,
+    session_name: Option<String>,
+    title_generated: bool,
+    first_prompt_seen: bool,
     model: Option<String>,
     session_id: Option<String>,
     session_file: Option<String>,
@@ -207,6 +211,7 @@ impl SessionHub {
         };
         if command == "prompt" {
             entry.own_prompt.store(true, Ordering::SeqCst);
+            self.maybe_generate_title(&entry, text).await;
         }
         let mut fields = json!({ "message": text });
         if !images.is_empty() && entry.image_input.load(Ordering::SeqCst) {
@@ -217,6 +222,34 @@ impl SessionHub {
         }
         self.call(&entry, command, Some(&fields)).await?;
         Ok(json!({ "ok": true, "error": null }))
+    }
+
+    /// Авто-переименование первого промпта (Electron maybeGenerateTitle): одноразовый pi придумывает
+    /// имя 2-3 слова и ставит его через rename. Любая неудача — промпт уходит без названия.
+    async fn maybe_generate_title(&self, entry: &Arc<Session>, text: &str) {
+        if !settings::advanced_flag(&settings::get(), &entry.project, "autoSessionRename") {
+            return;
+        }
+        let trigger = {
+            let meta = entry.meta.lock().expect("meta lock");
+            !meta.title_generated && meta.session_name.is_none() && !meta.first_prompt_seen
+        };
+        if !trigger {
+            return;
+        }
+        {
+            let mut meta = entry.meta.lock().expect("meta lock");
+            meta.title_generated = true;
+            meta.first_prompt_seen = true;
+        }
+        let model = entry.meta.lock().expect("meta lock").model.clone();
+        let Some(title) = title::generate_title(entry, &entry.project, model.as_deref(), text).await else {
+            return;
+        };
+        let apply = entry.meta.lock().expect("meta lock").session_name.is_none();
+        if apply {
+            let _ = self.rename(&entry.host_id, &title).await;
+        }
     }
 
     pub(super) fn mark_check(&self, host_id: &str) {
@@ -288,7 +321,11 @@ impl SessionHub {
         if trimmed.is_empty() {
             return Err("Session name is empty".to_string());
         }
-        entry.meta.lock().expect("meta lock").title = trimmed.to_string();
+        {
+            let mut meta = entry.meta.lock().expect("meta lock");
+            meta.title = trimmed.to_string();
+            meta.session_name = Some(trimmed.to_string());
+        }
         emit_event(&self.events, &entry.host_id, json!({ "type": "session_name", "name": trimmed }));
         self.call(&entry, "set_session_name", Some(&json!({ "name": trimmed }))).await?;
         self.emit_status(&entry).await;
@@ -507,6 +544,9 @@ impl SessionHub {
             startup: startup_tx,
             meta: Mutex::new(Meta {
                 title: title.unwrap_or("New Chat").to_string(),
+                session_name: None,
+                title_generated: false,
+                first_prompt_seen: false,
                 model: None,
                 session_id: None,
                 session_file: session_file.map(str::to_string),
@@ -711,6 +751,7 @@ impl SessionHub {
         }
         if let Some(name) = data.get("sessionName").and_then(Value::as_str).filter(|name| !name.is_empty()) {
             meta.title = name.to_string();
+            meta.session_name = Some(name.to_string());
         }
         if let Some(id) = data.get("sessionId").and_then(Value::as_str) {
             meta.session_id = Some(id.to_string());
@@ -1179,6 +1220,24 @@ fn translate(
                     "followUp": string_array(value.get("followUp"))
                 }),
             );
+        }
+        "session_info_changed" => {
+            if let Some(name) = value.get("name").and_then(Value::as_str).filter(|name| !name.trim().is_empty()) {
+                let mut meta = entry.meta.lock().expect("meta lock");
+                meta.title = name.to_string();
+                meta.session_name = Some(name.to_string());
+                let session_file = meta.session_file.clone();
+                drop(meta);
+                if let Some(session_file) = session_file {
+                    tabs::sync_tab(&entry.project, &session_file, name);
+                }
+            }
+            emit_event(
+                events,
+                &entry.host_id,
+                json!({ "type": "session_name", "name": value.get("name").cloned().unwrap_or(Value::Null) }),
+            );
+            push_status(events, entry);
         }
         "message_end" => {
             let Some(message) = value.get("message") else {
