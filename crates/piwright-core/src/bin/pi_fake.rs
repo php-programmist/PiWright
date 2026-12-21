@@ -117,7 +117,9 @@ fn rpc_loop() {
             "get_messages" => respond(&id, command, json!({ "messages": [
                 { "role": "user", "content": [{ "type": "text", "text": "one" }] },
                 { "role": "user", "content": "two" },
-                { "role": "assistant", "content": [{ "type": "text", "text": "pong" }] }
+                { "role": "assistant", "content": [{ "type": "text", "text": "pong" }] },
+                { "role": "assistant", "content": [{ "type": "toolCall", "id": "r1", "name": "bash", "arguments": { "command": "ls" } }] },
+                { "role": "toolResult", "toolCallId": "r1", "toolName": "bash", "content": [{ "type": "text", "text": "listed" }], "isError": false, "details": { "patch": "--- a\n+++ b" } }
             ] })),
             "prompt" | "steer" | "follow_up" => {
                 match (command, message) {
@@ -133,6 +135,8 @@ fn rpc_loop() {
                     ("prompt", "again") => {
                         emit(&json!({ "type": "agent_start" }));
                         emit(&json!({ "type": "tool_execution_start", "toolCallId": "t1", "toolName": "bash", "args": {} }));
+                        emit(&json!({ "type": "tool_execution_update", "toolCallId": "t1", "partialResult": { "content": [{ "type": "text", "text": "partial output" }] } }));
+                        emit(&json!({ "type": "tool_execution_end", "toolCallId": "t1", "toolName": "bash", "isError": true, "result": { "content": [{ "type": "text", "text": "done output" }], "details": { "patch": "--- a\n+++ b" } } }));
                         emit(&json!({ "type": "agent_end" }));
                     }
                     ("prompt", "sub-hold") => {

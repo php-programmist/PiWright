@@ -200,6 +200,39 @@ async fn hold_then_steer_queues_and_abort_ends_turn() {
 }
 
 #[tokio::test]
+async fn tool_update_and_end_reach_ui_events() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("tool-events");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "again", [], null])).await;
+    let (result, events) = collect(&mut socket, 2, 5).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    let events = event_bodies(&events);
+    assert_eq!(events[0]["type"], json!("turn_start"));
+    assert_eq!(events[1], json!({
+        "type": "tool_start",
+        "call": { "id": "t1", "name": "bash", "args": {}, "parentToolCallId": null }
+    }));
+    assert_eq!(events[2], json!({ "type": "tool_update", "id": "t1", "text": "partial output" }));
+    assert_eq!(events[3], json!({
+        "type": "tool_end",
+        "call": { "id": "t1", "name": "bash", "args": {}, "parentToolCallId": null },
+        "result": { "text": "done output", "isError": true, "patch": "--- a\n+++ b" }
+    }));
+    assert_eq!(events[4]["type"], json!("turn_end"));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
 async fn replay_batches_stay_one_per_open() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let dir = fresh_dir("replay");
@@ -218,15 +251,24 @@ async fn replay_batches_stay_one_per_open() {
     assert_eq!(events.len(), 1);
     let batch = &events[0]["event"];
     assert_eq!(batch["type"], json!("replay_batch"));
-    assert_eq!(batch["events"].as_array().expect("batch").len(), 3);
+    assert_eq!(batch["events"].as_array().expect("batch").len(), 5);
     assert_eq!(batch["events"][0], json!({ "type": "injected_user_message", "text": "one" }));
     assert_eq!(batch["events"][1], json!({ "type": "injected_user_message", "text": "two" }));
     assert_eq!(batch["events"][2], json!({ "type": "assistant_delta", "text": "pong" }));
+    assert_eq!(batch["events"][3], json!({
+        "type": "tool_start",
+        "call": { "id": "r1", "name": "bash", "args": { "command": "ls" }, "parentToolCallId": null }
+    }));
+    assert_eq!(batch["events"][4], json!({
+        "type": "tool_end",
+        "call": { "id": "r1", "name": "bash", "args": {}, "parentToolCallId": null },
+        "result": { "text": "listed", "isError": false, "patch": "--- a\n+++ b" }
+    }));
     send_invoke_args(&mut socket, 3, "sessions:open", json!([{ "kind": "native", "dir": dir }, session_file.to_string_lossy(), null])).await;
     let (opened_again, events_again) = collect(&mut socket, 3, 1).await;
     assert_eq!(opened_again["value"]["hostId"], json!(host));
     assert_eq!(events_again.len(), 1);
-    assert_eq!(events_again[0]["event"]["events"].as_array().expect("batch").len(), 3);
+    assert_eq!(events_again[0]["event"]["events"].as_array().expect("batch").len(), 5);
     send_invoke_args(&mut socket, 4, "sessions:list", json!([])).await;
     let (listed, _) = collect(&mut socket, 4, 0).await;
     assert_eq!(listed["value"]["active"].as_array().expect("active").len(), 1);

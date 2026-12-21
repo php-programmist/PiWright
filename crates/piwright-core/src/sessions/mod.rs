@@ -793,6 +793,32 @@ impl SessionHub {
                     if !text.is_empty() {
                         batch.push(json!({ "type": "assistant_delta", "text": text }));
                     }
+                    if let Some(blocks) = message.get("content").and_then(Value::as_array) {
+                        for block in blocks {
+                            if block.get("type").and_then(Value::as_str) != Some("toolCall") {
+                                continue;
+                            }
+                            let Some(id) = block.get("id").and_then(Value::as_str) else { continue };
+                            let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
+                            batch.push(json!({
+                                "type": "tool_start",
+                                "call": { "id": id, "name": name, "args": block.get("arguments").cloned().unwrap_or(json!({})), "parentToolCallId": null }
+                            }));
+                        }
+                    }
+                }
+                Some("toolResult") => {
+                    let Some(id) = message.get("toolCallId").and_then(Value::as_str) else { continue };
+                    let name = message.get("toolName").and_then(Value::as_str).unwrap_or("tool");
+                    batch.push(json!({
+                        "type": "tool_end",
+                        "call": { "id": id, "name": name, "args": {}, "parentToolCallId": null },
+                        "result": {
+                            "text": content_text(message.get("content")),
+                            "isError": message.get("isError").and_then(Value::as_bool).unwrap_or(false),
+                            "patch": message.get("details").and_then(|details| details.get("patch")).and_then(Value::as_str)
+                        }
+                    }));
                 }
                 _ => {}
             }
@@ -1045,6 +1071,31 @@ fn translate(
                 }),
             );
             let _ = plan_tx.send(plan::Msg::Tool { host_id: entry.host_id.clone(), name: name.to_string(), nested });
+        }
+        "tool_execution_update" => {
+            let Some(id) = value.get("toolCallId").and_then(Value::as_str) else { return };
+            emit_event(
+                events,
+                &entry.host_id,
+                json!({ "type": "tool_update", "id": id, "text": content_text(value.get("partialResult").and_then(|partial| partial.get("content"))) }),
+            );
+        }
+        "tool_execution_end" => {
+            let Some(id) = value.get("toolCallId").and_then(Value::as_str) else { return };
+            let name = value.get("toolName").and_then(Value::as_str).unwrap_or("tool");
+            emit_event(
+                events,
+                &entry.host_id,
+                json!({
+                    "type": "tool_end",
+                    "call": { "id": id, "name": name, "args": {}, "parentToolCallId": value.get("parentToolCallId") },
+                    "result": {
+                        "text": content_text(value.get("result").and_then(|result| result.get("content"))),
+                        "isError": value.get("isError").and_then(Value::as_bool).unwrap_or(false),
+                        "patch": value.get("result").and_then(|result| result.get("details")).and_then(|details| details.get("patch")).and_then(Value::as_str)
+                    }
+                }),
+            );
         }
         "agent_end" | "agent_settled" => {
             if entry.turn_ended.swap(true, Ordering::SeqCst) {
