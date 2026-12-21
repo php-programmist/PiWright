@@ -525,3 +525,78 @@ async fn set_thinking_unknown_host_fails() {
     std::env::remove_var("PIWRIGHT_FAKE_SESSION");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+async fn collect_result_and_status(socket: &mut Socket, id: u64) -> (Value, Option<Value>) {
+    let mut result = None;
+    let mut status = None;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while result.is_none() || status.is_none() {
+        let frame = tokio::time::timeout_at(deadline, next_frame(socket))
+            .await
+            .expect("frame timeout");
+        match frame["t"].as_str() {
+            Some("result") if frame["id"].as_u64() == Some(id) => result = Some(frame),
+            Some("event") if frame["channel"].as_str() == Some("pi:status") => status = Some(frame["value"].clone()),
+            _ => {}
+        }
+    }
+    (result.expect("result"), status)
+}
+
+#[tokio::test]
+async fn models_refresh_reloads_catalog_with_command() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("refresh-cmd");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_FAKE_COMMANDS", "piwright-refresh-models");
+    std::env::set_var("PIWRIGHT_FAKE_MODELS", r#"[{"provider":"fake","id":"refreshed","name":"refreshed"}]"#);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    send_invoke_args(&mut socket, 2, "models:refresh", json!([])).await;
+    let (result, status) = collect_result_and_status(&mut socket, 2).await;
+    assert_eq!(result["ok"], json!(true));
+    assert!(result["value"].is_null());
+    let status = status.expect("status event");
+    let models = status["models"].as_array().expect("models array");
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0]["provider"], json!("fake"));
+    assert_eq!(models[0]["id"], json!("refreshed"));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_FAKE_COMMANDS");
+    std::env::remove_var("PIWRIGHT_FAKE_MODELS");
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn models_refresh_without_command_still_reloads_models() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("refresh-nocmd");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_FAKE_MODELS", r#"[{"provider":"fake","id":"refreshed","name":"refreshed"}]"#);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    send_invoke_args(&mut socket, 2, "models:refresh", json!([])).await;
+    let (result, status) = collect_result_and_status(&mut socket, 2).await;
+    assert_eq!(result["ok"], json!(true));
+    let status = status.expect("status event");
+    let models = status["models"].as_array().expect("models array");
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0]["id"], json!("refreshed"));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_FAKE_MODELS");
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}

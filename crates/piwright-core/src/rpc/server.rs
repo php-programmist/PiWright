@@ -348,6 +348,10 @@ async fn invoke_frame(
     if frame.channel.starts_with("mcp:") || frame.channel.starts_with("skills:") {
         return crate::mcp::invoke(&frame, shell.clone(), &files).await;
     }
+    if frame.channel == "models:refresh" {
+        hub.refresh_catalogs().await;
+        return ServerFrame::Result { id: frame.id, ok: true, value: None, error: None };
+    }
     if frame.channel == "telegram:test" {
         let chat_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
         let token = frame.args.get(1).and_then(Value::as_str).unwrap_or("");

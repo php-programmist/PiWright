@@ -46,6 +46,7 @@ const STATE_DISCONNECTED: u8 = 4;
 const STATE_WAITING: u8 = 5;
 const OUTBOUND_BUFFER: usize = 64;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
+const MODELS_REFRESH_COMMAND: &str = "piwright-refresh-models";
 
 type Sessions = Arc<Mutex<HashMap<String, Arc<Session>>>>;
 
@@ -93,6 +94,7 @@ struct Meta {
     thinking_level: Option<String>,
     thinking_levels: Vec<String>,
     models: Vec<Value>,
+    commands: Vec<String>,
 }
 
 impl SessionHub {
@@ -309,6 +311,37 @@ impl SessionHub {
         Ok(())
     }
 
+    pub async fn refresh_catalogs(&self) {
+        let entries: Vec<Arc<Session>> = self.sessions.lock().expect("sessions lock").values().cloned().collect();
+        for entry in entries {
+            if entry.closed.load(Ordering::SeqCst) {
+                continue;
+            }
+            let state = entry.state.load(Ordering::SeqCst);
+            if state == STATE_STARTING || state == STATE_DISCONNECTED {
+                continue;
+            }
+            let _ = self.refresh_single_catalog(&entry).await;
+        }
+    }
+
+    async fn refresh_single_catalog(&self, entry: &Session) -> Result<(), String> {
+        let commands = entry.meta.lock().expect("meta lock").commands.clone();
+        if commands.iter().any(|c| c == MODELS_REFRESH_COMMAND) {
+            self.call(entry, "prompt", Some(&json!({ "message": format!("/{}", MODELS_REFRESH_COMMAND) }))).await?;
+        }
+        let response = self.call(entry, "get_available_models", None).await?;
+        let models = response
+            .get("data")
+            .and_then(|data| data.get("models"))
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(decode_pi_model).collect())
+            .unwrap_or_default();
+        entry.meta.lock().expect("meta lock").models = models;
+        self.emit_status(entry).await;
+        Ok(())
+    }
+
     pub async fn abort(&self, host_id: &str) -> Result<Value, String> {
         let entry = self.entry(host_id).await.ok_or_else(|| "unknown host".to_string())?;
         self.call(&entry, "clear_queue", None).await?;
@@ -431,6 +464,7 @@ impl SessionHub {
                 thinking_level: None,
                 thinking_levels: Vec::new(),
                 models: Vec::new(),
+                commands: Vec::new(),
             }),
         });
         self.sessions.lock().expect("sessions lock").insert(host_id.clone(), entry.clone());
@@ -602,6 +636,14 @@ impl SessionHub {
                     entry.meta.lock().expect("meta lock").models = models;
                 }
                 "get_available_thinking_levels" => self.apply_thinking_levels(entry, data),
+                "get_commands" => {
+                    let commands = data
+                        .and_then(|data| data.get("commands"))
+                        .and_then(Value::as_array)
+                        .map(|list| list.iter().filter_map(|c| c.get("name").and_then(Value::as_str).map(str::to_string)).collect())
+                        .unwrap_or_default();
+                    entry.meta.lock().expect("meta lock").commands = commands;
+                }
                 _ => {}
             }
         }

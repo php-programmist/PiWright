@@ -46,6 +46,19 @@ fn rpc_loop() {
                 .collect()
         })
         .unwrap_or_else(|_| vec!["off".to_string()]);
+    let commands: Vec<Value> = std::env::var("PIWRIGHT_FAKE_COMMANDS")
+        .map(|raw| {
+            raw.split(',')
+                .map(|name| name.trim())
+                .filter(|name| !name.is_empty())
+                .map(|name| json!({ "name": name, "description": "", "source": "extension" }))
+                .collect()
+        })
+        .unwrap_or_default();
+    let models: Value = std::env::var("PIWRIGHT_FAKE_MODELS")
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .unwrap_or_else(|| json!([]));
     let mut line = String::new();
     loop {
         line.clear();
@@ -79,8 +92,8 @@ fn rpc_loop() {
                 },
                 "thinkingLevel": thinking.clone()
             })),
-            "get_available_models" => respond(&id, command, json!({ "models": [] })),
-            "get_commands" => respond(&id, command, json!({ "commands": [] })),
+            "get_available_models" => respond(&id, command, json!({ "models": models })),
+            "get_commands" => respond(&id, command, json!({ "commands": commands })),
             "get_session_stats" => respond(
                 &id,
                 command,
