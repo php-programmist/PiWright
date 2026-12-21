@@ -126,7 +126,7 @@ fn event_key(event_type: &str) -> Option<&'static str> {
     }
 }
 
-fn spawn_send(token: String, chat_id: String, text: String) {
+pub(crate) fn spawn_send(token: String, chat_id: String, text: String) {
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         handle.spawn(async move {
             let _ = send(&token, &chat_id, &text).await;

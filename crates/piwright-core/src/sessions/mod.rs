@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -10,6 +11,8 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use crate::extensions;
 use crate::git::exec::{wsl_cwd_for, wsl_distro};
+use crate::notify;
+use crate::secrets;
 use crate::pi::native::{
     native_spawn_command, path_dirs_from_env, posix_pi_candidates, resolve_local_pi, windows_pi_candidates,
 };
@@ -19,7 +22,13 @@ use crate::rpc::frames::ServerFrame;
 use crate::settings;
 use crate::win_spawn::hide_console;
 
+mod dialogs;
 mod plan;
+
+use dialogs::{
+    decode_extension_dialog, decode_extension_ui, encode_dialog_answer, telegram_text, DIALOG_EXPIRY_GRACE_MS,
+    is_telegram_title,
+};
 
 const HANDSHAKE: [&str; 6] = [
     "get_state",
@@ -55,6 +64,7 @@ struct Session {
     outbound: mpsc::Sender<Value>,
     next_id: AtomicU64,
     pending: Mutex<HashMap<u64, oneshot::Sender<Value>>>,
+    dialogs: Mutex<HashMap<String, Value>>,
     state: AtomicU8,
     own_prompt: AtomicBool,
     turn_ended: AtomicBool,
@@ -240,6 +250,40 @@ impl SessionHub {
         self.sessions.lock().expect("sessions lock").get(host_id).cloned()
     }
 
+    pub async fn respond_dialog(&self, host_id: &str, id: &str, answer: &Value) -> Result<Value, String> {
+        let entry = self.entry(host_id).await.ok_or_else(|| "unknown host".to_string())?;
+        let existed = entry.dialogs.lock().expect("dialogs lock").remove(id).is_some();
+        if !existed {
+            return Ok(json!({ "ok": false, "error": "dialog already answered or expired" }));
+        }
+        let mut frame = json!({ "type": "extension_ui_response", "id": id });
+        let fields = encode_dialog_answer(answer);
+        if let (Some(target), Some(extra)) = (frame.as_object_mut(), fields.as_object()) {
+            for (key, value) in extra {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+        if entry.outbound.send(frame).await.is_err() {
+            return Ok(json!({ "ok": false, "error": "pi writer is gone" }));
+        }
+        emit_event(&self.events, &entry.host_id, json!({ "type": "dialog_answered", "id": id, "by": "pc" }));
+        Ok(json!({ "ok": true, "error": null }))
+    }
+
+    pub async fn pending_dialogs(&self) -> Value {
+        let entries: Vec<Arc<Session>> = self.sessions.lock().expect("sessions lock").values().cloned().collect();
+        let mut list = Vec::new();
+        for entry in entries {
+            let dialogs = entry.dialogs.lock().expect("dialogs lock");
+            let mut pairs: Vec<(&String, &Value)> = dialogs.iter().collect();
+            pairs.sort_by(|left, right| left.0.cmp(right.0));
+            for (id, dialog) in pairs {
+                list.push(json!({ "hostId": entry.host_id, "id": id, "dialog": dialog }));
+            }
+        }
+        Value::Array(list)
+    }
+
     async fn find_by_file(&self, session_file: &str) -> Option<Arc<Session>> {
         let sessions = self.sessions.lock().expect("sessions lock");
         for entry in sessions.values() {
@@ -292,6 +336,7 @@ impl SessionHub {
             outbound: outbound_tx,
             next_id: AtomicU64::new(0),
             pending: Mutex::new(HashMap::new()),
+            dialogs: Mutex::new(HashMap::new()),
             state: AtomicU8::new(STATE_STARTING),
             own_prompt: AtomicBool::new(false),
             turn_ended: AtomicBool::new(false),
@@ -559,6 +604,7 @@ async fn reader_task(
             continue;
         }
         if kind == "extension_ui_request" {
+            handle_extension_ui_request(&entry, &events, &value).await;
             continue;
         }
         if kind == "entry_appended" {
@@ -584,6 +630,101 @@ async fn reader_task(
         channel: "pi:status".to_string(),
         value: entry.status_json().await,
     });
+}
+
+async fn handle_extension_ui_request(entry: &Arc<Session>, events: &broadcast::Sender<ServerFrame>, frame: &Value) {
+    let Some(id) = frame.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    let Some(method) = frame.get("method").and_then(Value::as_str) else {
+        return;
+    };
+    if method == "input" {
+        if let Some(title) = frame.get("title").and_then(Value::as_str) {
+            if is_telegram_title(title) {
+                answer_telegram(entry, id, title).await;
+                return;
+            }
+        }
+    }
+    if let Some(dialog) = decode_extension_dialog(method, frame) {
+        open_dialog(entry, events, id, dialog);
+        return;
+    }
+    if let Some(event) = decode_extension_ui(method, frame) {
+        emit_event(events, &entry.host_id, event);
+    }
+}
+
+fn open_dialog(entry: &Arc<Session>, events: &broadcast::Sender<ServerFrame>, id: &str, dialog: Value) {
+    let timeout = dialog.get("timeoutMs").and_then(Value::as_u64);
+    entry.dialogs.lock().expect("dialogs lock").insert(id.to_string(), dialog.clone());
+    if let Some(timeout) = timeout {
+        let entry = entry.clone();
+        let events = events.clone();
+        let id = id.to_string();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(timeout + DIALOG_EXPIRY_GRACE_MS)).await;
+            if entry.dialogs.lock().expect("dialogs lock").remove(&id).is_some() {
+                emit_event(&events, &entry.host_id, json!({ "type": "dialog_expired", "id": id }));
+            }
+        });
+    }
+    emit_event(events, &entry.host_id, json!({ "type": "dialog_open", "id": id, "dialog": dialog }));
+}
+
+async fn answer_telegram(entry: &Arc<Session>, id: &str, title: &str) {
+    let text = match telegram_text(title) {
+        Some(Some(text)) => text,
+        _ => {
+            respond_telegram(entry, id, "invalid request").await;
+            return;
+        }
+    };
+    if text.trim().is_empty() {
+        respond_telegram(entry, id, "text is empty").await;
+        return;
+    }
+    let settings = settings::get();
+    let telegram = settings.get("notifications").and_then(|value| value.get("telegram"));
+    let chat_id = telegram
+        .and_then(|value| value.get("chatId"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if chat_id.is_empty() {
+        respond_telegram(entry, id, "chat_id is empty").await;
+        return;
+    }
+    let Some(token) = secrets::telegram_token().filter(|token| !token.trim().is_empty()) else {
+        respond_telegram(entry, id, "bot token is empty").await;
+        return;
+    };
+    let project = entry
+        .project
+        .get("dir")
+        .and_then(Value::as_str)
+        .map(|dir| {
+            Path::new(dir)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| dir.to_string())
+        })
+        .unwrap_or_default();
+    let label = entry.meta.lock().expect("meta lock").title.clone();
+    let body = text.trim().to_string();
+    let message = format!("{project} \u{00b7} {label}: {body}");
+    if message.chars().count() > 4096 {
+        respond_telegram(entry, id, "message is too long").await;
+        return;
+    }
+    notify::spawn_send(token, chat_id, message);
+    respond_telegram(entry, id, "queued").await;
+}
+
+async fn respond_telegram(entry: &Arc<Session>, id: &str, value: &str) {
+    let _ = entry.outbound.send(json!({ "type": "extension_ui_response", "id": id, "value": value })).await;
 }
 
 fn translate(

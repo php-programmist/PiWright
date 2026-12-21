@@ -331,6 +331,8 @@ fn is_session_channel(channel: &str) -> bool {
             | "stats:query"
             | "session:abort"
             | "session:set-model"
+            | "session:respond-dialog"
+            | "session:pending-dialogs"
             | "telegram:toggle-session"
     )
 }
@@ -443,6 +445,19 @@ async fn local_session_frame(frame: &ClientFrame, hub: &SessionHub) -> ServerFra
                 Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
             }
         }
+        "session:respond-dialog" => {
+            let host_id = frame.args.first().and_then(Value::as_str);
+            let id = frame.args.get(1).and_then(Value::as_str);
+            let answer = frame.args.get(2);
+            match (host_id, id, answer) {
+                (Some(host_id), Some(id), Some(answer)) => match hub.respond_dialog(host_id, id, answer).await {
+                    Ok(value) => value_result(frame.id, value),
+                    Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
+                },
+                _ => value_result(frame.id, json!({ "ok": false, "error": "Invalid request" })),
+            }
+        }
+        "session:pending-dialogs" => value_result(frame.id, hub.pending_dialogs().await),
         "telegram:toggle-session" => {
             let host_id = frame.args.first().and_then(Value::as_str);
             let enabled = frame.args.get(1).and_then(Value::as_bool).unwrap_or(false);

@@ -1,3 +1,4 @@
+use base64::Engine;
 use serde_json::{json, Value};
 
 fn main() {
@@ -117,6 +118,33 @@ fn rpc_loop() {
                         emit(&json!({ "type": "agent_start" }));
                         emit(&json!({ "type": "tool_execution_start", "toolCallId": "t2", "toolName": "loop_stop", "args": {} }));
                         emit(&json!({ "type": "agent_end" }));
+                    }
+                    ("prompt", text) if text == "dlg-confirm" => {
+                        emit(&json!({ "type": "extension_ui_request", "id": "d1", "method": "confirm", "title": "Confirm?", "message": "sure?" }));
+                    }
+                    ("prompt", text) if text == "dlg-ask" => {
+                        let payload = json!({
+                            "questions": [{
+                                "header": "H",
+                                "question": "Q?",
+                                "options": [
+                                    { "label": "A", "description": "da", "preview": "p", "recommendedReason": "r" },
+                                    { "label": "B", "description": "db", "preview": null, "recommendedReason": null }
+                                ],
+                                "multiSelect": false
+                            }]
+                        });
+                        let title = format!("pi-wrapper:ask:{}", base64::engine::general_purpose::STANDARD.encode(payload.to_string()));
+                        emit(&json!({ "type": "extension_ui_request", "id": "d2", "method": "input", "title": title }));
+                    }
+                    ("prompt", text) if text == "dlg-input" => {
+                        emit(&json!({ "type": "extension_ui_request", "id": "d3", "method": "input", "title": "Type", "placeholder": "ph" }));
+                    }
+                    ("prompt", text) if text == "dlg-timeout" => {
+                        emit(&json!({ "type": "extension_ui_request", "id": "d4", "method": "confirm", "title": "Quick", "timeout": 50 }));
+                    }
+                    ("prompt", text) if text == "dlg-status" => {
+                        emit(&json!({ "type": "extension_ui_request", "id": "d5", "method": "setStatus", "statusKey": "k", "statusText": "\u{1b}[31mred\u{1b}[0m" }));
                     }
                     ("prompt", _) => {}
                     (_, _) => emit(&json!({ "type": "queue_update", "steering": [message], "followUp": [] })),
