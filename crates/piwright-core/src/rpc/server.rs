@@ -19,6 +19,7 @@ use crate::models;
 use crate::notify;
 use crate::remote::{self, RemoteHub};
 use crate::secrets;
+use crate::sessions::history;
 use crate::sessions::SessionHub;
 use crate::settings;
 use crate::shell::ShellHost;
@@ -351,6 +352,11 @@ async fn invoke_frame(
     if frame.channel == "models:refresh" {
         hub.refresh_catalogs().await;
         return ServerFrame::Result { id: frame.id, ok: true, value: None, error: None };
+    }
+    if frame.channel == "sessions:history" {
+        let project = frame.args.first().cloned().unwrap_or(Value::Null);
+        let limit = history::parse_limit(frame.args.get(1));
+        return value_result(frame.id, Value::Array(history::list_project_history(&project, limit)));
     }
     if frame.channel == "telegram:test" {
         let chat_id = frame.args.first().and_then(Value::as_str).unwrap_or("");

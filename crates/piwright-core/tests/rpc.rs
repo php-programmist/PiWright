@@ -783,3 +783,175 @@ async fn kanban_theme_project_scope_writes_project_file() {
     std::fs::remove_dir_all(&repo).ok();
     drop_server(server).await;
 }
+
+fn write_history_session(sessions: &std::path::Path, dir_name: &str, file_name: &str, body: &str) -> std::path::PathBuf {
+    let dir = sessions.join(dir_name);
+    std::fs::create_dir_all(&dir).expect("session dir");
+    let path = dir.join(file_name);
+    std::fs::write(&path, body).expect("session file");
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    path
+}
+
+#[tokio::test]
+async fn sessions_history_lists_project_sessions_newest_first() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let home = fresh_dir("sessions-history");
+    std::env::set_var("PIWRIGHT_RUST_AGENT_HOME", &home);
+    let sessions = home.join("sessions");
+    let dir_a = "--D--Proj-A--";
+    let dir_wt = "--D--Proj-A-.pi-worktrees-wt--";
+    let dir_b = "--D--Proj-B--";
+    write_history_session(
+        &sessions,
+        dir_b,
+        "b1.jsonl",
+        &(json!({"type":"session","id":"b1","cwd":"D:\\Proj-B"}).to_string() + "\n{\"type\":\"session_info\",\"name\":\"B run\"}\n"),
+    );
+    write_history_session(&sessions, dir_a, "wrong.jsonl", "{\"type\":\"other\",\"id\":\"x\"}\n");
+    write_history_session(&sessions, dir_a, "bad.jsonl", "not json\n");
+    std::fs::write(sessions.join(dir_a).join("notes.txt"), "x").expect("notes");
+    write_history_session(
+        &sessions,
+        dir_a,
+        "a2.jsonl",
+        &(json!({"type":"session","id":"a2","cwd":"D:\\Proj-A"}).to_string()
+            + "\n"
+            + &json!({"type":"message","message":{"role":"user","content":[{"type":"text","text":"Hi"},{"type":"text","text":"There"}]}}).to_string()
+            + "\n"),
+    );
+    write_history_session(
+        &sessions,
+        dir_wt,
+        "w1.jsonl",
+        &(json!({"type":"session","id":"w1","cwd":"D:\\Proj-A\\.pi\\worktrees\\wt"}).to_string()
+            + "\n{\"type\":\"session_info\",\"name\":\"Worktree run\"}\n"),
+    );
+    let a1_path = write_history_session(
+        &sessions,
+        dir_a,
+        "a1.jsonl",
+        &(json!({"type":"session","id":"a1","cwd":"D:\\Proj-A"}).to_string()
+            + "\n{\"type\":\"session_info\",\"name\":\"First\"}\n{\"type\":\"session_info\",\"name\":\"Renamed\"}\n"),
+    );
+
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+
+    send_invoke_args(&mut socket, 1, "sessions:history", json!([{ "kind": "native", "dir": "D:\\Proj-A" }])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["ok"], json!(true));
+    let value = result["value"].as_array().expect("array");
+    let ids: Vec<&str> = value.iter().map(|item| item["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["a1", "w1", "a2"]);
+    let mut keys: Vec<&str> = value[0].as_object().expect("object").keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(keys, ["cwd", "id", "lastActivityEpochMs", "parentSession", "path", "title"]);
+    assert_eq!(value[0]["title"], json!("Renamed"));
+    assert_eq!(value[0]["cwd"], json!("D:\\Proj-A"));
+    assert!(value[0]["parentSession"].is_null());
+    assert!(value[0]["lastActivityEpochMs"].as_i64().unwrap() > 0);
+    assert_eq!(value[0]["path"], json!(a1_path.to_string_lossy()));
+    assert_eq!(value[1]["cwd"], json!("D:\\Proj-A\\.pi\\worktrees\\wt"));
+    assert_eq!(value[2]["title"], json!("Hi\nThere"));
+
+    send_invoke_args(&mut socket, 2, "sessions:history", json!([{ "kind": "native", "dir": "D:\\Proj-B" }])).await;
+    let result_b = next_frame(&mut socket).await;
+    let value_b = result_b["value"].as_array().expect("array");
+    assert_eq!(value_b.len(), 1);
+    assert_eq!(value_b[0]["id"], json!("b1"));
+
+    std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
+    std::fs::remove_dir_all(&home).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn sessions_history_limit_keeps_children_of_kept_parents() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let home = fresh_dir("sessions-history-limit");
+    std::env::set_var("PIWRIGHT_RUST_AGENT_HOME", &home);
+    let sessions = home.join("sessions");
+    let dir_a = "--D--Proj-A--";
+    let t1_path = sessions.join(dir_a).join("t1.jsonl");
+    let t2_path = sessions.join(dir_a).join("t2.jsonl");
+    write_history_session(
+        &sessions,
+        dir_a,
+        "c2.jsonl",
+        &(json!({"type":"session","id":"c2","cwd":"D:\\Proj-A","parentSession":"C:\\elsewhere\\b1.jsonl"}).to_string()
+            + "\n{\"type\":\"session_info\",\"name\":\"C2\"}\n"),
+    );
+    write_history_session(
+        &sessions,
+        dir_a,
+        "c3.jsonl",
+        &(json!({"type":"session","id":"c3","cwd":"D:\\Proj-A","parentSession":t2_path.to_string_lossy().to_string()}).to_string()
+            + "\n{\"type\":\"session_info\",\"name\":\"C3\"}\n"),
+    );
+    write_history_session(
+        &sessions,
+        dir_a,
+        "c1.jsonl",
+        &(json!({"type":"session","id":"c1","cwd":"D:\\Proj-A","parentSession":t1_path.to_string_lossy().to_string()}).to_string()
+            + "\n{\"type\":\"session_info\",\"name\":\"C1\"}\n"),
+    );
+    write_history_session(
+        &sessions,
+        dir_a,
+        "t2.jsonl",
+        &(json!({"type":"session","id":"t2","cwd":"D:\\Proj-A"}).to_string() + "\n{\"type\":\"session_info\",\"name\":\"T2\"}\n"),
+    );
+    write_history_session(
+        &sessions,
+        dir_a,
+        "t1.jsonl",
+        &(json!({"type":"session","id":"t1","cwd":"D:\\Proj-A"}).to_string() + "\n{\"type\":\"session_info\",\"name\":\"T1\"}\n"),
+    );
+
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+
+    send_invoke_args(&mut socket, 1, "sessions:history", json!([{ "kind": "native", "dir": "D:\\Proj-A" }, 2])).await;
+    let limited = next_frame(&mut socket).await;
+    let limited_ids: Vec<&str> = limited["value"].as_array().expect("array").iter().map(|item| item["id"].as_str().unwrap()).collect();
+    assert_eq!(limited_ids, ["t1", "t2", "c1", "c3"]);
+
+    send_invoke_args(&mut socket, 2, "sessions:history", json!([{ "kind": "native", "dir": "D:\\Proj-A" }])).await;
+    let full = next_frame(&mut socket).await;
+    let full_ids: Vec<&str> = full["value"].as_array().expect("array").iter().map(|item| item["id"].as_str().unwrap()).collect();
+    assert_eq!(full_ids, ["t1", "t2", "c1", "c3", "c2"]);
+
+    std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
+    std::fs::remove_dir_all(&home).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn sessions_history_invalid_and_non_native_projects_return_empty() {
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let cases: Vec<(u64, Value)> = vec![
+        (1, json!([])),
+        (2, json!([Value::Null])),
+        (3, json!(["D:\\Proj"])),
+        (4, json!([{"kind":"native"}])),
+        (5, json!([{"kind":"bogus","dir":"D:\\Proj"}])),
+        (6, json!([{"kind":"wsl","dir":"\\\\wsl.localhost\\Ubuntu\\root\\Proj"}])),
+        (7, json!([{"kind":"ssh","dir":"/home/proj"}])),
+        (8, json!([{"kind":"ssh","dir":"/home/proj","serverId":"srv"}])),
+    ];
+    for (id, args) in cases {
+        send_invoke_args(&mut socket, id, "sessions:history", args).await;
+        let result = next_frame(&mut socket).await;
+        assert_eq!(result["id"], json!(id));
+        assert_eq!(result["ok"], json!(true));
+        assert_eq!(result["value"], json!([]));
+    }
+    send_invoke(&mut socket, 9, "ping").await;
+    assert_eq!(next_frame(&mut socket).await["value"], json!("pong"));
+    drop_server(server).await;
+}

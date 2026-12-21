@@ -350,7 +350,7 @@ fn prune_hourly(store: &mut Store) -> bool {
     changed
 }
 
-fn session_roots() -> Vec<PathBuf> {
+pub(crate) fn session_roots() -> Vec<PathBuf> {
     if let Some(root) = std::env::var_os("PIWRIGHT_STATS_ROOT") {
         return vec![PathBuf::from(root)];
     }

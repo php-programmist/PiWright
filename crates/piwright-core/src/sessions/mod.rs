@@ -23,6 +23,7 @@ use crate::settings;
 use crate::win_spawn::hide_console;
 
 mod dialogs;
+pub(crate) mod history;
 mod plan;
 
 use dialogs::{
