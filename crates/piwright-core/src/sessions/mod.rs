@@ -46,6 +46,7 @@ const STATE_STREAMING: u8 = 2;
 const STATE_IDLE: u8 = 3;
 const STATE_DISCONNECTED: u8 = 4;
 const STATE_WAITING: u8 = 5;
+const STATE_ERROR: u8 = 6;
 const OUTBOUND_BUFFER: usize = 64;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const MODELS_REFRESH_COMMAND: &str = "piwright-refresh-models";
@@ -70,6 +71,7 @@ struct Session {
     next_id: AtomicU64,
     pending: Mutex<HashMap<u64, oneshot::Sender<Value>>>,
     dialogs: Mutex<HashMap<String, Value>>,
+    turn_error: Mutex<Option<String>>,
     state: AtomicU8,
     own_prompt: AtomicBool,
     turn_ended: AtomicBool,
@@ -185,7 +187,7 @@ impl SessionHub {
         let entries: Vec<Arc<Session>> = self.sessions.lock().expect("sessions lock").values().cloned().collect();
         let mut active = Vec::new();
         for entry in entries {
-            active.push(entry.status_json().await);
+            active.push(entry.status_json());
         }
         json!({ "active": active })
     }
@@ -415,6 +417,7 @@ impl SessionHub {
             return Ok(json!({ "ok": false, "error": "pi writer is gone" }));
         }
         emit_event(&self.events, &entry.host_id, json!({ "type": "dialog_answered", "id": id, "by": "pc" }));
+        self.emit_status(&entry).await;
         Ok(json!({ "ok": true, "error": null }))
     }
 
@@ -486,6 +489,7 @@ impl SessionHub {
             next_id: AtomicU64::new(0),
             pending: Mutex::new(HashMap::new()),
             dialogs: Mutex::new(HashMap::new()),
+            turn_error: Mutex::new(None),
             state: AtomicU8::new(STATE_STARTING),
             own_prompt: AtomicBool::new(false),
             turn_ended: AtomicBool::new(false),
@@ -665,7 +669,7 @@ impl SessionHub {
         });
         let _ = self.events.send(ServerFrame::Event {
             channel: "pi:status".to_string(),
-            value: entry.status_json().await,
+            value: entry.status_json(),
         });
     }
 
@@ -835,14 +839,22 @@ impl SessionHub {
     async fn emit_status(&self, entry: &Session) {
         let _ = self.events.send(ServerFrame::Event {
             channel: "pi:status".to_string(),
-            value: entry.status_json().await,
+            value: entry.status_json(),
         });
     }
 }
 
 impl Session {
-    async fn status_json(&self) -> Value {
+    fn status_json(&self) -> Value {
         let meta = self.meta.lock().expect("meta lock");
+        let kinds: Vec<String> = self
+            .dialogs
+            .lock()
+            .expect("dialogs lock")
+            .values()
+            .filter_map(|dialog| dialog.get("kind").and_then(Value::as_str).map(str::to_string))
+            .collect();
+        let error = self.turn_error.lock().expect("turn_error lock").clone();
         json!({
             "hostId": self.host_id,
             "state": state_name(self.state.load(Ordering::SeqCst)),
@@ -850,14 +862,14 @@ impl Session {
             "model": meta.model,
             "sessionId": meta.session_id,
             "sessionFile": meta.session_file,
-            "error": null,
+            "error": error,
             "models": meta.models,
             "thinkingLevels": meta.thinking_levels,
             "thinkingLevel": meta.thinking_level,
             "project": self.project,
             "title": meta.title,
             "telegram": self.telegram.load(Ordering::SeqCst),
-            "dot": if self.streaming.load(Ordering::SeqCst) { "busy" } else { "idle" }
+            "dot": status_dot(&kinds, self.state.load(Ordering::SeqCst))
         })
     }
 }
@@ -936,7 +948,7 @@ async fn reader_task(
     let _ = plan_tx.send(plan::Msg::HostGone(entry.host_id.clone()));
     let _ = events.send(ServerFrame::Event {
         channel: "pi:status".to_string(),
-        value: entry.status_json().await,
+        value: entry.status_json(),
     });
 }
 
@@ -973,12 +985,15 @@ fn open_dialog(entry: &Arc<Session>, events: &broadcast::Sender<ServerFrame>, id
         let id = id.to_string();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(timeout + DIALOG_EXPIRY_GRACE_MS)).await;
-            if entry.dialogs.lock().expect("dialogs lock").remove(&id).is_some() {
+            let expired = entry.dialogs.lock().expect("dialogs lock").remove(&id).is_some();
+            if expired {
                 emit_event(&events, &entry.host_id, json!({ "type": "dialog_expired", "id": id }));
+                push_status(&events, &entry);
             }
         });
     }
     emit_event(events, &entry.host_id, json!({ "type": "dialog_open", "id": id, "dialog": dialog }));
+    push_status(events, entry);
 }
 
 async fn answer_telegram(entry: &Arc<Session>, id: &str, title: &str) {
@@ -1052,7 +1067,9 @@ fn translate(
             entry.turn_finished.store(false, Ordering::SeqCst);
             entry.waiting_subagents.store(false, Ordering::SeqCst);
             entry.grace_gen.fetch_add(1, Ordering::SeqCst);
+            *entry.turn_error.lock().expect("turn_error lock") = None;
             emit_event(events, &entry.host_id, json!({ "type": "turn_start", "external": external }));
+            push_status(events, entry);
             let _ = plan_tx.send(plan::Msg::TurnStart { host_id: entry.host_id.clone(), external });
         }
         "tool_execution_start" => {
@@ -1111,10 +1128,12 @@ fn translate(
             if has_subagents {
                 entry.waiting_subagents.store(true, Ordering::SeqCst);
                 entry.state.store(STATE_WAITING, Ordering::SeqCst);
+                push_status(events, entry);
                 return;
             }
             if entry.subagent_tool_seen.load(Ordering::SeqCst) {
                 entry.state.store(STATE_WAITING, Ordering::SeqCst);
+                push_status(events, entry);
                 arm_session_grace(entry, events, plan_tx);
                 return;
             }
@@ -1165,12 +1184,20 @@ fn translate(
             let Some(message) = value.get("message") else {
                 return;
             };
-            if message.get("role").and_then(Value::as_str) == Some("user") {
+            let role = message.get("role").and_then(Value::as_str);
+            if role == Some("user") {
                 emit_event(
                     events,
                     &entry.host_id,
                     json!({ "type": "user_message", "text": content_text(message.get("content")) }),
                 );
+            } else if role == Some("assistant") && message.get("stopReason").and_then(Value::as_str) == Some("error") {
+                let text = message
+                    .get("errorMessage")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Model request failed.")
+                    .to_string();
+                *entry.turn_error.lock().expect("turn_error lock") = Some(text);
             }
         }
         _ => {}
@@ -1181,6 +1208,13 @@ fn emit_event(events: &broadcast::Sender<ServerFrame>, host_id: &str, event: Val
     let _ = events.send(ServerFrame::Event {
         channel: "pi:event".to_string(),
         value: json!({ "hostId": host_id, "event": event }),
+    });
+}
+
+fn push_status(events: &broadcast::Sender<ServerFrame>, entry: &Session) {
+    let _ = events.send(ServerFrame::Event {
+        channel: "pi:status".to_string(),
+        value: entry.status_json(),
     });
 }
 
@@ -1265,10 +1299,24 @@ fn finish_turn(entry: &Session, events: &broadcast::Sender<ServerFrame>, plan_tx
         return;
     }
     entry.waiting_subagents.store(false, Ordering::SeqCst);
-    entry.state.store(STATE_IDLE, Ordering::SeqCst);
+    let error = entry.turn_error.lock().expect("turn_error lock").clone();
+    if error.is_some() {
+        entry.state.store(STATE_ERROR, Ordering::SeqCst);
+    } else {
+        entry.state.store(STATE_READY, Ordering::SeqCst);
+    }
     let check = entry.check_turn.swap(false, Ordering::SeqCst);
-    let event = if check { json!({ "type": "turn_end", "check": true }) } else { json!({ "type": "turn_end" }) };
+    if let Some(message) = &error {
+        emit_event(events, &entry.host_id, json!({ "type": "turn_error", "message": message }));
+    }
+    let event = match (check, error) {
+        (true, Some(message)) => json!({ "type": "turn_end", "check": true, "error": message }),
+        (true, None) => json!({ "type": "turn_end", "check": true }),
+        (false, Some(message)) => json!({ "type": "turn_end", "error": message }),
+        (false, None) => json!({ "type": "turn_end" }),
+    };
     emit_event(events, &entry.host_id, event);
+    push_status(events, entry);
     let _ = plan_tx.send(plan::Msg::TurnEnd { host_id: entry.host_id.clone(), check });
     crate::notify::from_owner(
         &entry.host_id,
@@ -1333,6 +1381,21 @@ fn thinking_seed() -> Option<String> {
         .map(str::to_string)
 }
 
+fn status_dot(kinds: &[String], state: u8) -> &'static str {
+    if kinds.iter().any(|kind| kind == "confirm") {
+        return "confirm";
+    }
+    if !kinds.is_empty() {
+        return "question";
+    }
+    match state {
+        STATE_STREAMING => "busy",
+        STATE_WAITING => "waiting",
+        STATE_ERROR => "error",
+        _ => "idle",
+    }
+}
+
 fn state_name(state: u8) -> &'static str {
     match state {
         STATE_STARTING => "starting",
@@ -1340,6 +1403,7 @@ fn state_name(state: u8) -> &'static str {
         STATE_STREAMING => "streaming",
         STATE_IDLE => "idle",
         STATE_WAITING => "waiting",
+        STATE_ERROR => "error",
         _ => "disconnected",
     }
 }
@@ -1537,7 +1601,10 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_pi_model, filter_settings_pi_path, pi_args};
+    use super::{
+        decode_pi_model, filter_settings_pi_path, pi_args, status_dot, STATE_ERROR, STATE_IDLE,
+        STATE_READY, STATE_STREAMING, STATE_WAITING,
+    };
     use crate::pi::native::{resolve_local_pi, windows_pi_candidates};
     use serde_json::json;
 
@@ -1588,5 +1655,26 @@ mod tests {
         let overridden = pi_args(&["ext-a".to_string()]);
         std::env::remove_var("PIWRIGHT_PI_ARGS");
         assert_eq!(overridden, vec!["custom", "flag"]);
+    }
+
+    #[test]
+    fn status_dot_maps_states_and_dialog_precedence() {
+        let kinds = |list: &[&str]| -> Vec<String> {
+            list.iter().map(|kind| kind.to_string()).collect()
+        };
+
+        assert_eq!(status_dot(&kinds(&["confirm"]), STATE_READY), "confirm");
+        assert_eq!(status_dot(&kinds(&["input", "confirm"]), STATE_STREAMING), "confirm");
+        assert_eq!(status_dot(&kinds(&["input"]), STATE_READY), "question");
+        assert_eq!(status_dot(&kinds(&["select"]), STATE_WAITING), "question");
+
+        assert_eq!(status_dot(&[], STATE_STREAMING), "busy");
+        assert_eq!(status_dot(&[], STATE_WAITING), "waiting");
+        assert_eq!(status_dot(&[], STATE_ERROR), "error");
+        assert_eq!(status_dot(&[], STATE_READY), "idle");
+        assert_eq!(status_dot(&[], STATE_IDLE), "idle");
+
+        assert_eq!(status_dot(&kinds(&["input"]), STATE_STREAMING), "question");
+        assert_eq!(status_dot(&kinds(&["confirm"]), STATE_ERROR), "confirm");
     }
 }

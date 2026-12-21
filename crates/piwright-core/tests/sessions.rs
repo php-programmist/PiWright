@@ -121,6 +121,30 @@ async fn wait_ready_all(socket: &mut Socket, hosts: &[String]) {
     }
 }
 
+async fn collect_frames(socket: &mut Socket, id: u64, min_events: usize, min_statuses: usize) -> (Value, Vec<Value>, Vec<Value>) {
+    let mut events = Vec::new();
+    let mut statuses = Vec::new();
+    let mut result = None;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        if result.is_some() && events.len() >= min_events && statuses.len() >= min_statuses {
+            return (result.expect("result"), events, statuses);
+        }
+        let frame = tokio::time::timeout_at(deadline, next_frame(socket))
+            .await
+            .expect("frame timeout");
+        match frame["t"].as_str() {
+            Some("result") if frame["id"].as_u64() == Some(id) => result = Some(frame),
+            Some("event") => match frame["channel"].as_str() {
+                Some("pi:event") => events.push(frame["value"].clone()),
+                Some("pi:status") => statuses.push(frame["value"].clone()),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
 fn event_bodies(values: &[Value]) -> Vec<Value> {
     values.iter().map(|value| value["event"].clone()).collect()
 }
@@ -778,4 +802,176 @@ async fn activate_project_restores_deferred_tabs() {
     std::fs::remove_dir_all(&dir_a).ok();
     std::fs::remove_dir_all(&dir_b).ok();
     std::fs::remove_dir_all(&user).ok();
+}
+
+#[tokio::test]
+async fn turn_boundary_status_streaming_then_ready() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("status-turn");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "go", [], null])).await;
+    let (result, events, statuses) = collect_frames(&mut socket, 2, 3, 2).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    assert_eq!(event_bodies(&events).len(), 3);
+    assert_eq!(statuses[0]["state"], json!("streaming"));
+    assert_eq!(statuses[0]["dot"], json!("busy"));
+    assert_eq!(statuses[1]["state"], json!("ready"));
+    assert_eq!(statuses[1]["dot"], json!("idle"));
+    assert_eq!(statuses[1]["error"], Value::Null);
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn subagent_hold_reports_waiting_dot() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("status-sub-hold");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "sub-hold", [], null])).await;
+    let (result, _events, statuses) = collect_frames(&mut socket, 2, 0, 2).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    assert_eq!(statuses[1]["state"], json!("waiting"));
+    assert_eq!(statuses[1]["dot"], json!("waiting"));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn subagent_completion_returns_ready() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("status-sub-done");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_LOOP_GRACE_MS", "50");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "sub-done", [], null])).await;
+    let (result, _events, statuses) = collect_frames(&mut socket, 2, 0, 3).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    assert_eq!(statuses[1]["state"], json!("waiting"));
+    assert_eq!(statuses[1]["dot"], json!("waiting"));
+    assert_eq!(statuses[2]["state"], json!("ready"));
+    assert_eq!(statuses[2]["dot"], json!("idle"));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_LOOP_GRACE_MS");
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn dialog_confirm_dot_roundtrip() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("status-dlg-confirm");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "dlg-confirm", [], null])).await;
+    let (result, _events, statuses) = collect_frames(&mut socket, 2, 0, 1).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    assert_eq!(statuses[0]["dot"], json!("confirm"));
+    send_invoke_args(
+        &mut socket,
+        3,
+        "session:respond-dialog",
+        json!([host, "d1", { "kind": "confirmed", "confirmed": true }]),
+    )
+    .await;
+    let (answered, _events, statuses) = collect_frames(&mut socket, 3, 0, 1).await;
+    assert_eq!(answered["value"]["ok"], json!(true));
+    assert_eq!(statuses[0]["dot"], json!("idle"));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn dialog_input_dot_question() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("status-dlg-input");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "dlg-input", [], null])).await;
+    let (result, _events, statuses) = collect_frames(&mut socket, 2, 0, 1).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    assert_eq!(statuses[0]["dot"], json!("question"));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn error_turn_status_and_recovery() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("status-err");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "err-turn", [], null])).await;
+    let (result, events, statuses) = collect_frames(&mut socket, 2, 2, 1).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    let bodies = event_bodies(&events);
+    let turn_error = bodies
+        .iter()
+        .find(|event| event["type"] == json!("turn_error"))
+        .unwrap_or_else(|| panic!("no turn_error event in {bodies:?}"));
+    assert_eq!(turn_error["message"], json!("boom"));
+    let turn_end = bodies
+        .iter()
+        .find(|event| event["type"] == json!("turn_end"))
+        .unwrap_or_else(|| panic!("no turn_end event in {bodies:?}"));
+    assert_eq!(turn_end["error"], json!("boom"));
+    assert_eq!(statuses[0]["state"], json!("error"));
+    assert_eq!(statuses[0]["dot"], json!("error"));
+    assert_eq!(statuses[0]["error"], json!("boom"));
+    send_invoke_args(&mut socket, 3, "session:prompt", json!([host, "go", [], null])).await;
+    let (recovery, _events, statuses) = collect_frames(&mut socket, 3, 0, 1).await;
+    assert_eq!(recovery["value"]["ok"], json!(true));
+    assert_eq!(statuses[0]["state"], json!("streaming"));
+    assert_eq!(statuses[0]["dot"], json!("busy"));
+    assert_eq!(statuses[0]["error"], Value::Null);
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
 }
