@@ -444,6 +444,7 @@ async fn settings_set_clamps_chat_font_size_and_persists() {
 async fn settings_set_never_touches_production_piwright_dir() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let fake_appdata = fresh_dir("prod-appdata");
+    let original_appdata = std::env::var_os("APPDATA");
     let production_dir = fake_appdata.join("PiWright");
     std::fs::create_dir_all(&production_dir).expect("production dir");
     let sentinel = production_dir.join("settings.json");
@@ -470,7 +471,10 @@ async fn settings_set_never_touches_production_piwright_dir() {
     send_invoke(&mut socket, 3, "settings:get").await;
     let defaults = next_frame(&mut socket).await;
     assert_eq!(defaults["value"]["updateUrl"], json!("https://github.com/php-programmist/PiWright/releases/latest/download/"));
-    std::env::remove_var("APPDATA");
+    match original_appdata {
+        Some(value) => std::env::set_var("APPDATA", value),
+        None => std::env::remove_var("APPDATA"),
+    }
     std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
     std::fs::remove_dir_all(&fake_appdata).ok();
     std::fs::remove_dir_all(&other).ok();
