@@ -150,20 +150,24 @@ impl SessionHub {
 
     /// Переключение проекта: поднять отложенные восстановленные вкладки (Electron activateProject).
     pub async fn activate_project(self: &Arc<Self>, key: &str) {
-        let tabs = tabs::list_tabs();
-        let mut matched = Vec::new();
-        let mut kept = Vec::new();
-        for tab in tabs {
-            let project = tab.get("project").cloned().unwrap_or(Value::Null);
-            match tabs::tab_key_of(&project) {
-                Some(tab_key) if tab_key == key => matched.push(tab),
-                _ => kept.push(tab),
+        let matched = {
+            let _tabs = tabs::tabs_lock();
+            let tabs = tabs::list_tabs();
+            let mut matched = Vec::new();
+            let mut kept = Vec::new();
+            for tab in tabs {
+                let project = tab.get("project").cloned().unwrap_or(Value::Null);
+                match tabs::tab_key_of(&project) {
+                    Some(tab_key) if tab_key == key => matched.push(tab),
+                    _ => kept.push(tab),
+                }
             }
-        }
-        if matched.is_empty() {
-            return;
-        }
-        let _ = settings::set(&json!({ "openSessionTabs": Value::Array(kept) }));
+            if matched.is_empty() {
+                return;
+            }
+            let _ = settings::set(&json!({ "openSessionTabs": Value::Array(kept) }));
+            matched
+        };
         for tab in matched {
             let Some(session_file) = tab.get("sessionFile").and_then(Value::as_str) else {
                 continue;

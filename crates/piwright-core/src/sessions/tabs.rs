@@ -1,8 +1,17 @@
+use std::sync::{Mutex, MutexGuard};
+
 use serde_json::{json, Value};
 
 use crate::settings;
 
+static TABS_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+pub(crate) fn tabs_lock() -> MutexGuard<'static, ()> {
+    TABS_WRITE_LOCK.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 pub(crate) fn sync_tab(project: &Value, session_file: &str, title: &str) {
+    let _guard = tabs_lock();
     let entry = tab_entry(project, session_file, title);
     let tabs = list_tabs();
     if tabs.contains(&entry) {
@@ -17,6 +26,7 @@ pub(crate) fn sync_tab(project: &Value, session_file: &str, title: &str) {
 }
 
 pub(crate) fn drop_tab(session_file: &str) {
+    let _guard = tabs_lock();
     let tabs = list_tabs();
     let kept: Vec<Value> = tabs
         .iter()
