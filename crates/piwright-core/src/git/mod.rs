@@ -1,3 +1,4 @@
+pub mod checkpoints;
 pub mod exec;
 pub mod graph;
 mod handlers_basic;

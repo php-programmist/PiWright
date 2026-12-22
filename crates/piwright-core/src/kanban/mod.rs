@@ -1,4 +1,4 @@
-mod model;
+pub(crate) mod model;
 mod root;
 mod store;
 
