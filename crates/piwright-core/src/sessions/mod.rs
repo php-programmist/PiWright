@@ -2263,7 +2263,7 @@ fn resolve_native_pi(settings: &Value) -> Result<String, String> {
     .ok_or_else(|| "Could not find the pi executable on the host. Set it in settings.".to_string())
 }
 
-fn native_command(dir: &str, args: &[String], extra_env: &[(String, String)]) -> Result<Command, String> {
+pub(crate) fn native_command(dir: &str, args: &[String], extra_env: &[(String, String)]) -> Result<Command, String> {
     let settings = settings::get();
     let pi_path = resolve_native_pi(&settings)?;
     let plan = native_plan(Path::new(&pi_path), args, Some(Path::new(dir)), extra_env);
@@ -2285,7 +2285,7 @@ fn native_command(dir: &str, args: &[String], extra_env: &[(String, String)]) ->
     }
 }
 
-fn wsl_command(dir: &str, args: &[String], extra_env: &[(String, String)]) -> Result<Command, String> {
+pub(crate) fn wsl_command(dir: &str, args: &[String], extra_env: &[(String, String)]) -> Result<Command, String> {
     if !cfg!(windows) {
         return Err("WSL backend is only available on Windows.".to_string());
     }

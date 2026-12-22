@@ -36,6 +36,12 @@ fn rpc_loop() {
             std::thread::sleep(std::time::Duration::from_millis(ms));
         }
     }
+    if let Ok(raw) = std::env::var("PIWRIGHT_FAKE_EXIT") {
+        if let Ok(code) = raw.parse::<i32>() {
+            eprintln!("fake pi died");
+            std::process::exit(code);
+        }
+    }
     let session_file =
         std::env::var("PIWRIGHT_FAKE_SESSION").unwrap_or_else(|_| "fake-session.jsonl".to_string());
     let session_name = std::env::var("PIWRIGHT_FAKE_NAME").unwrap_or_else(|_| "Fake".to_string());
@@ -266,6 +272,15 @@ fn rpc_loop() {
                         emit(&json!({
                             "type": "message_update",
                             "assistantMessageEvent": { "type": "text_delta", "delta": "Auto Title" }
+                        }));
+                        emit(&json!({ "type": "agent_settled" }));
+                    }
+                    ("prompt", text) if text.starts_with("Write a git commit message") => {
+                        let delta = std::env::var("PIWRIGHT_FAKE_COMMIT")
+                            .unwrap_or_else(|_| "```\nfix: generated message\n```".to_string());
+                        emit(&json!({
+                            "type": "message_update",
+                            "assistantMessageEvent": { "type": "text_delta", "delta": delta }
                         }));
                         emit(&json!({ "type": "agent_settled" }));
                     }

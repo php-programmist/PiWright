@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-use crate::git::exec::{arg_str, body, error_of, fail, nested_repos, project_of, repo_arg, repo_cwd, repo_name, run_git, GIT_TIMEOUT, INVALID_BRANCH, INVALID_HASH, INVALID_REQUEST, LONG_TIMEOUT};
+use crate::git::exec::{arg_str, body, error_of, fail, nested_repos, project_of, repo_arg, repo_cwd, repo_name, run_git, GIT_TIMEOUT, INVALID_BRANCH, INVALID_HASH, INVALID_PROJECT, INVALID_REQUEST, LONG_TIMEOUT};
 use crate::git::ops::conflict_state;
 use crate::git::push::hash_regex;
 use crate::git::rebase::{has_parent, rebase_onto, rebase_reword, rebase_squash};
@@ -258,6 +258,15 @@ pub async fn git_checkout_rebase(id: u64, args: &[Value]) -> ServerFrame {
     body(id, json!({"ok": true, "error": null}))
 }
 
-pub async fn git_generate_message(id: u64) -> ServerFrame {
-    body(id, json!({"ok": false, "error": crate::git::exec::GENERATE_NOT_PORTED, "message": ""}))
+pub async fn git_generate_message(id: u64, args: &[Value]) -> ServerFrame {
+    let project = match project_of(args) {
+        Some(project) => project,
+        None => return fail(id, INVALID_PROJECT, json!({"message": ""})),
+    };
+    let repo = repo_arg(args, 1);
+    if let crate::git::exec::RepoArg::Bad(text) = &repo {
+        return fail(id, text, json!({"message": ""}));
+    }
+    let cwd = repo_cwd(&project, repo_name(&repo));
+    body(id, crate::git::message::generate(&project, &cwd).await)
 }

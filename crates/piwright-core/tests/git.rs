@@ -321,15 +321,97 @@ async fn ssh_git_failure_stderr_reaches_rpc_and_host_survives() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+static GEN_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct GenEnv;
+
+impl Drop for GenEnv {
+    fn drop(&mut self) {
+        std::env::remove_var("PIWRIGHT_PI_BIN");
+        std::env::remove_var("PIWRIGHT_FAKE_COMMIT");
+        std::env::remove_var("PIWRIGHT_FAKE_EXIT");
+    }
+}
+
+fn stage_file(dir: &Path, name: &str) {
+    std::fs::write(dir.join(name), "content\n").expect("write");
+    let out = std::process::Command::new("git")
+        .args(["add", name])
+        .current_dir(dir)
+        .output()
+        .expect("git add");
+    assert!(out.status.success(), "git add: {}", String::from_utf8_lossy(&out.stderr));
+}
+
 #[tokio::test]
-async fn generate_message_stays_not_ported() {
-    let dir = fresh_dir("ssh-gen");
+async fn generate_message_returns_cleaned_model_text() {
+    let _guard = GEN_LOCK.lock().await;
+    let _env = GenEnv;
+    std::env::set_var("PIWRIGHT_PI_BIN", env!("CARGO_BIN_EXE_pi_fake"));
+    let dir = fresh_dir("gen-ok");
+    init_repo(&dir);
+    stage_file(&dir, "a.txt");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let generated = invoke(&mut socket, 1, "git:generate-message", json!([project(&dir)])).await;
+    assert_eq!(generated, json!({ "ok": true, "error": null, "message": "fix: generated message" }));
+    drop_server(server).await;
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn generate_message_no_staged_changes() {
+    let _guard = GEN_LOCK.lock().await;
+    let _env = GenEnv;
+    std::env::set_var("PIWRIGHT_PI_BIN", env!("CARGO_BIN_EXE_pi_fake"));
+    let dir = fresh_dir("gen-empty");
     init_repo(&dir);
     let server = RpcServer::start().expect("start");
     let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
     next_frame(&mut socket).await;
     let generated = invoke(&mut socket, 1, "git:generate-message", json!([project(&dir)])).await;
-    assert_eq!(generated, json!({ "ok": false, "error": "Commit message generation is not ported", "message": "" }));
+    assert_eq!(generated, json!({ "ok": false, "error": "No staged changes", "message": "" }));
+    drop_server(server).await;
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn generate_message_reports_pi_exit() {
+    let _guard = GEN_LOCK.lock().await;
+    let _env = GenEnv;
+    std::env::set_var("PIWRIGHT_PI_BIN", env!("CARGO_BIN_EXE_pi_fake"));
+    std::env::set_var("PIWRIGHT_FAKE_EXIT", "3");
+    let dir = fresh_dir("gen-exit");
+    init_repo(&dir);
+    stage_file(&dir, "a.txt");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let generated = invoke(&mut socket, 1, "git:generate-message", json!([project(&dir)])).await;
+    assert_eq!(generated["ok"], json!(false));
+    let error = generated["error"].as_str().expect("error").to_string();
+    assert!(error.contains("pi exited (code 3)"), "error missing exit code: {error}");
+    assert!(error.contains("fake pi died"), "error missing stderr tail: {error}");
+    assert_eq!(generated["message"], json!(""));
+    drop_server(server).await;
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn generate_message_empty_model_reply() {
+    let _guard = GEN_LOCK.lock().await;
+    let _env = GenEnv;
+    std::env::set_var("PIWRIGHT_PI_BIN", env!("CARGO_BIN_EXE_pi_fake"));
+    std::env::set_var("PIWRIGHT_FAKE_COMMIT", "   ");
+    let dir = fresh_dir("gen-blank");
+    init_repo(&dir);
+    stage_file(&dir, "a.txt");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let generated = invoke(&mut socket, 1, "git:generate-message", json!([project(&dir)])).await;
+    assert_eq!(generated, json!({ "ok": false, "error": "Model returned an empty message", "message": "" }));
     drop_server(server).await;
     std::fs::remove_dir_all(&dir).ok();
 }

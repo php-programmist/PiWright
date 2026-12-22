@@ -21,13 +21,13 @@ pub const LONG_TIMEOUT: Duration = Duration::from_secs(120);
 pub const BINARY_PLACEHOLDER: &str = "(binary file)";
 pub const SSH_ERROR: &str = "SSH git is not ported";
 pub const INVALID_REQUEST: &str = "Invalid request";
+pub const INVALID_PROJECT: &str = "Invalid project";
 pub const INVALID_REPO: &str = "Invalid repository";
 pub const INVALID_BRANCH: &str = "Invalid branch name";
 pub const INVALID_TAG: &str = "Invalid tag name";
 pub const INVALID_HASH: &str = "Invalid commit hash";
 pub const INVALID_WORKTREE: &str = "Invalid worktree name";
 pub const NOT_A_REPO: &str = "Not a git repository";
-pub const GENERATE_NOT_PORTED: &str = "Commit message generation is not ported";
 pub const NO_WSL_DISTRO: &str = "No WSL distro available. Set it in settings.";
 
 #[derive(Clone)]

@@ -6,6 +6,7 @@ mod handlers_hist;
 mod handlers_repo;
 mod handlers_sync;
 mod handlers_worktree;
+mod message;
 mod parse;
 pub mod ops;
 pub mod push;
@@ -55,7 +56,7 @@ pub async fn invoke(frame: &ClientFrame) -> ServerFrame {
         "git:conflict-abort" => handlers_hist::git_conflict_abort(id, args).await,
         "git:rebase" => handlers_hist::git_rebase(id, args).await,
         "git:checkout-rebase" => handlers_hist::git_checkout_rebase(id, args).await,
-        "git:generate-message" => handlers_hist::git_generate_message(id).await,
+        "git:generate-message" => handlers_hist::git_generate_message(id, args).await,
         "worktree:create" => handlers_worktree::worktree_create(id, args).await,
         "worktree:remove" => handlers_worktree::worktree_remove(id, args).await,
         _ => ServerFrame::Result {
