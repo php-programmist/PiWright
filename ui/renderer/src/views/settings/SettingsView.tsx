@@ -327,7 +327,7 @@ function SettingsForm({ settings, project, onClose }: { settings: Settings; proj
             <NotificationsTab
               draft={draft}
               update={update}
-              gitlabSounds={draft.gitlabEnabled || Object.values(draft.projectAdvanced).some((override) => override.gitlabEnabled === true)}
+              gitlabSounds={draft.gitlabEnabled}
             />
           )}
           {tab === 'models' && <ModelsTab />}
