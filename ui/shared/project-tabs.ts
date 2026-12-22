@@ -1,5 +1,5 @@
-/** Вкладки проекта (файлы/диффы/MCP/навыки) — переживают перезапуск. Сессии и транскрипты
- *  не сохраняются: сессии не возобновляются при открытии проекта (решение юзера). */
+/** Вкладки проекта (файлы/диффы/MCP/навыки) — переживают перезапуск. Транскрипты не
+ *  сохраняются; из сессии сохраняется только файл последней активной вкладки чата. */
 import type { Settings } from './ipc-contracts'
 import { isValidGitRepoRel } from './git-repos'
 
@@ -33,6 +33,7 @@ export interface ProjectTabsSnapshot {
   tabs: SavedProjectTab[]
   /** Индекс активной вкладки в tabs. */
   activeIndex?: number
+  activeSessionFile?: string
 }
 
 export const PROJECT_TABS_MAX = 32
@@ -98,6 +99,8 @@ export function mergeProjectTabs(value: unknown): Record<string, ProjectTabsSnap
     if (typeof activeIndex === 'number' && Number.isInteger(activeIndex) && activeIndex >= 0 && activeIndex < tabs.length) {
       snapshot.activeIndex = activeIndex
     }
+    const activeSessionFile = (raw as Record<string, unknown>)['activeSessionFile']
+    if (typeof activeSessionFile === 'string' && activeSessionFile.length > 0) snapshot.activeSessionFile = activeSessionFile
     out[key] = snapshot
   }
   return out

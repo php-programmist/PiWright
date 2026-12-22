@@ -224,6 +224,12 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       })
       return { active }
     })
+    const st = get()
+    const tabsStore = useTabsStore.getState()
+    const key = parentTabKey(status.project)
+    if (status.sessionFile !== null && st.activeHostId === null && tabsStore.activeProjectKey === key && tabsStore.pendingActiveSession[key] === status.sessionFile) {
+      get().setActive(status.hostId)
+    }
   },
 
   forgetHost: (hostId) => {
@@ -233,6 +239,15 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
       const active = state.active.filter((r) => r.hostId !== hostId)
       return { active, activeHostId: wasActive ? null : state.activeHostId }
     })
+    if (closedRow !== undefined && closedRow.sessionFile !== null) {
+      const tabsStore = useTabsStore.getState()
+      const key = parentTabKey(closedRow.project)
+      if (tabsStore.pendingActiveSession[key] === closedRow.sessionFile) {
+        const pendingActiveSession = { ...tabsStore.pendingActiveSession }
+        delete pendingActiveSession[key]
+        useTabsStore.setState({ pendingActiveSession })
+      }
+    }
     useTabsStore.getState().pruneMru()
     if (!wasActive || closedRow === undefined) return
     activateNextAfter(hostId, closedRow.project)
@@ -248,7 +263,10 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
 
   setActive: (hostId) => {
     set({ activeHostId: hostId })
-    if (hostId !== null) useTabsStore.getState().touchSession(hostId)
+    if (hostId !== null) {
+      useTabsStore.getState().touchSession(hostId)
+      useTabsStore.getState().rememberActiveSession(hostId)
+    }
   },
 
   toggleTelegram: (hostId) => {

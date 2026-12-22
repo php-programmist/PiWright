@@ -1,9 +1,9 @@
 /** Вкладки проектов в центре workspace: сессии (производные от активных), файлы, диффы,
- *  MCP, навыки, транскрипты. Сессии и транскрипты в settings не пишутся (сессии не
- *  возобновляются при открытии проекта), остальные — снимком в Settings.projectTabs. */
+ *  MCP, навыки, транскрипты. Транскрипты в settings не пишутся; из сессии — только файл
+ *  последней активной вкладки чата; остальные — снимком в Settings.projectTabs. */
 import { create } from 'zustand'
 import type { ProjectEntry, SessionSummary } from '../../../shared/ipc-contracts'
-import type { ProjectTabKind, SavedProjectTab } from '../../../shared/project-tabs'
+import type { ProjectTabKind, ProjectTabsSnapshot, SavedProjectTab } from '../../../shared/project-tabs'
 import { setProjectTabs } from '../../../shared/project-tabs'
 import { projectKey, projectForKey, useSessionsStore } from './sessions'
 import { advancedFlag } from '../../../shared/advanced'
@@ -129,6 +129,13 @@ export function parentTabKey(project: ProjectEntry): string {
   return projectKey(wt !== null ? { kind: project.kind, dir: wt.root } : project)
 }
 
+function withoutPending(pending: Record<string, string>, key: string): Record<string, string> {
+  if (pending[key] === undefined) return pending
+  const next = { ...pending }
+  delete next[key]
+  return next
+}
+
 let persistChain: Promise<void> = Promise.resolve()
 
 function persist(key: string, tabs: ProjectTab[], activeId: string | null): void {
@@ -154,8 +161,13 @@ function persist(key: string, tabs: ProjectTab[], activeId: string | null): void
           return savedTab
         })
       const index = saved.findIndex((t) => tabId(t) === activeId)
-      const snapshot = index >= 0 ? { tabs: saved, activeIndex: index } : { tabs: saved }
-      const next = await window.piwright.setSettings(setProjectTabs(settings, key, saved.length > 0 ? snapshot : null))
+      const snapshot: ProjectTabsSnapshot = index >= 0 ? { tabs: saved, activeIndex: index } : { tabs: saved }
+      if (index < 0) {
+        const st = useSessionsStore.getState()
+        const row = st.activeHostId !== null ? st.active.find((r) => r.hostId === st.activeHostId && parentTabKey(r.project) === key) : undefined
+        if (row !== undefined && row.sessionFile !== null) snapshot.activeSessionFile = row.sessionFile
+      }
+      const next = await window.piwright.setSettings(setProjectTabs(settings, key, saved.length > 0 || snapshot.activeSessionFile !== undefined ? snapshot : null))
       useSessionsStore.getState().setSettings(next)
     })
     .catch(() => {})
@@ -178,10 +190,12 @@ function firstSessionHost(key: string): string | null {
 interface TabsState {
   activeProjectKey: string | null
   byProject: Record<string, ProjectTabs>
+  pendingActiveSession: Record<string, string>
   /** MRU открытых вкладок (сессии + вкладки проектов, все проекты, до MRU_LIMIT). В памяти. */
   mru: MruEntry[]
   /** Запомнить активацию сессии (hostId должен быть в sessions.active). */
   touchSession: (hostId: string) => void
+  rememberActiveSession: (hostId: string) => void
   /** Запомнить активацию вкладки проекта. */
   touchTab: (project: ProjectEntry, id: string) => void
   /** Убрать из MRU мёртвые записи (закрытые сессии/вкладки). */
@@ -211,6 +225,7 @@ interface TabsState {
 export const useTabsStore = create<TabsState>((set, get) => ({
   activeProjectKey: null,
   byProject: {},
+  pendingActiveSession: {},
   mru: [],
 
   touchSession: (hostId) => {
@@ -218,6 +233,33 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     if (row === undefined) return
     const entry: MruEntry = { kind: 'session', hostId, key: parentTabKey(row.project) }
     set((state) => ({ mru: [entry, ...state.mru.filter((e) => mruIdent(e) !== mruIdent(entry))].slice(0, MRU_LIMIT) }))
+  },
+
+  rememberActiveSession: (hostId) => {
+    const st = useSessionsStore.getState()
+    const row = st.active.find((r) => r.hostId === hostId)
+    if (row === undefined || row.sessionFile === null) return
+    const sessionFile = row.sessionFile
+    const key = parentTabKey(row.project)
+    if (get().pendingActiveSession[key] !== undefined) {
+      set((state) => ({ pendingActiveSession: withoutPending(state.pendingActiveSession, key) }))
+    }
+    const entry = get().byProject[key]
+    if (entry !== undefined) {
+      if (entry.activeId !== null) return
+      persist(key, entry.tabs, null)
+      return
+    }
+    persistChain = persistChain
+      .then(async () => {
+        const settingsNow = useSessionsStore.getState().settings
+        if (settingsNow === null) return
+        const current = settingsNow.projectTabs[key]
+        const snapshot: ProjectTabsSnapshot = current !== undefined ? { ...current, activeSessionFile: sessionFile } : { tabs: [], activeSessionFile: sessionFile }
+        const next = await window.piwright.setSettings(setProjectTabs(settingsNow, key, snapshot))
+        useSessionsStore.getState().setSettings(next)
+      })
+      .catch(() => {})
   },
 
   touchTab: (project, id) => {
@@ -249,6 +291,8 @@ export const useTabsStore = create<TabsState>((set, get) => ({
   setActiveProject: (key) => {
     if (get().activeProjectKey === key) return
     let entry: ProjectTabs = { tabs: [], activeId: null }
+    let restoreSession: string | undefined
+    let clearPending = false
     if (key !== null) {
       const existing = get().byProject[key]
       if (existing !== undefined) {
@@ -276,13 +320,20 @@ export const useTabsStore = create<TabsState>((set, get) => ({
           const savedActiveId = snap.activeIndex !== undefined && snap.activeIndex < restored.length ? tabId(restored[snap.activeIndex]) : null
           const tabs = kanbanOn ? restored : restored.filter((t) => t.kind !== 'kanban' && t.kind !== 'task')
           entry = { tabs, activeId: savedActiveId !== null && tabs.some((t) => tabId(t) === savedActiveId) ? savedActiveId : null }
+          if (snap.activeSessionFile !== undefined && entry.activeId === null) restoreSession = snap.activeSessionFile
+          else clearPending = true
         }
       }
     }
-    set((state) => ({
-      activeProjectKey: key,
-      byProject: key === null ? state.byProject : { ...state.byProject, [key]: entry }
-    }))
+    set((state) => {
+      const next: Partial<TabsState> = {
+        activeProjectKey: key,
+        byProject: key === null ? state.byProject : { ...state.byProject, [key]: entry }
+      }
+      if (key !== null && restoreSession !== undefined) next.pendingActiveSession = { ...state.pendingActiveSession, [key]: restoreSession }
+      else if (key !== null && clearPending && state.pendingActiveSession[key] !== undefined) next.pendingActiveSession = withoutPending(state.pendingActiveSession, key)
+      return next
+    })
     if (key !== null) {
       // Ленивая подгрузка проекта: история сессий + подъём отложенных восстановленных вкладок.
       useSessionsStore.getState().ensureHistory(key)
@@ -293,8 +344,17 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     }
     void persistLastProject(key)
     if (key !== null && (entry.activeId === null || entry.tabs.every((t) => tabId(t) !== entry.activeId))) {
-      const hostId = firstSessionHost(key)
-      if (hostId !== null) useSessionsStore.getState().setActive(hostId)
+      const pendingFile = get().pendingActiveSession[key]
+      if (pendingFile !== undefined) {
+        const match = useSessionsStore.getState().active.find((r) => parentTabKey(r.project) === key && r.sessionFile === pendingFile)
+        if (match !== undefined) {
+          set((state) => ({ pendingActiveSession: withoutPending(state.pendingActiveSession, key) }))
+          useSessionsStore.getState().setActive(match.hostId)
+        }
+      } else {
+        const hostId = firstSessionHost(key)
+        if (hostId !== null) useSessionsStore.getState().setActive(hostId)
+      }
     }
   },
 
@@ -322,7 +382,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     set((state) => {
       const entry = state.byProject[key] ?? { tabs: [], activeId: null }
       tabs = entry.tabs.some((t) => tabId(t) === id) ? entry.tabs : [...entry.tabs, full]
-      return { activeProjectKey: key, byProject: { ...state.byProject, [key]: { tabs, activeId: id } } }
+      return { activeProjectKey: key, byProject: { ...state.byProject, [key]: { tabs, activeId: id } }, pendingActiveSession: withoutPending(state.pendingActiveSession, key) }
     })
     persist(key, tabs!, id)
     get().touchTab(project, id)
@@ -336,7 +396,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     const key = parentTabKey(project)
     const entry = get().byProject[key]
     if (entry === undefined || entry.activeId === null) return
-    set((state) => ({ byProject: { ...state.byProject, [key]: { ...entry, activeId: null } } }))
+    set((state) => ({ byProject: { ...state.byProject, [key]: { ...entry, activeId: null } }, pendingActiveSession: withoutPending(state.pendingActiveSession, key) }))
     persist(key, entry.tabs, null)
   },
 
@@ -377,7 +437,7 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     const key = parentTabKey(project)
     const entry = get().byProject[key]
     if (entry === undefined || entry.tabs.every((t) => tabId(t) !== id)) return
-    set((state) => ({ byProject: { ...state.byProject, [key]: { ...entry, activeId: id } } }))
+    set((state) => ({ byProject: { ...state.byProject, [key]: { ...entry, activeId: id } }, pendingActiveSession: withoutPending(state.pendingActiveSession, key) }))
     persist(key, entry.tabs, id)
     get().touchTab(project, id)
   },
