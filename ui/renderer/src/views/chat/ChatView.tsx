@@ -85,11 +85,13 @@ function EntryViewBase({ entry, project, onAnswer, onEdit, onFork, onRewind }: {
       const speed = u.speed
       const ttft =
         speed?.ttftMs != null ? (speed.ttftMs < 1000 ? `${Math.round(speed.ttftMs)}ms` : `${(speed.ttftMs / 1000).toFixed(1)}s`) : null
+      const cacheHit = cacheHitOf(u.inputTokens, u.cacheReadTokens, u.cacheWriteTokens)
       const parts = [
         entry.durationMs !== null ? `⏱ ${formatCompactDuration(entry.durationMs)}` : null,
         `in ${u.inputTokens.toLocaleString('en-US')}`,
         `out ${u.outputTokens.toLocaleString('en-US')}`,
         u.contextTokens !== null ? `ctx ${u.contextTokens.toLocaleString('en-US')}` : null,
+        cacheHit !== null ? `cache ${cacheHit}%` : null,
         ttft !== null ? `TTFT ${ttft}` : null,
         speed?.tokensPerSecond != null ? `${Math.round(speed.tokensPerSecond)} tok/s` : null
       ].filter((p): p is string => p !== null)
