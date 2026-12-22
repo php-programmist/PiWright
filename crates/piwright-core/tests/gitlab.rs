@@ -779,4 +779,19 @@ async fn agent_rejects_unknown_action_and_bad_body() {
     let value = piwright_core::gitlab::agent::call(&project, &json!([])).await;
     assert_eq!(value, json!({"ok": false, "error": "Invalid request."}));
 }
+
+fn brace_balance(query: &str) -> (usize, usize) {
+    let open = query.matches('{').count();
+    let close = query.matches('}').count();
+    (open, close)
+}
+
+#[test]
+fn mr_pipelines_queries_have_balanced_braces() {
+    let single = parse::mr_pipelines_query("overseer/core", 431);
+    assert_eq!(brace_balance(&single), (9, 9), "single query: {single}");
+    let list = parse::merge_request_pipeline_query("overseer/core", &[1, 2]);
+    assert_eq!(brace_balance(&list), (9, 9), "list query: {list}");
+}
+
 }

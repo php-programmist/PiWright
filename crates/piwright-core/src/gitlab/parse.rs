@@ -535,7 +535,7 @@ pub fn merge_request_pipeline_query(project_path: &str, iids: &[i64]) -> String 
     let escaped = project_path.replace('\\', "\\\\").replace('"', "\\\"");
     let list: Vec<String> = iids.iter().map(|iid| format!("\"{iid}\"")).collect();
     format!(
-        "query {{ project(fullPath: \"{}\") {{ mergeRequests(iids: [{}]) {{ nodes {{ iid headPipeline {{ id status stages(first: 20) {{ nodes {{ name status jobs(first: 50) {{ nodes {{ name status }} }} }} }} }} }} }} }} }} }}",
+        "query {{ project(fullPath: \"{}\") {{ mergeRequests(iids: [{}]) {{ nodes {{ iid headPipeline {{ id status stages(first: 20) {{ nodes {{ name status jobs(first: 50) {{ nodes {{ name status }} }} }} }} }} }} }} }} }}",
         escaped,
         list.join(", ")
     )
