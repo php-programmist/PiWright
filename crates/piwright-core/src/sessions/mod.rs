@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -52,6 +52,7 @@ const STATE_ERROR: u8 = 6;
 const OUTBOUND_BUFFER: usize = 64;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 const MODELS_REFRESH_COMMAND: &str = "piwright-refresh-models";
+const SPEED_EMIT_INTERVAL: Duration = Duration::from_millis(400);
 
 type Sessions = Arc<Mutex<HashMap<String, Arc<Session>>>>;
 
@@ -74,6 +75,8 @@ struct Session {
     pending: Mutex<HashMap<u64, oneshot::Sender<Value>>>,
     dialogs: Mutex<HashMap<String, Value>>,
     turn_error: Mutex<Option<String>>,
+    turn_stats: Mutex<TurnStats>,
+    speed_run: Mutex<Option<SpeedRun>>,
     state: AtomicU8,
     own_prompt: AtomicBool,
     turn_ended: AtomicBool,
@@ -98,12 +101,54 @@ struct Meta {
     title_generated: bool,
     first_prompt_seen: bool,
     model: Option<String>,
+    context_window: u64,
     session_id: Option<String>,
     session_file: Option<String>,
     thinking_level: Option<String>,
     thinking_levels: Vec<String>,
     models: Vec<Value>,
     commands: Vec<Value>,
+}
+
+struct TurnStats {
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+    reasoning: Option<u64>,
+    last_context_tokens: Option<u64>,
+    ttft_total_ms: f64,
+    ttft_count: u64,
+    generation_ms: f64,
+    generation_output: u64,
+    message_start: Option<Instant>,
+    first_delta_at: Option<Instant>,
+}
+
+impl TurnStats {
+    fn fresh() -> Self {
+        Self {
+            input: 0,
+            output: 0,
+            cache_read: 0,
+            cache_write: 0,
+            reasoning: None,
+            last_context_tokens: None,
+            ttft_total_ms: 0.0,
+            ttft_count: 0,
+            generation_ms: 0.0,
+            generation_output: 0,
+            message_start: None,
+            first_delta_at: None,
+        }
+    }
+}
+
+struct SpeedRun {
+    kind: &'static str,
+    start: Instant,
+    chars: usize,
+    last_emit: Instant,
 }
 
 impl SessionHub {
@@ -274,7 +319,21 @@ impl SessionHub {
         }
         let (provider, model_id) = trimmed.split_once('/').unwrap_or((trimmed, trimmed));
         self.call(&entry, "set_model", Some(&json!({ "provider": provider, "modelId": model_id }))).await?;
-        entry.meta.lock().expect("meta lock").model = Some(trimmed.to_string());
+        {
+            let mut meta = entry.meta.lock().expect("meta lock");
+            meta.model = Some(trimmed.to_string());
+            let window = meta
+                .models
+                .iter()
+                .find(|model| {
+                    model.get("provider").and_then(Value::as_str) == Some(provider)
+                        && model.get("id").and_then(Value::as_str) == Some(model_id)
+                })
+                .and_then(|model| model.get("contextWindow").and_then(Value::as_u64));
+            if let Some(window) = window {
+                meta.context_window = window;
+            }
+        }
         self.emit_status(&entry).await;
         // pi clamps the level on a model switch (Electron applyModelKey) — restore the level remembered for the new model.
         let settings = settings::get();
@@ -571,6 +630,8 @@ impl SessionHub {
             pending: Mutex::new(HashMap::new()),
             dialogs: Mutex::new(HashMap::new()),
             turn_error: Mutex::new(None),
+            turn_stats: Mutex::new(TurnStats::fresh()),
+            speed_run: Mutex::new(None),
             state: AtomicU8::new(STATE_STARTING),
             own_prompt: AtomicBool::new(false),
             turn_ended: AtomicBool::new(false),
@@ -592,6 +653,7 @@ impl SessionHub {
                 title_generated: false,
                 first_prompt_seen: false,
                 model: None,
+                context_window: 0,
                 session_id: None,
                 session_file: session_file.map(str::to_string),
                 thinking_level: None,
@@ -808,6 +870,7 @@ impl SessionHub {
                 (Some(provider), Some(id)) => Some(format!("{provider}/{id}")),
                 _ => None,
             };
+            meta.context_window = model.get("contextWindow").and_then(Value::as_u64).unwrap_or(0);
             entry.image_input.store(model.get("imageInput").and_then(Value::as_bool).unwrap_or(false), Ordering::SeqCst);
         }
         if let Some(level) = data.get("thinkingLevel").and_then(Value::as_str) {
@@ -1167,6 +1230,9 @@ fn translate(
     kind: &str,
     plan_tx: &mpsc::UnboundedSender<plan::Msg>,
 ) {
+    if kind != "message_update" {
+        end_speed_run(entry, events);
+    }
     match kind {
         "agent_start" => {
             let external = !entry.own_prompt.swap(false, Ordering::SeqCst);
@@ -1224,30 +1290,12 @@ fn translate(
                 }),
             );
         }
-        "agent_end" | "agent_settled" => {
-            if entry.turn_ended.swap(true, Ordering::SeqCst) {
-                return;
-            }
-            entry.streaming.store(false, Ordering::SeqCst);
-            if std::env::var("PIWRIGHT_LOST_TURN_END").as_deref() == Ok("1") {
-                entry.state.store(STATE_IDLE, Ordering::SeqCst);
-                return;
-            }
-            let has_subagents = !entry.subagents.lock().expect("subagents").is_empty()
-                || !entry.workflows.lock().expect("workflows").is_empty();
-            if has_subagents {
-                entry.waiting_subagents.store(true, Ordering::SeqCst);
-                entry.state.store(STATE_WAITING, Ordering::SeqCst);
-                push_status(events, entry);
-                return;
-            }
-            if entry.subagent_tool_seen.load(Ordering::SeqCst) {
-                entry.state.store(STATE_WAITING, Ordering::SeqCst);
-                push_status(events, entry);
-                arm_session_grace(entry, events, plan_tx);
-                return;
-            }
-            finish_turn(entry, events, plan_tx);
+        "agent_end" => {
+            turn_end_signal(entry, events, plan_tx);
+        }
+        "agent_settled" => {
+            emit_turn_result(entry, events);
+            turn_end_signal(entry, events, plan_tx);
         }
         "subagents:created" | "subagents:started" => {
             subagent_activity(entry, events, plan_tx, "started", value.get("id").and_then(Value::as_str));
@@ -1264,20 +1312,42 @@ fn translate(
         "subagents:disposed" => {
             subagent_activity(entry, events, plan_tx, "disposed", None);
         }
+        "message_start" => {
+            if value.get("message").and_then(|message| message.get("role")).and_then(Value::as_str) == Some("assistant") {
+                let now = Instant::now();
+                let mut stats = entry.turn_stats.lock().expect("turn_stats lock");
+                stats.message_start = Some(now);
+                stats.first_delta_at = None;
+                drop(stats);
+                emit_event(events, &entry.host_id, json!({ "type": "assistant_message_start" }));
+            }
+        }
         "message_update" => {
             let Some(event) = value.get("assistantMessageEvent") else {
                 return;
             };
-            let delta = event.get("delta").and_then(Value::as_str).unwrap_or("");
-            match event.get("type").and_then(Value::as_str) {
-                Some("text_delta") => {
-                    emit_event(events, &entry.host_id, json!({ "type": "assistant_delta", "text": delta }));
-                }
-                Some("thinking_delta") => {
-                    emit_event(events, &entry.host_id, json!({ "type": "thought_delta", "text": delta }));
-                }
-                _ => {}
+            let Some(event_kind) = event.get("type").and_then(Value::as_str) else {
+                end_speed_run(entry, events);
+                return;
+            };
+            if event_kind.ends_with("_delta") {
+                mark_first_delta(entry);
             }
+            if event_kind != "text_delta" && event_kind != "thinking_delta" {
+                end_speed_run(entry, events);
+                return;
+            }
+            let Some(delta) = event.get("delta").and_then(Value::as_str) else {
+                return;
+            };
+            let speed_kind = if event_kind == "text_delta" { "text" } else { "thinking" };
+            let out = if speed_kind == "text" {
+                json!({ "type": "assistant_delta", "text": delta })
+            } else {
+                json!({ "type": "thought_delta", "text": delta })
+            };
+            emit_event(events, &entry.host_id, out);
+            feed_speed(entry, events, speed_kind, delta);
         }
         "queue_update" => {
             emit_event(
@@ -1319,17 +1389,229 @@ fn translate(
                     &entry.host_id,
                     json!({ "type": "user_message", "text": content_text(message.get("content")) }),
                 );
-            } else if role == Some("assistant") && message.get("stopReason").and_then(Value::as_str) == Some("error") {
-                let text = message
-                    .get("errorMessage")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Model request failed.")
-                    .to_string();
-                *entry.turn_error.lock().expect("turn_error lock") = Some(text);
+            } else if role == Some("assistant") {
+                let usage = message.get("usage").filter(|usage| usage.is_object());
+                let now = Instant::now();
+                let mut stats = entry.turn_stats.lock().expect("turn_stats lock");
+                if let Some(first) = stats.first_delta_at {
+                    stats.generation_ms += (now - first).as_secs_f64() * 1000.0;
+                    stats.generation_output += num_u64(usage.and_then(|usage| usage.get("output")));
+                }
+                stats.message_start = None;
+                stats.first_delta_at = None;
+                let mut context_emit: Option<u64> = None;
+                if let Some(usage) = usage {
+                    stats.input += num_u64(usage.get("input"));
+                    stats.output += num_u64(usage.get("output"));
+                    stats.cache_read += num_u64(usage.get("cacheRead"));
+                    stats.cache_write += num_u64(usage.get("cacheWrite"));
+                    if usage.get("reasoning").is_some_and(|value| !value.is_null()) {
+                        stats.reasoning = Some(stats.reasoning.unwrap_or(0) + num_u64(usage.get("reasoning")));
+                    }
+                    let total = num_u64(usage.get("totalTokens"));
+                    if total > 0 {
+                        stats.last_context_tokens = Some(total);
+                        context_emit = Some(total);
+                    }
+                }
+                drop(stats);
+                if let Some(total) = context_emit {
+                    let window = entry.meta.lock().expect("meta lock").context_window;
+                    if window > 0 {
+                        emit_event(events, &entry.host_id, json!({ "type": "context_usage", "used": total, "size": window }));
+                    }
+                }
+                if message.get("stopReason").and_then(Value::as_str) == Some("error") {
+                    let text = message
+                        .get("errorMessage")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Model request failed.")
+                        .to_string();
+                    *entry.turn_error.lock().expect("turn_error lock") = Some(text);
+                }
             }
+        }
+        "compaction_start" => {
+            emit_event(
+                events,
+                &entry.host_id,
+                json!({ "type": "compaction_start", "reason": value.get("reason").and_then(Value::as_str).unwrap_or("manual") }),
+            );
+        }
+        "compaction_end" => {
+            let result = value.get("result").filter(|result| result.is_object());
+            let after = num_u64(result.and_then(|result| result.get("estimatedTokensAfter")));
+            let tokens_after = (after > 0).then_some(after);
+            if let Some(after) = tokens_after {
+                entry.turn_stats.lock().expect("turn_stats lock").last_context_tokens = Some(after);
+                let window = entry.meta.lock().expect("meta lock").context_window;
+                if window > 0 {
+                    emit_event(events, &entry.host_id, json!({ "type": "context_usage", "used": after, "size": window }));
+                }
+            }
+            let tokens_before = num_u64(result.and_then(|result| result.get("tokensBefore")));
+            emit_event(
+                events,
+                &entry.host_id,
+                json!({
+                    "type": "compaction_end",
+                    "end": {
+                        "reason": value.get("reason").and_then(Value::as_str).unwrap_or("manual"),
+                        "tokensBefore": if tokens_before > 0 { json!(tokens_before) } else { Value::Null },
+                        "tokensAfter": tokens_after,
+                        "aborted": value.get("aborted").and_then(Value::as_bool).unwrap_or(false),
+                        "error": value.get("errorMessage").and_then(Value::as_str),
+                        "willRetry": value.get("willRetry").and_then(Value::as_bool).unwrap_or(false)
+                    }
+                }),
+            );
+        }
+        "auto_retry_start" => {
+            emit_event(
+                events,
+                &entry.host_id,
+                json!({
+                    "type": "retry_start",
+                    "retry": {
+                        "attempt": num_u64(value.get("attempt")),
+                        "maxAttempts": num_u64(value.get("maxAttempts")),
+                        "delayMs": num_u64(value.get("delayMs")),
+                        "errorMessage": value.get("errorMessage").and_then(Value::as_str).unwrap_or("Unknown error")
+                    }
+                }),
+            );
+        }
+        "auto_retry_end" => {
+            emit_event(
+                events,
+                &entry.host_id,
+                json!({
+                    "type": "retry_end",
+                    "end": {
+                        "success": value.get("success").and_then(Value::as_bool).unwrap_or(false),
+                        "attempt": num_u64(value.get("attempt")),
+                        "finalError": value.get("finalError").and_then(Value::as_str)
+                    }
+                }),
+            );
+        }
+        "extension_error" => {
+            emit_event(
+                events,
+                &entry.host_id,
+                json!({
+                    "type": "notify",
+                    "message": value.get("error").and_then(Value::as_str).unwrap_or("Extension error"),
+                    "isError": true
+                }),
+            );
         }
         _ => {}
     }
+}
+
+fn turn_end_signal(entry: &Arc<Session>, events: &broadcast::Sender<ServerFrame>, plan_tx: &mpsc::UnboundedSender<plan::Msg>) {
+    if entry.turn_ended.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    entry.streaming.store(false, Ordering::SeqCst);
+    if std::env::var("PIWRIGHT_LOST_TURN_END").as_deref() == Ok("1") {
+        entry.state.store(STATE_IDLE, Ordering::SeqCst);
+        return;
+    }
+    let has_subagents = !entry.subagents.lock().expect("subagents").is_empty()
+        || !entry.workflows.lock().expect("workflows").is_empty();
+    if has_subagents {
+        entry.waiting_subagents.store(true, Ordering::SeqCst);
+        entry.state.store(STATE_WAITING, Ordering::SeqCst);
+        push_status(events, entry);
+        return;
+    }
+    if entry.subagent_tool_seen.load(Ordering::SeqCst) {
+        entry.state.store(STATE_WAITING, Ordering::SeqCst);
+        push_status(events, entry);
+        arm_session_grace(entry, events, plan_tx);
+        return;
+    }
+    finish_turn(entry, events, plan_tx);
+}
+
+fn emit_turn_result(entry: &Arc<Session>, events: &broadcast::Sender<ServerFrame>) {
+    if entry.turn_error.lock().expect("turn_error lock").is_some() {
+        *entry.turn_stats.lock().expect("turn_stats lock") = TurnStats::fresh();
+        return;
+    }
+    let event = {
+        let stats = entry.turn_stats.lock().expect("turn_stats lock");
+        let tps = if stats.generation_ms > 0.0 && stats.generation_output > 0 {
+            Some(stats.generation_output as f64 * 1000.0 / stats.generation_ms)
+        } else {
+            None
+        };
+        let speed = if stats.ttft_count == 0 && tps.is_none() {
+            None
+        } else {
+            Some(json!({
+                "ttftMs": if stats.ttft_count > 0 { Some(stats.ttft_total_ms / stats.ttft_count as f64) } else { None },
+                "tokensPerSecond": tps
+            }))
+        };
+        json!({
+            "type": "turn_result",
+            "usage": {
+                "inputTokens": stats.input,
+                "outputTokens": stats.output,
+                "cacheReadTokens": stats.cache_read,
+                "cacheWriteTokens": stats.cache_write,
+                "reasoningTokens": stats.reasoning,
+                "contextTokens": stats.last_context_tokens,
+                "speed": speed
+            }
+        })
+    };
+    *entry.turn_stats.lock().expect("turn_stats lock") = TurnStats::fresh();
+    emit_event(events, &entry.host_id, event);
+}
+
+fn mark_first_delta(entry: &Session) {
+    let mut stats = entry.turn_stats.lock().expect("turn_stats lock");
+    let Some(start) = stats.message_start.filter(|_| stats.first_delta_at.is_none()) else {
+        return;
+    };
+    let now = Instant::now();
+    stats.first_delta_at = Some(now);
+    stats.ttft_total_ms += (now - start).as_secs_f64() * 1000.0;
+    stats.ttft_count += 1;
+}
+
+fn feed_speed(entry: &Session, events: &broadcast::Sender<ServerFrame>, kind: &'static str, delta: &str) {
+    let now = Instant::now();
+    let mut run = entry.speed_run.lock().expect("speed_run lock");
+    if run.as_ref().is_none_or(|current| current.kind != kind) {
+        if let Some(old) = run.replace(SpeedRun { kind, start: now, chars: 0, last_emit: now }) {
+            emit_event(events, &entry.host_id, json!({ "type": "stream_speed", "kind": old.kind, "tps": null }));
+        }
+    }
+    let current = run.as_mut().expect("run present after replace or keep");
+    current.chars += delta.chars().count();
+    let elapsed = now - current.start;
+    if elapsed < SPEED_EMIT_INTERVAL || now - current.last_emit < SPEED_EMIT_INTERVAL {
+        return;
+    }
+    current.last_emit = now;
+    let tps = (current.chars as f64 / 4.0) / elapsed.as_secs_f64();
+    emit_event(events, &entry.host_id, json!({ "type": "stream_speed", "kind": kind, "tps": tps }));
+}
+
+fn end_speed_run(entry: &Session, events: &broadcast::Sender<ServerFrame>) {
+    let old = entry.speed_run.lock().expect("speed_run lock").take();
+    if let Some(old) = old {
+        emit_event(events, &entry.host_id, json!({ "type": "stream_speed", "kind": old.kind, "tps": null }));
+    }
+}
+
+fn num_u64(value: Option<&Value>) -> u64 {
+    value.and_then(Value::as_u64).unwrap_or(0)
 }
 
 fn emit_event(events: &broadcast::Sender<ServerFrame>, host_id: &str, event: Value) {

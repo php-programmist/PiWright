@@ -165,6 +165,57 @@ fn rpc_loop() {
                         emit(&json!({ "type": "tool_execution_start", "toolCallId": "t4", "toolName": "bash", "args": {} }));
                         emit(&json!({ "type": "agent_end" }));
                     }
+                    ("prompt", "evt-usage") => {
+                        emit(&json!({ "type": "agent_start" }));
+                        emit(&json!({ "type": "message_start", "message": { "role": "assistant" } }));
+                        emit(&json!({ "type": "message_update", "assistantMessageEvent": { "type": "text_delta", "delta": "hello" } }));
+                        emit(&json!({
+                            "type": "message_end",
+                            "message": {
+                                "role": "assistant",
+                                "stopReason": "stop",
+                                "usage": { "input": 100, "output": 20, "cacheRead": 5, "cacheWrite": 2, "reasoning": 7, "totalTokens": 500 }
+                            }
+                        }));
+                        emit(&json!({ "type": "agent_end" }));
+                        emit(&json!({ "type": "agent_settled" }));
+                    }
+                    ("prompt", "evt-compact") => {
+                        emit(&json!({ "type": "compaction_start", "reason": "threshold" }));
+                        emit(&json!({
+                            "type": "compaction_end",
+                            "reason": "threshold",
+                            "result": { "tokensBefore": 900, "estimatedTokensAfter": 500 },
+                            "aborted": false,
+                            "willRetry": false
+                        }));
+                    }
+                    ("prompt", "evt-retry") => {
+                        emit(&json!({ "type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": 1500, "errorMessage": "boom" }));
+                        emit(&json!({ "type": "auto_retry_end", "success": true, "attempt": 2 }));
+                    }
+                    ("prompt", "evt-speed") => {
+                        emit(&json!({ "type": "agent_start" }));
+                        emit(&json!({ "type": "message_start", "message": { "role": "assistant" } }));
+                        emit(&json!({ "type": "message_update", "assistantMessageEvent": { "type": "thinking_delta", "delta": "a".repeat(600) } }));
+                        std::thread::sleep(std::time::Duration::from_millis(450));
+                        emit(&json!({ "type": "message_update", "assistantMessageEvent": { "type": "thinking_delta", "delta": "a".repeat(600) } }));
+                        emit(&json!({ "type": "agent_end" }));
+                    }
+                    ("prompt", "evt-ext-err") => {
+                        emit(&json!({ "type": "extension_error", "error": "bad ext" }));
+                    }
+                    ("prompt", "evt-turn-err") => {
+                        emit(&json!({ "type": "agent_start" }));
+                        emit(&json!({ "type": "message_start", "message": { "role": "assistant" } }));
+                        emit(&json!({ "type": "message_update", "assistantMessageEvent": { "type": "text_delta", "delta": "x" } }));
+                        emit(&json!({
+                            "type": "message_end",
+                            "message": { "role": "assistant", "stopReason": "error", "errorMessage": "kaboom" }
+                        }));
+                        emit(&json!({ "type": "agent_end" }));
+                        emit(&json!({ "type": "agent_settled" }));
+                    }
                     ("prompt", "emit-handoff") => {
                         emit(&json!({
                             "type": "entry_appended",
