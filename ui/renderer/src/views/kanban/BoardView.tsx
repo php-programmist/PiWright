@@ -1188,6 +1188,7 @@ function CardModal({
   return (
     <div className="board-card-overlay">
       <CardPanel
+        key={cardId}
         project={tab.project}
         board={board}
         cardId={cardId}
