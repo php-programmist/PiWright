@@ -9,6 +9,7 @@ pub mod deploy;
 pub(crate) mod extensions;
 pub mod files;
 pub mod notify;
+pub mod provider_extensions;
 pub mod git;
 pub mod gitlab;
 pub mod http_client;

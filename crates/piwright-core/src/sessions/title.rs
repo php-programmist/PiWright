@@ -33,13 +33,14 @@ pub(super) async fn generate_title(
     project: &Value,
     model: Option<&str>,
     message: &str,
+    extension_paths: &[String],
 ) -> Option<String> {
     if entry.closed.load(Ordering::SeqCst) {
         return None;
     }
     let dir = project.get("dir").and_then(Value::as_str)?;
     let kind = project.get("kind").and_then(Value::as_str).unwrap_or("native");
-    let args: Vec<String> = TITLE_ARGS.iter().map(|arg| (*arg).to_string()).collect();
+    let args = title_args(extension_paths);
     let mut command = match kind {
         "native" => native_command(dir, &args, &[]).ok()?,
         "wsl" => wsl_command(dir, &args, &[]).ok()?,
@@ -54,6 +55,17 @@ pub(super) async fn generate_title(
         .flatten();
     let _ = child.start_kill();
     title
+}
+
+/// `--no-extensions` глушит автозагрузку; пути провайдерных расширений приходят явным `-e`,
+/// иначе `set_model` не находит модель из пакета (xai-auth).
+fn title_args(extension_paths: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = TITLE_ARGS.iter().map(|arg| (*arg).to_string()).collect();
+    for path in extension_paths.iter().filter(|path| !path.is_empty()) {
+        args.push("-e".to_string());
+        args.push(path.clone());
+    }
+    args
 }
 
 async fn collect_title(

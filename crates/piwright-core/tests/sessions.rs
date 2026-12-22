@@ -995,8 +995,10 @@ async fn auto_session_rename_applies_generated_title() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let dir = fresh_dir("auto-rename");
     let user = fresh_dir("auto-rename-user");
+    let agent = fresh_dir("auto-rename-agent");
     set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
     std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    std::env::set_var("PIWRIGHT_RUST_AGENT_HOME", &agent);
     std::env::set_var("PIWRIGHT_FAKE_NAME", "");
     std::env::set_var("PIWRIGHT_FAKE_LOG", user.join("pi.log"));
     std::fs::write(user.join("settings.json"), json!({ "autoSessionRename": true }).to_string()).expect("seed settings");
@@ -1014,6 +1016,7 @@ async fn auto_session_rename_applies_generated_title() {
     assert!(log.contains("set_session_name"), "rename must reach pi: {log}");
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
     std::env::remove_var("PIWRIGHT_FAKE_NAME");
     std::env::remove_var("PIWRIGHT_FAKE_LOG");
     std::env::remove_var("PIWRIGHT_PI_BIN");
@@ -1021,6 +1024,51 @@ async fn auto_session_rename_applies_generated_title() {
     std::env::remove_var("PIWRIGHT_FAKE_SESSION");
     std::fs::remove_dir_all(&dir).ok();
     std::fs::remove_dir_all(&user).ok();
+    std::fs::remove_dir_all(&agent).ok();
+}
+
+#[tokio::test]
+async fn title_spawn_loads_provider_extensions() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("provext-title");
+    let user = fresh_dir("provext-title-user");
+    let agent = fresh_dir("provext-title-agent");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    std::env::set_var("PIWRIGHT_RUST_AGENT_HOME", &agent);
+    std::env::set_var("PIWRIGHT_FAKE_NAME", "");
+    std::env::set_var("PIWRIGHT_FAKE_LOG", user.join("pi.log"));
+    std::env::set_var("PIWRIGHT_FAKE_ARGV", user.join("pi-argv.log"));
+    std::fs::write(user.join("settings.json"), json!({ "autoSessionRename": true }).to_string()).expect("seed settings");
+    std::fs::create_dir_all(agent.join("extensions")).expect("extensions dir");
+    std::fs::write(agent.join("extensions").join("prov.ts"), "pi.registerProvider(\"prov\", {})\n").expect("prov");
+    std::fs::write(agent.join("extensions").join("plain.ts"), "export const note = 1\n").expect("plain");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "hello world foo bar", [], null])).await;
+    let (result, _events, statuses) = collect_frames(&mut socket, 2, 0, 1).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    assert_eq!(statuses[0]["title"], json!("Auto Title"));
+    let argv = std::fs::read_to_string(user.join("pi-argv.log")).expect("argv log");
+    let prov = agent.join("extensions").join("prov.ts").to_string_lossy().into_owned();
+    assert!(argv.contains(&prov), "title spawn must load provider extension: {argv}");
+    assert!(!argv.contains("plain.ts"), "non-provider extension must stay out: {argv}");
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
+    std::env::remove_var("PIWRIGHT_FAKE_NAME");
+    std::env::remove_var("PIWRIGHT_FAKE_LOG");
+    std::env::remove_var("PIWRIGHT_FAKE_ARGV");
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&user).ok();
+    std::fs::remove_dir_all(&agent).ok();
 }
 
 #[tokio::test]
@@ -1028,8 +1076,10 @@ async fn auto_session_rename_disabled_keeps_seed_title() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let dir = fresh_dir("auto-rename-off");
     let user = fresh_dir("auto-rename-off-user");
+    let agent = fresh_dir("auto-rename-off-agent");
     set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
     std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    std::env::set_var("PIWRIGHT_RUST_AGENT_HOME", &agent);
     std::env::set_var("PIWRIGHT_FAKE_NAME", "");
     std::env::set_var("PIWRIGHT_FAKE_LOG", user.join("pi.log"));
     let server = RpcServer::start().expect("start");
@@ -1050,6 +1100,7 @@ async fn auto_session_rename_disabled_keeps_seed_title() {
     assert!(!log.contains("set_session_name"), "no rename without the flag: {log}");
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
     std::env::remove_var("PIWRIGHT_FAKE_NAME");
     std::env::remove_var("PIWRIGHT_FAKE_LOG");
     std::env::remove_var("PIWRIGHT_PI_BIN");
@@ -1057,6 +1108,7 @@ async fn auto_session_rename_disabled_keeps_seed_title() {
     std::env::remove_var("PIWRIGHT_FAKE_SESSION");
     std::fs::remove_dir_all(&dir).ok();
     std::fs::remove_dir_all(&user).ok();
+    std::fs::remove_dir_all(&agent).ok();
 }
 
 #[tokio::test]

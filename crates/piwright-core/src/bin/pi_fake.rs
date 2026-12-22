@@ -3,6 +3,12 @@ use serde_json::{json, Value};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if let Ok(path) = std::env::var("PIWRIGHT_FAKE_ARGV") {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(file, "{}", args.join("\u{1}"));
+        }
+    }
     let rpc = args.iter().any(|arg| arg == "--rpc")
         || args.windows(2).any(|pair| pair[0] == "--mode" && pair[1] == "rpc");
     if rpc {

@@ -13,6 +13,7 @@ use crate::extensions;
 use crate::git::exec::{project_of, wsl_cwd_for, wsl_distro};
 use crate::gitlab;
 use crate::notify;
+use crate::provider_extensions;
 use crate::secrets;
 use crate::pi::native::{
     native_spawn_command, path_dirs_from_env, posix_pi_candidates, resolve_local_pi, windows_pi_candidates,
@@ -443,7 +444,11 @@ impl SessionHub {
             meta.first_prompt_seen = true;
         }
         let model = entry.meta.lock().expect("meta lock").model.clone();
-        let Some(title) = title::generate_title(entry, &entry.project, model.as_deref(), text).await else {
+        let project_args = [entry.project.clone()];
+        let project = project_of(&project_args)
+            .unwrap_or_else(|| crate::git::exec::Project { kind: "native".into(), dir: String::new(), server_id: None });
+        let extension_paths = provider_extensions::list_provider_extensions(&project).await;
+        let Some(title) = title::generate_title(entry, &entry.project, model.as_deref(), text, &extension_paths).await else {
             return;
         };
         let apply = entry.meta.lock().expect("meta lock").session_name.is_none();
