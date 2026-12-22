@@ -41,8 +41,8 @@ pub(super) async fn generate_title(
     let kind = project.get("kind").and_then(Value::as_str).unwrap_or("native");
     let args: Vec<String> = TITLE_ARGS.iter().map(|arg| (*arg).to_string()).collect();
     let mut command = match kind {
-        "native" => native_command(dir, &args).ok()?,
-        "wsl" => wsl_command(dir, &args).ok()?,
+        "native" => native_command(dir, &args, &[]).ok()?,
+        "wsl" => wsl_command(dir, &args, &[]).ok()?,
         _ => return None,
     };
     let mut child = command.spawn().ok()?;

@@ -78,6 +78,19 @@ fn gitlab_checkout_on(project: &Project) -> bool {
     advanced_flag(&settings, project, "gitlabEnabled") && advanced_flag(&settings, project, "gitlabCheckoutDiff")
 }
 
+pub fn agent_merge_env(project: &Value) -> Vec<(String, String)> {
+    merge_env(&crate::settings::get(), project)
+}
+
+fn merge_env(settings: &Value, project: &Value) -> Vec<(String, String)> {
+    if !crate::settings::advanced_flag(settings, project, "gitlabEnabled")
+        || !crate::settings::advanced_flag(settings, project, "gitlabAgentMerge")
+    {
+        return Vec::new();
+    }
+    vec![("PIWRIGHT_GITLAB_AGENT_MERGE".to_string(), "1".to_string())]
+}
+
 pub async fn invoke(frame: &ClientFrame, shell: ShellSlot) -> ServerFrame {
     let id = frame.id;
     let args = &frame.args;
@@ -102,5 +115,59 @@ pub async fn invoke(frame: &ClientFrame, shell: ShellSlot) -> ServerFrame {
         Some("ci-trigger") => ci::trigger(id, args).await,
         Some("ci-artifacts") => ci::artifacts(id, args, shell).await,
         _ => fail(id, "not_ported", serde_json::json!({})),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_env;
+    use crate::settings::project_key;
+    use serde_json::{json, Value};
+
+    fn project(kind: &str, dir: &str) -> Value {
+        json!({ "kind": kind, "dir": dir })
+    }
+
+    #[test]
+    fn merge_env_needs_both_flags() {
+        let entry = project("native", "D:/proj");
+        assert_eq!(
+            merge_env(&json!({ "gitlabEnabled": true, "gitlabAgentMerge": true }), &entry),
+            vec![("PIWRIGHT_GITLAB_AGENT_MERGE".to_string(), "1".to_string())]
+        );
+        assert!(merge_env(&json!({ "gitlabEnabled": true }), &entry).is_empty());
+        assert!(merge_env(&json!({}), &entry).is_empty());
+    }
+
+    #[test]
+    fn merge_env_honors_project_override() {
+        let entry = project("native", "D:/proj");
+        let key = project_key("native", "D:/proj");
+        let on = json!({ "projectAdvanced": { key.clone(): { "gitlabEnabled": true, "gitlabAgentMerge": true } } });
+        assert_eq!(
+            merge_env(&on, &entry),
+            vec![("PIWRIGHT_GITLAB_AGENT_MERGE".to_string(), "1".to_string())]
+        );
+
+        let settings = json!({
+            "gitlabEnabled": true,
+            "gitlabAgentMerge": true,
+            "projectAdvanced": { key: { "gitlabAgentMerge": false } }
+        });
+        assert!(merge_env(&settings, &entry).is_empty());
+    }
+
+    #[test]
+    fn merge_env_uses_global_only_for_ssh() {
+        let entry = project("ssh", "/srv/proj");
+        let key = project_key("ssh", "/srv/proj");
+        let override_on = json!({ "projectAdvanced": { key: { "gitlabEnabled": true, "gitlabAgentMerge": true } } });
+        assert!(merge_env(&override_on, &entry).is_empty());
+
+        let global = json!({ "gitlabEnabled": true, "gitlabAgentMerge": true });
+        assert_eq!(
+            merge_env(&global, &entry),
+            vec![("PIWRIGHT_GITLAB_AGENT_MERGE".to_string(), "1".to_string())]
+        );
     }
 }

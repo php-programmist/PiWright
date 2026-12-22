@@ -13,7 +13,7 @@ struct BundledExtension {
     files: &'static [(&'static str, &'static str)],
 }
 
-const BUNDLED_EXTENSIONS: [BundledExtension; 8] = [
+const BUNDLED_EXTENSIONS: [BundledExtension; 9] = [
     BundledExtension {
         name: "ask-question",
         version: "ask-question-1",
@@ -83,6 +83,15 @@ const BUNDLED_EXTENSIONS: [BundledExtension; 8] = [
             ("lib/root.ts", include_str!("../../../resources/kanban/lib/root.ts")),
             ("lib/store.ts", include_str!("../../../resources/kanban/lib/store.ts")),
             ("lib/tools.ts", include_str!("../../../resources/kanban/lib/tools.ts")),
+        ],
+    },
+    BundledExtension {
+        name: "gitlab",
+        version: "gitlab-1",
+        flag: Some("gitlabEnabled"),
+        files: &[
+            ("index.ts", include_str!("../../../resources/gitlab/index.ts")),
+            ("catalog.ts", include_str!("../../../resources/gitlab/catalog.ts")),
         ],
     },
 ];
@@ -267,7 +276,12 @@ mod tests {
             vec!["ask-question", "session-tools", "telegram-notify", "models-refresh", "subagent-bridge"]
         );
 
-        let all = json!({ "handoffEnabled": true, "loopsEnabled": true, "kanbanEnabled": true });
+        let all = json!({
+            "handoffEnabled": true,
+            "loopsEnabled": true,
+            "kanbanEnabled": true,
+            "gitlabEnabled": true
+        });
         assert_eq!(
             enabled_extensions(&all, &project).iter().map(|e| e.name).collect::<Vec<_>>(),
             vec![
@@ -278,7 +292,8 @@ mod tests {
                 "subagent-bridge",
                 "handoff",
                 "loop-stop",
-                "kanban"
+                "kanban",
+                "gitlab"
             ]
         );
 
@@ -293,9 +308,10 @@ mod tests {
         let dir = "D:/proj";
         let project = json!({ "kind": "native", "dir": dir });
         let key = crate::settings::project_key("native", dir);
-        let settings = json!({ "projectAdvanced": { key: { "kanbanEnabled": true } } });
+        let settings = json!({ "projectAdvanced": { key: { "kanbanEnabled": true, "gitlabEnabled": true } } });
         let names: Vec<&str> = enabled_extensions(&settings, &project).iter().map(|e| e.name).collect();
         assert!(names.contains(&"kanban"));
+        assert_eq!(names.last().copied(), Some("gitlab"));
     }
 
     #[test]

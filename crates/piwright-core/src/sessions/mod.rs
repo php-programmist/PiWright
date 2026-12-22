@@ -11,6 +11,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::extensions;
 use crate::git::exec::{wsl_cwd_for, wsl_distro};
+use crate::gitlab;
 use crate::notify;
 use crate::secrets;
 use crate::pi::native::{
@@ -639,9 +640,10 @@ impl SessionHub {
             args.push("--session".to_string());
             args.push(session_file.clone());
         }
+        let merge_env = gitlab::agent_merge_env(&project);
         let mut command = match kind {
-            "native" => native_command(dir, &args)?,
-            "wsl" => wsl_command(dir, &args)?,
+            "native" => native_command(dir, &args, &merge_env)?,
+            "wsl" => wsl_command(dir, &args, &merge_env)?,
             _ => return Err("SSH sessions are not ported".to_string()),
         };
         let mut child = command.spawn().map_err(|error| error.to_string())?;
@@ -1604,10 +1606,10 @@ fn resolve_native_pi(settings: &Value) -> Result<String, String> {
     .ok_or_else(|| "Could not find the pi executable on the host. Set it in settings.".to_string())
 }
 
-fn native_command(dir: &str, args: &[String]) -> Result<Command, String> {
+fn native_command(dir: &str, args: &[String], extra_env: &[(String, String)]) -> Result<Command, String> {
     let settings = settings::get();
     let pi_path = resolve_native_pi(&settings)?;
-    let plan = native_plan(Path::new(&pi_path), args, Some(Path::new(dir)), &[]);
+    let plan = native_plan(Path::new(&pi_path), args, Some(Path::new(dir)), extra_env);
     match plan {
         SpawnPath::Native {
             program,
@@ -1626,7 +1628,7 @@ fn native_command(dir: &str, args: &[String]) -> Result<Command, String> {
     }
 }
 
-fn wsl_command(dir: &str, args: &[String]) -> Result<Command, String> {
+fn wsl_command(dir: &str, args: &[String], extra_env: &[(String, String)]) -> Result<Command, String> {
     if !cfg!(windows) {
         return Err("WSL backend is only available on Windows.".to_string());
     }
@@ -1644,7 +1646,7 @@ fn wsl_command(dir: &str, args: &[String]) -> Result<Command, String> {
         })?,
     };
     let cwd = wsl_cwd_for(&distro, dir);
-    let plan = wsl_plan(&distro, &pi_path, args, cwd.as_deref(), None);
+    let plan = wsl_plan(&distro, &pi_path, args, cwd.as_deref(), (!extra_env.is_empty()).then_some(extra_env));
     match plan {
         SpawnPath::Wsl { program, args } => {
             let mut command = Command::new(program);
