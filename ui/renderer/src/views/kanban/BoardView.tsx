@@ -848,6 +848,7 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
           apply={apply}
           onError={setError}
           onClose={() => setModalCardId(null)}
+          onOpenCard={(id) => setModalCardId(id)}
         />
       )}
       {workflowOpen && (
@@ -1174,6 +1175,7 @@ function CardModal({
   apply,
   onError,
   onClose,
+  onOpenCard,
 }: {
   tab: ProjectTab
   board: KanbanBoard
@@ -1181,6 +1183,7 @@ function CardModal({
   apply: (result: KanbanMutationResult) => void
   onError: (message: string) => void
   onClose: () => void
+  onOpenCard: (cardId: string) => void
 }): React.JSX.Element {
   return (
     <div className="board-card-overlay">
@@ -1192,6 +1195,7 @@ function CardModal({
         onError={onError}
         onRequestClose={onClose}
         onDeleted={onClose}
+        onOpenCard={onOpenCard}
         onOpenInTab={(nextTitle) => {
           const stored = board.cards.find((item) => item.id === cardId)?.title ?? ''
           const label = nextTitle.trim().length > 0 ? nextTitle.trim() : stored

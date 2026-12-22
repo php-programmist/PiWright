@@ -936,6 +936,20 @@ export interface KanbanChecklistInput {
   rev?: number
 }
 
+export type { KanbanBlockRef } from './kanban'
+
+/** Card blocks list mutation (the UI only adds targets from the current board; cross-repo goes through the agent tool). */
+export interface KanbanBlocksInput {
+  cardId: string
+  op: 'add' | 'remove'
+  /** add: target cards; board — name or id of another board in the same repo. */
+  targets?: { cardId: string; board?: string }[]
+  /** remove: id of the x-xxxxxxxx entry. */
+  itemId?: string
+  /** rev снимка UI; не совпадает с доской на диске → ошибка «обнови доску». */
+  rev?: number
+}
+
 /** base64 → `.piwright/kanban/attachments/`; path — относительный путь внутри `.piwright/kanban`. */
 export interface KanbanAttachmentResult extends GitOpResult {
   name: string
@@ -1656,6 +1670,7 @@ export interface PiWrightApi {
   kanbanCommentUpdate(project: ProjectEntry, boardId: string, input: KanbanCommentUpdateInput): Promise<KanbanMutationResult>
   kanbanCommentDelete(project: ProjectEntry, boardId: string, cardId: string, commentId: string): Promise<KanbanMutationResult>
   kanbanChecklistUpdate(project: ProjectEntry, boardId: string, input: KanbanChecklistInput): Promise<KanbanMutationResult>
+  kanbanBlocksUpdate(project: ProjectEntry, boardId: string, input: KanbanBlocksInput): Promise<KanbanMutationResult>
   kanbanColumnCreate(project: ProjectEntry, boardId: string, name: string): Promise<KanbanMutationResult>
   kanbanColumnRename(project: ProjectEntry, boardId: string, columnId: string, name: string): Promise<KanbanMutationResult>
   kanbanColumnDelete(project: ProjectEntry, boardId: string, columnId: string): Promise<KanbanMutationResult>
@@ -1890,6 +1905,7 @@ export const KANBAN_CARD_COMMENT_CHANNEL = 'kanban:card-comment'
 export const KANBAN_COMMENT_UPDATE_CHANNEL = 'kanban:comment-update'
 export const KANBAN_COMMENT_DELETE_CHANNEL = 'kanban:comment-delete'
 export const KANBAN_CHECKLIST_UPDATE_CHANNEL = 'kanban:checklist-update'
+export const KANBAN_BLOCKS_UPDATE_CHANNEL = 'kanban:blocks-update'
 export const KANBAN_COLUMN_CREATE_CHANNEL = 'kanban:column-create'
 export const KANBAN_COLUMN_RENAME_CHANNEL = 'kanban:column-rename'
 export const KANBAN_COLUMN_DELETE_CHANNEL = 'kanban:column-delete'

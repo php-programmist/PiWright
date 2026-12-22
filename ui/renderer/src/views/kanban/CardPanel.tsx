@@ -78,6 +78,7 @@ export function CardPanel({
   onRequestClose,
   onDeleted,
   onOpenInTab,
+  onOpenCard,
 }: {
   project: ProjectEntry
   board: KanbanBoard
@@ -88,6 +89,7 @@ export function CardPanel({
   onDeleted: () => void
   /** Board modal only. Task tab omits this, so the expand button stays hidden. */
   onOpenInTab?: (title: string) => void
+  onOpenCard?: (cardId: string) => void
 }): React.JSX.Element {
   const t = useT()
   const lang = useLang()
@@ -101,6 +103,8 @@ export function CardPanel({
   const [checklistDraft, setChecklistDraft] = useState('')
   const [editingItemId, setEditingItemId] = useState<string | null>(null)
   const [editItemText, setEditItemText] = useState('')
+  const [blocksDraft, setBlocksDraft] = useState('')
+  const [blocksError, setBlocksError] = useState<string | null>(null)
   const [pendingImages, setPendingImages] = useState<{ name: string; path: string }[]>([])
   const [lightbox, setLightbox] = useState<string | null>(null)
   const lightboxRef = useRef<string | null>(null)
@@ -358,6 +362,37 @@ export function CardPanel({
     checklistOp('update', { itemId, text })
   }
 
+  const blocksOp = (
+    op: 'add' | 'remove',
+    payload: { targets?: { cardId: string; board?: string }[]; itemId?: string },
+  ): void => {
+    void runCardOp(async (board, card) =>
+      window.piwright.kanbanBlocksUpdate(project, board.id, {
+        cardId: card.id,
+        op,
+        ...payload,
+        rev: board.rev,
+      }),
+    ).then((result) => {
+      if (result !== null) apply(result)
+    })
+  }
+
+  const addBlockTarget = (): void => {
+    const query = blocksDraft.trim()
+    if (query.length === 0) return
+    const byId = board.cards.find((item) => item.id === query)
+    const byTitle = byId === undefined ? board.cards.filter((item) => item.title.toLowerCase() === query.toLowerCase()) : []
+    const target = byId ?? (byTitle.length === 1 ? byTitle[0] : undefined)
+    if (target === undefined) {
+      setBlocksError(byTitle.length > 1 ? t('Ambiguous title') : t('Task not found'))
+      return
+    }
+    setBlocksDraft('')
+    setBlocksError(null)
+    blocksOp('add', { targets: [{ cardId: target.id }] })
+  }
+
   const removeCard = async (): Promise<void> => {
     const ok = await confirmDialog({
       message: t('Delete card "{title}"?', { title: card.title }),
@@ -477,6 +512,75 @@ export function CardPanel({
                 if (e.key === 'Enter') addChecklistItems()
               }}
             />
+          </div>
+          <div className="board-blocks-section">
+            <span className="board-section-label">
+              {t('Blocks')}{' '}
+              {(card.blocks?.length ?? 0) > 0 && <span className="board-section-count">({card.blocks!.length})</span>}
+            </span>
+            <div className="board-blocks-list">
+              {card.blocks?.map((item) => {
+                const project = item.project
+                const external = project !== undefined
+                const sameBoard = !external && item.boardId === undefined
+                const liveTitle = sameBoard ? board.cards.find((c) => c.id === item.cardId)?.title ?? item.title : item.title
+                const projectBase = external ? project.split(/[\\/]+/).filter(Boolean).pop() ?? project : ''
+                const openable = sameBoard && onOpenCard !== undefined
+                return (
+                  <div key={item.id} className={external ? 'board-block-item external' : 'board-block-item'}>
+                    {external && (
+                      <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+                        <path
+                          d="M6.5 2.5H2.5v11h11v-4M9.5 1.5h5v5M14.5 1.5 7.5 8.5"
+                          stroke="currentColor"
+                          strokeWidth="1.3"
+                          fill="none"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      </svg>
+                    )}
+                    <span
+                      className={openable ? 'board-block-text clickable' : 'board-block-text'}
+                      title={openable ? t('Open card') : undefined}
+                      onClick={openable ? () => onOpenCard(item.cardId) : undefined}
+                    >
+                      {liveTitle}
+                    </span>
+                    {external && (
+                      <span className="board-block-project" title={project}>
+                        {projectBase}
+                      </span>
+                    )}
+                    {!external && item.boardId !== undefined && (
+                      <span className="board-block-project" title={t('Other board')}>
+                        {item.boardId}
+                      </span>
+                    )}
+                    <button
+                      className="board-checklist-remove"
+                      title={t('Delete')}
+                      onClick={() => blocksOp('remove', { itemId: item.id })}
+                    >
+                      ×
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+            <input
+              className="board-block-add"
+              placeholder={t('Block a task by id or title')}
+              value={blocksDraft}
+              onChange={(e) => {
+                setBlocksDraft(e.target.value)
+                setBlocksError(null)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') addBlockTarget()
+              }}
+            />
+            {blocksError !== null && <div className="board-blocks-error">{blocksError}</div>}
           </div>
           {(card.qa?.length ?? 0) > 0 && (
             <div className="board-qa-section">
