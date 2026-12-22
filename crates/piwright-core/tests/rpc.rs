@@ -962,6 +962,124 @@ async fn sessions_history_invalid_and_non_native_projects_return_empty() {
 }
 
 #[tokio::test]
+async fn sessions_transcript_replays_closed_session() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let home = fresh_dir("sessions-transcript");
+    std::env::set_var("PIWRIGHT_RUST_AGENT_HOME", &home);
+    let sessions = home.join("sessions");
+    let dir_a = "--D--Proj-A--";
+    let dir_b = "--D--Proj-B--";
+    let body = [
+        json!({"type":"session","id":"s1","cwd":"D:\\Proj-A"}),
+        json!({"type":"message","message":{"role":"user","content":[{"type":"text","text":"do it"}],"timestamp":1000}}),
+        json!({"type":"message","message":{"role":"assistant","timestamp":51000,"durationMs":2000,"stopReason":"toolUse",
+            "usage":{"input":10,"output":12,"cacheRead":4,"cacheWrite":1,"totalTokens":44},
+            "content":[{"type":"thinking","thinking":"hmm"},{"type":"text","text":"ok"},{"type":"toolCall","id":"r1","name":"bash","arguments":{"command":"ls"}}]}}),
+        json!({"type":"message","message":{"role":"toolResult","toolCallId":"r1","toolName":"bash","content":[{"type":"text","text":"listed"}],
+            "isError":false,"timestamp":52000,"durationMs":1000,"details":{"patch":"--- a\n+++ b"}}}),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+    let path = write_history_session(&sessions, dir_a, "s1.jsonl", &body);
+    write_history_session(&sessions, dir_b, "other.jsonl", &body);
+
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+
+    let project = json!({ "kind": "native", "dir": "D:\\Proj-A" });
+    send_invoke_args(&mut socket, 1, "sessions:transcript", json!([project, path.to_string_lossy()])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["ok"], json!(true));
+    assert_eq!(result["value"]["ok"], json!(true));
+    assert!(result["value"]["error"].is_null());
+    let events = result["value"]["events"].as_array().expect("events");
+    let types: Vec<&str> = events.iter().map(|event| event["type"].as_str().unwrap()).collect();
+    assert_eq!(
+        types,
+        ["injected_user_message", "thought_delta", "assistant_delta", "tool_start", "tool_end", "turn_result"]
+    );
+    assert_eq!(events[0], json!({ "type": "injected_user_message", "text": "do it" }));
+    assert_eq!(events[3], json!({
+        "type": "tool_start",
+        "call": { "id": "r1", "name": "bash", "args": { "command": "ls" }, "parentToolCallId": null }
+    }));
+    assert_eq!(events[4], json!({
+        "type": "tool_end",
+        "call": { "id": "r1", "name": "bash", "args": {}, "parentToolCallId": null },
+        "result": { "text": "listed", "isError": false, "patch": "--- a\n+++ b" }
+    }));
+    // Форма turn_result — как в канонических replay_batch_* тестах (sessions.rs).
+    assert_eq!(events[5]["type"], json!("turn_result"));
+    assert_eq!(events[5]["usage"]["inputTokens"], json!(10));
+    assert_eq!(events[5]["usage"]["outputTokens"], json!(12));
+    assert_eq!(events[5]["usage"]["cacheReadTokens"], json!(4));
+    assert_eq!(events[5]["usage"]["cacheWriteTokens"], json!(1));
+    assert_eq!(events[5]["usage"]["reasoningTokens"], json!(null));
+    assert_eq!(events[5]["usage"]["contextTokens"], json!(44));
+    assert_eq!(events[5]["usage"]["speed"]["ttftMs"], json!(null));
+    assert_eq!(events[5]["usage"]["speed"]["tokensPerSecond"].as_f64(), Some(6.0));
+    assert_eq!(events[5]["durationMs"], json!(52000));
+
+    // Путь вне корня сессий, обход через .. и чужой каталог проекта — отказ.
+    let outside = home.join("outside.jsonl");
+    send_invoke_args(&mut socket, 2, "sessions:transcript", json!([project, outside.to_string_lossy()])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"], json!({ "ok": false, "error": "Path is outside the sessions directory", "events": [] }));
+    let traversal = sessions.join(dir_a).join("..").join("..").join("evil.jsonl");
+    send_invoke_args(&mut socket, 3, "sessions:transcript", json!([project, traversal.to_string_lossy()])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"]["error"], json!("Path is outside the sessions directory"));
+    assert_eq!(result["value"]["events"], json!([]));
+    let foreign = sessions.join(dir_b).join("other.jsonl");
+    send_invoke_args(&mut socket, 4, "sessions:transcript", json!([project, foreign.to_string_lossy()])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"]["error"], json!("Path is outside the sessions directory"));
+
+    // Битые аргументы — Invalid request.
+    for (id, args) in [
+        (5, json!([])),
+        (6, json!([project, 42])),
+        (7, json!([project, ""])),
+        (8, json!([{"kind": "ssh", "dir": "/home/proj", "serverId": "srv"}, path.to_string_lossy()])),
+        (9, json!([{"kind": "bogus", "dir": "D:\\Proj-A"}, path.to_string_lossy()])),
+    ] {
+        send_invoke_args(&mut socket, id, "sessions:transcript", args).await;
+        let result = next_frame(&mut socket).await;
+        assert_eq!(result["value"], json!({ "ok": false, "error": "Invalid request", "events": [] }), "case {id}");
+    }
+
+    std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
+    std::fs::remove_dir_all(&home).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn sessions_transcript_missing_root_reports_not_found() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let home = fresh_dir("sessions-transcript-missing");
+    std::env::set_var("PIWRIGHT_RUST_AGENT_HOME", &home);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    send_invoke_args(
+        &mut socket,
+        1,
+        "sessions:transcript",
+        json!([{ "kind": "native", "dir": "D:\\Proj-A" }, "C:\\anything.jsonl"]),
+    )
+    .await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"], json!({ "ok": false, "error": "Sessions directory not found", "events": [] }));
+    std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
+    std::fs::remove_dir_all(&home).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
 async fn settings_set_filters_open_session_tabs() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let dir = fresh_dir("tabs-sanitize");

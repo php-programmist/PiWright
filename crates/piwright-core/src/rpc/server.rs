@@ -20,6 +20,7 @@ use crate::notify;
 use crate::remote::{self, RemoteHub};
 use crate::secrets;
 use crate::sessions::history;
+use crate::sessions::transcript;
 use crate::sessions::SessionHub;
 use crate::settings;
 use crate::shell::ShellHost;
@@ -369,6 +370,29 @@ async fn invoke_frame(
         let project = frame.args.first().cloned().unwrap_or(Value::Null);
         let limit = history::parse_limit(frame.args.get(1));
         return value_result(frame.id, Value::Array(history::list_project_history(&project, limit)));
+    }
+    if frame.channel == "sessions:transcript" {
+        // Офлайн-реплей закрытой сессии: только валидация пути + чтение .jsonl, хаб не нужен.
+        let invalid = value_result(frame.id, json!({ "ok": false, "error": "Invalid request", "events": [] }));
+        let project = frame.args.first().cloned().unwrap_or(Value::Null);
+        // Сессии ssh/wsl в Rust-бэкенде нет — как в sessions:history, принимаем только native.
+        if !history::is_project_entry(&project) || project.get("kind").and_then(Value::as_str) != Some("native") {
+            return invalid;
+        }
+        let Some(session_path) = frame.args.get(1).and_then(Value::as_str).filter(|path| !path.is_empty()) else {
+            return invalid;
+        };
+        let cwd = project.get("dir").and_then(Value::as_str).unwrap_or("");
+        let Some(root) = crate::stats::session_roots().into_iter().next() else {
+            return value_result(frame.id, json!({ "ok": false, "error": "Sessions directory not found", "events": [] }));
+        };
+        if !root.is_dir() {
+            return value_result(frame.id, json!({ "ok": false, "error": "Sessions directory not found", "events": [] }));
+        }
+        return match transcript::check_session_path(&root, cwd, session_path) {
+            Err(error) => value_result(frame.id, json!({ "ok": false, "error": error, "events": [] })),
+            Ok(path) => value_result(frame.id, json!({ "ok": true, "error": null, "events": transcript::read_session_transcript(&path) })),
+        };
     }
     if frame.channel == "sessions:activate-project" {
         if let Some(key) = frame.args.first().and_then(Value::as_str) {

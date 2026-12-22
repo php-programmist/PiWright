@@ -40,7 +40,7 @@ pub(crate) fn parse_limit(value: Option<&Value>) -> Option<usize> {
     usize::try_from(number as i64).ok()
 }
 
-fn is_project_entry(value: &Value) -> bool {
+pub(crate) fn is_project_entry(value: &Value) -> bool {
     let Some(entry) = value.as_object() else {
         return false;
     };
@@ -164,7 +164,7 @@ fn session_dir_name(cwd: &str) -> String {
     format!("--{}--", body.replace(['/', '\\', ':'], "-"))
 }
 
-fn is_project_session_dir(dir_name: &str, project_cwd: &str) -> bool {
+pub(crate) fn is_project_session_dir(dir_name: &str, project_cwd: &str) -> bool {
     let own = session_dir_name(project_cwd);
     let worktree_prefix = format!("{}-.pi-worktrees-", &own[..own.len() - 2]);
     dir_name == own || dir_name.starts_with(&worktree_prefix)
