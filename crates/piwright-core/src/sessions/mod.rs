@@ -835,6 +835,11 @@ impl SessionHub {
                     entry.meta.lock().expect("meta lock").models = models;
                 }
                 "get_available_thinking_levels" => self.apply_thinking_levels(entry, data),
+                "get_session_stats" => {
+                    if let Some(tokens) = decode_session_tokens(data) {
+                        emit_event(&self.events, &entry.host_id, json!({ "type": "session_stats", "tokens": tokens }));
+                    }
+                }
                 "get_commands" => {
                     let commands = data
                         .and_then(|data| data.get("commands"))
@@ -892,35 +897,7 @@ impl SessionHub {
     }
 
     async fn call(&self, entry: &Session, command: &str, args: Option<&Value>) -> Result<Value, String> {
-        let id = entry.next_id.fetch_add(1, Ordering::SeqCst) + 1;
-        let (tx, rx) = oneshot::channel();
-        entry.pending.lock().expect("pending lock").insert(id, tx);
-        let mut frame = json!({ "id": id, "type": command });
-        if let Some(Value::Object(extra)) = args {
-            if let Some(object) = frame.as_object_mut() {
-                for (key, value) in extra {
-                    object.insert(key.clone(), value.clone());
-                }
-            }
-        }
-        if entry.outbound.send(frame).await.is_err() {
-            entry.pending.lock().expect("pending lock").remove(&id);
-            return Err("pi writer is gone".to_string());
-        }
-        match rx.await {
-            Ok(response) => {
-                if response.get("success").and_then(Value::as_bool).unwrap_or(false) {
-                    Ok(response)
-                } else {
-                    Err(response
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("request failed")
-                        .to_string())
-                }
-            }
-            Err(_) => Err("pi stream closed".to_string()),
-        }
+        pi_call(entry, command, args).await
     }
 
     async fn replay(&self, entry: &Session) {
@@ -1746,6 +1723,71 @@ fn push_status(events: &broadcast::Sender<ServerFrame>, entry: &Session) {
     });
 }
 
+async fn pi_call(entry: &Session, command: &str, args: Option<&Value>) -> Result<Value, String> {
+    let id = entry.next_id.fetch_add(1, Ordering::SeqCst) + 1;
+    let (tx, rx) = oneshot::channel();
+    entry.pending.lock().expect("pending lock").insert(id, tx);
+    let mut frame = json!({ "id": id, "type": command });
+    if let Some(Value::Object(extra)) = args {
+        if let Some(object) = frame.as_object_mut() {
+            for (key, value) in extra {
+                object.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    if entry.outbound.send(frame).await.is_err() {
+        entry.pending.lock().expect("pending lock").remove(&id);
+        return Err("pi writer is gone".to_string());
+    }
+    match rx.await {
+        Ok(response) => {
+            if response.get("success").and_then(Value::as_bool).unwrap_or(false) {
+                Ok(response)
+            } else {
+                Err(response
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("request failed")
+                    .to_string())
+            }
+        }
+        Err(_) => Err("pi stream closed".to_string()),
+    }
+}
+
+// Порт `decodeSessionTokens` из Electron (handshake.ts): tokens обязателен и не массив,
+// каждое число — конечное, иначе 0.
+fn decode_session_tokens(data: Option<&Value>) -> Option<Value> {
+    let tokens = data?.get("tokens")?.as_object()?;
+    let number = |key: &str| match tokens.get(key) {
+        Some(value) if value.as_f64().is_some_and(|number| number.is_finite()) => value.clone(),
+        _ => json!(0),
+    };
+    Some(json!({
+        "input": number("input"),
+        "output": number("output"),
+        "cacheRead": number("cacheRead"),
+        "cacheWrite": number("cacheWrite")
+    }))
+}
+
+fn refresh_session_stats(entry: &Arc<Session>, events: &broadcast::Sender<ServerFrame>) {
+    if entry.closed.load(Ordering::SeqCst) {
+        return;
+    }
+    let entry = entry.clone();
+    let events = events.clone();
+    tokio::spawn(async move {
+        let Ok(response) = pi_call(&entry, "get_session_stats", None).await else {
+            return;
+        };
+        let Some(tokens) = decode_session_tokens(response.get("data")) else {
+            return;
+        };
+        emit_event(&events, &entry.host_id, json!({ "type": "session_stats", "tokens": tokens }));
+    });
+}
+
 fn subagent_activity(
     entry: &Arc<Session>,
     events: &broadcast::Sender<ServerFrame>,
@@ -1822,7 +1864,7 @@ fn arm_session_grace(
     });
 }
 
-fn finish_turn(entry: &Session, events: &broadcast::Sender<ServerFrame>, plan_tx: &mpsc::UnboundedSender<plan::Msg>) {
+fn finish_turn(entry: &Arc<Session>, events: &broadcast::Sender<ServerFrame>, plan_tx: &mpsc::UnboundedSender<plan::Msg>) {
     if entry.turn_finished.swap(true, Ordering::SeqCst) {
         return;
     }
@@ -1845,6 +1887,7 @@ fn finish_turn(entry: &Session, events: &broadcast::Sender<ServerFrame>, plan_tx
     };
     emit_event(events, &entry.host_id, event);
     push_status(events, entry);
+    refresh_session_stats(entry, events);
     let _ = plan_tx.send(plan::Msg::TurnEnd { host_id: entry.host_id.clone(), check });
     crate::notify::from_owner(
         &entry.host_id,

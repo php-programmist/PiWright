@@ -149,6 +149,10 @@ fn event_bodies(values: &[Value]) -> Vec<Value> {
     values.iter().map(|value| value["event"].clone()).collect()
 }
 
+fn turn_bodies(values: &[Value]) -> Vec<Value> {
+    event_bodies(values).into_iter().filter(|body| body["type"] != json!("session_stats")).collect()
+}
+
 fn read_tabs(user: &std::path::Path) -> Vec<Value> {
     let text = std::fs::read_to_string(user.join("settings.json")).unwrap_or_default();
     let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -176,10 +180,15 @@ async fn prompt_go_streams_turn_and_deltas() {
     let (created, _) = collect(&mut socket, 1, 0).await;
     assert_eq!(created["ok"], json!(true));
     let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let handshake = collect_events(&mut socket, 1).await;
+    assert_eq!(
+        handshake[0]["event"],
+        json!({ "type": "session_stats", "tokens": { "input": 1200, "output": 340, "cacheRead": 500, "cacheWrite": 12 } })
+    );
     send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "go", [], null])).await;
     let (result, events) = collect(&mut socket, 2, 4).await;
     assert_eq!(result["value"], json!({ "ok": true, "error": null }));
-    let events = event_bodies(&events);
+    let events = turn_bodies(&events);
     assert_eq!(events.len(), 4);
     assert_eq!(events[0], json!({ "type": "turn_start", "external": false }));
     assert_eq!(events[1], json!({ "type": "assistant_delta", "text": "pong" }));
@@ -202,21 +211,22 @@ async fn hold_then_steer_queues_and_abort_ends_turn() {
     send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
     let (created, _) = collect(&mut socket, 1, 0).await;
     let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let _ = collect_events(&mut socket, 1).await;
     send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "hold", [], null])).await;
     let (result, events) = collect(&mut socket, 2, 1).await;
     assert_eq!(result["value"]["ok"], json!(true));
-    assert_eq!(event_bodies(&events), vec![json!({ "type": "turn_start", "external": false })]);
+    assert_eq!(turn_bodies(&events), vec![json!({ "type": "turn_start", "external": false })]);
     send_invoke_args(&mut socket, 3, "session:prompt", json!([host, "steer-text", [], "steer"])).await;
     let (result, events) = collect(&mut socket, 3, 1).await;
     assert_eq!(result["value"]["ok"], json!(true));
     assert_eq!(
-        event_bodies(&events),
+        turn_bodies(&events),
         vec![json!({ "type": "queue_update", "steering": ["steer-text"], "followUp": [] })]
     );
     send_invoke_args(&mut socket, 4, "session:abort", json!([host])).await;
     let (result, events) = collect(&mut socket, 4, 1).await;
     assert_eq!(result["value"], json!({ "ok": true, "error": null }));
-    assert_eq!(event_bodies(&events), vec![json!({ "type": "turn_end" })]);
+    assert_eq!(turn_bodies(&events), vec![json!({ "type": "turn_end" })]);
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_PI_BIN");
     std::env::remove_var("PIWRIGHT_PI_ARGS");
@@ -234,10 +244,11 @@ async fn tool_update_and_end_reach_ui_events() {
     send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
     let (created, _) = collect(&mut socket, 1, 0).await;
     let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let _ = collect_events(&mut socket, 1).await;
     send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "again", [], null])).await;
     let (result, events) = collect(&mut socket, 2, 5).await;
     assert_eq!(result["value"], json!({ "ok": true, "error": null }));
-    let events = event_bodies(&events);
+    let events = turn_bodies(&events);
     assert_eq!(events[0]["type"], json!("turn_start"));
     assert_eq!(events[1], json!({
         "type": "tool_start",
@@ -387,12 +398,14 @@ async fn two_clients_receive_identical_pi_events() {
     send_invoke_args(&mut first, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
     let (created, _) = collect(&mut first, 1, 0).await;
     let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let _ = collect_events(&mut first, 1).await;
+    let _ = collect_events(&mut second, 1).await;
     send_invoke_args(&mut first, 2, "session:prompt", json!([host, "go", [], null])).await;
     let (result_first, events_first) = collect(&mut first, 2, 4).await;
     let events_second = collect_events(&mut second, 4).await;
     assert_eq!(result_first["value"], json!({ "ok": true, "error": null }));
     assert_eq!(events_first, events_second);
-    assert_eq!(event_bodies(&events_first).len(), 4);
+    assert_eq!(turn_bodies(&events_first).len(), 4);
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_PI_BIN");
     std::env::remove_var("PIWRIGHT_PI_ARGS");
@@ -1005,7 +1018,7 @@ async fn turn_boundary_status_streaming_then_ready() {
     send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "go", [], null])).await;
     let (result, events, statuses) = collect_frames(&mut socket, 2, 4, 2).await;
     assert_eq!(result["value"], json!({ "ok": true, "error": null }));
-    let bodies = event_bodies(&events);
+    let bodies = turn_bodies(&events);
     assert_eq!(bodies.len(), 4);
     assert_eq!(bodies[2], json!({ "type": "stream_speed", "kind": "text", "tps": null }));
     assert_eq!(bodies[3]["type"], json!("turn_end"));
@@ -1139,7 +1152,7 @@ async fn error_turn_status_and_recovery() {
     send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "err-turn", [], null])).await;
     let (result, events, statuses) = collect_frames(&mut socket, 2, 2, 1).await;
     assert_eq!(result["value"]["ok"], json!(true));
-    let bodies = event_bodies(&events);
+    let bodies = turn_bodies(&events);
     let turn_error = bodies
         .iter()
         .find(|event| event["type"] == json!("turn_error"))
@@ -1181,7 +1194,7 @@ async fn evt_usage_emits_context_usage_and_turn_result() {
     send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "evt-usage", [], null])).await;
     let (result, events) = collect(&mut socket, 2, 7).await;
     assert_eq!(result["value"], json!({ "ok": true, "error": null }));
-    let bodies = event_bodies(&events);
+    let bodies = turn_bodies(&events);
     assert_eq!(bodies.len(), 7);
     assert_eq!(bodies[0], json!({ "type": "turn_start", "external": false }));
     assert_eq!(bodies[1], json!({ "type": "assistant_message_start" }));
@@ -1225,7 +1238,7 @@ async fn evt_compact_emits_context_usage_before_compaction_end() {
     send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "evt-compact", [], null])).await;
     let (result, events) = collect(&mut socket, 2, 3).await;
     assert_eq!(result["value"], json!({ "ok": true, "error": null }));
-    let bodies = event_bodies(&events);
+    let bodies = turn_bodies(&events);
     assert_eq!(bodies.len(), 3);
     assert_eq!(bodies[0], json!({ "type": "compaction_start", "reason": "threshold" }));
     assert_eq!(bodies[1], json!({ "type": "context_usage", "used": 500, "size": 1000 }));
@@ -1255,7 +1268,7 @@ async fn evt_retry_emits_retry_start_and_end() {
     send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "evt-retry", [], null])).await;
     let (result, events) = collect(&mut socket, 2, 2).await;
     assert_eq!(result["value"], json!({ "ok": true, "error": null }));
-    let bodies = event_bodies(&events);
+    let bodies = turn_bodies(&events);
     assert_eq!(bodies.len(), 2);
     assert_eq!(bodies[0], json!({
         "type": "retry_start",
@@ -1287,7 +1300,7 @@ async fn evt_speed_emits_numeric_then_null_stream_speed() {
     send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "evt-speed", [], null])).await;
     let (result, events) = collect(&mut socket, 2, 7).await;
     assert_eq!(result["value"], json!({ "ok": true, "error": null }));
-    let bodies = event_bodies(&events);
+    let bodies = turn_bodies(&events);
     assert_eq!(bodies.len(), 7);
     assert_eq!(bodies[0]["type"], json!("turn_start"));
     assert_eq!(bodies[1]["type"], json!("assistant_message_start"));
@@ -1322,7 +1335,7 @@ async fn evt_extension_error_becomes_notify() {
     send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "evt-ext-err", [], null])).await;
     let (result, events) = collect(&mut socket, 2, 1).await;
     assert_eq!(result["value"], json!({ "ok": true, "error": null }));
-    assert_eq!(event_bodies(&events), vec![json!({ "type": "notify", "message": "bad ext", "isError": true })]);
+    assert_eq!(turn_bodies(&events), vec![json!({ "type": "notify", "message": "bad ext", "isError": true })]);
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_PI_BIN");
     std::env::remove_var("PIWRIGHT_PI_ARGS");
@@ -1345,7 +1358,7 @@ async fn evt_error_turn_has_no_turn_result() {
     send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "evt-turn-err", [], null])).await;
     let (result, events) = collect(&mut socket, 2, 6).await;
     assert_eq!(result["value"], json!({ "ok": true, "error": null }));
-    let bodies = event_bodies(&events);
+    let bodies = turn_bodies(&events);
     assert_eq!(bodies.len(), 6);
     let types: Vec<&str> = bodies.iter().map(|body| body["type"].as_str().expect("type")).collect();
     assert_eq!(types, vec!["turn_start", "assistant_message_start", "assistant_delta", "stream_speed", "turn_error", "turn_end"]);
@@ -1355,6 +1368,64 @@ async fn evt_error_turn_has_no_turn_result() {
     assert!(
         !bodies.iter().any(|body| body["type"] == json!("turn_result")),
         "error turn must not emit turn_result: {bodies:?}"
+    );
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn session_stats_arrives_at_handshake_before_prompt() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("stats-handshake");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    assert_eq!(created["ok"], json!(true));
+    let events = collect_events(&mut socket, 1).await;
+    assert_eq!(
+        events,
+        vec![json!({
+            "hostId": created["value"]["hostId"],
+            "event": { "type": "session_stats", "tokens": { "input": 1200, "output": 340, "cacheRead": 500, "cacheWrite": 12 } }
+        })]
+    );
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn session_stats_arrives_again_after_turn_end() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("stats-turn");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    assert_eq!(created["ok"], json!(true));
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "go", [], null])).await;
+    let (result, events) = collect(&mut socket, 2, 5).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    let bodies = event_bodies(&events);
+    let end = bodies
+        .iter()
+        .position(|body| body["type"] == json!("turn_end"))
+        .unwrap_or_else(|| panic!("no turn_end event in {bodies:?}"));
+    let tokens = json!({ "input": 1200, "output": 340, "cacheRead": 500, "cacheWrite": 12 });
+    assert_eq!(
+        bodies[end + 1..],
+        [json!({ "type": "session_stats", "tokens": tokens })][..],
+        "session_stats must follow turn_end: {bodies:?}"
     );
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_PI_BIN");

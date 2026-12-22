@@ -101,7 +101,7 @@ fn rpc_loop() {
             "get_session_stats" => respond(
                 &id,
                 command,
-                json!({ "tokens": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } }),
+                json!({ "tokens": { "input": 1200, "output": 340, "cacheRead": 500, "cacheWrite": 12 } }),
             ),
             "get_available_thinking_levels" => respond(&id, command, json!({ "levels": levels.clone() })),
             "set_model" => {
