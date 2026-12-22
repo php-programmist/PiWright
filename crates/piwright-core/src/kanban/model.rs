@@ -7,6 +7,7 @@ pub const TITLE_MAX: usize = 300;
 pub const DESCRIPTION_MAX: usize = 10000;
 pub const COMMENT_MAX: usize = 10000;
 pub const QA_MAX: usize = 2000;
+pub const QA_ENTRIES_MAX: usize = 100;
 pub const CHECKLIST_ITEM_MAX: usize = 500;
 pub const CHECKLIST_MAX: usize = 50;
 pub const ROLE_MAX: usize = 32;
@@ -669,6 +670,21 @@ pub fn apply_card_move(board: &mut Board, card_id: &str, target_column: &str, in
     if source_column != target_column {
         reindex_column(board, &source_column);
     }
+    Ok(())
+}
+
+pub fn apply_card_qa(board: &mut Board, card_id: &str, entries: &[QaEntry]) -> Result<(), String> {
+    let index = card_index(board, card_id)?;
+    if entries.is_empty() {
+        return Ok(());
+    }
+    let list = board.cards[index].qa.get_or_insert_with(Vec::new);
+    list.extend(entries.iter().cloned());
+    let len = list.len();
+    if len > QA_ENTRIES_MAX {
+        list.drain(..len - QA_ENTRIES_MAX);
+    }
+    board.cards[index].updated_at = now_iso();
     Ok(())
 }
 

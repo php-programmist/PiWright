@@ -9,13 +9,13 @@ use serde_json::{json, Value};
 use crate::git::exec::{body, fail, project_of, Project, INVALID_REQUEST};
 use crate::kanban::model::{
     apply_board_rename, apply_card_comment, apply_card_create, apply_card_delete, apply_card_move,
-    apply_card_update, apply_checklist_add, apply_checklist_remove, apply_checklist_toggle,
+    apply_card_qa, apply_card_update, apply_checklist_add, apply_checklist_remove, apply_checklist_toggle,
     apply_checklist_update, apply_column_cards_move, apply_column_clear, apply_column_create,
     apply_column_delete, apply_column_move, apply_column_rename, apply_comment_delete,
     apply_comment_update, apply_workflow_delete, apply_workflow_import, apply_workflow_set,
     board_json, create_default_board, is_valid_id, is_valid_image_path, parse_workflow_markdown,
-    sanitize_name, sanitize_text, serialize_workflow_markdown, Comment, CommitRef, SessionRef, Board,
-    COMMENT_MAX, ROLE_MAX,
+    sanitize_name, sanitize_text, serialize_workflow_markdown, Comment, CommitRef, QaEntry, SessionRef, Board,
+    COMMENT_MAX, QA_MAX, ROLE_MAX,
 };
 use crate::kanban::root::{boards_dir, kanban_root};
 use crate::kanban::store::{
@@ -262,6 +262,74 @@ fn themes_json(themes: &[Theme]) -> Value {
 
 fn shell_host(shell: &ShellSlot) -> Option<Arc<dyn ShellHost>> {
     shell.read().unwrap().clone()
+}
+
+pub async fn record_qa(project: &Project, session_id: &str, qa: Vec<(String, String)>) {
+    if session_id.is_empty() || qa.is_empty() {
+        return;
+    }
+    let root = match kanban_root(project).await {
+        Ok(root) => root,
+        Err(_) => return,
+    };
+    let dir = boards_dir(&root);
+    let at = model::now_iso();
+    let entries: Vec<QaEntry> = qa
+        .iter()
+        .filter_map(|(question, answer)| {
+            let q = sanitize_text(&Value::String(question.clone()), QA_MAX)?;
+            let a = sanitize_text(&Value::String(answer.clone()), QA_MAX)?;
+            Some(QaEntry {
+                id: model::new_id("q"),
+                question: q,
+                answer: a,
+                at: at.clone(),
+            })
+        })
+        .collect();
+    if entries.is_empty() {
+        return;
+    }
+    let read_dir = match std::fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(_) => return,
+    };
+    for entry in read_dir.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.ends_with(".json") || name.contains(".corrupt-") {
+            continue;
+        }
+        let board_id = name.strip_suffix(".json").unwrap_or(name.as_str());
+        if !is_valid_id(board_id, "b") {
+            continue;
+        }
+        let board = match read_board(&dir, board_id) {
+            Some(board) => board,
+            None => continue,
+        };
+        let card_ids: Vec<String> = board
+            .cards
+            .iter()
+            .filter(|card| {
+                card.sessions
+                    .as_ref()
+                    .map(|sessions| sessions.iter().any(|s| s.id == session_id))
+                    .unwrap_or(false)
+            })
+            .map(|card| card.id.clone())
+            .collect();
+        if card_ids.is_empty() {
+            continue;
+        }
+        let _ = cas_mutate(&dir, board_id, None, &|board| {
+            for card_id in &card_ids {
+                if let Err(error) = apply_card_qa(board, card_id, &entries) {
+                    return MutationOutcome::Fail(error);
+                }
+            }
+            MutationOutcome::Changed(board.clone())
+        });
+    }
 }
 
 pub async fn invoke(frame: &ClientFrame, shell: ShellSlot) -> ServerFrame {

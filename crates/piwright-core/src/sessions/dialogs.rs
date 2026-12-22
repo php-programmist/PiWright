@@ -122,6 +122,60 @@ pub fn decode_extension_ui(method: &str, payload: &Value) -> Option<Value> {
     }
 }
 
+pub fn decode_ask_qa_pairs(value: &str) -> Vec<(String, String)> {
+    let parsed: Value = match serde_json::from_str(value) {
+        Ok(v) => v,
+        Err(_) => return Vec::new(),
+    };
+    let obj = match parsed.as_object() {
+        Some(obj) => obj,
+        None => return Vec::new(),
+    };
+    let answers = match obj.get("answers").and_then(Value::as_array) {
+        Some(arr) => arr,
+        None => return Vec::new(),
+    };
+    let mut result = Vec::new();
+    for item in answers {
+        let record = match item.as_object() {
+            Some(r) => r,
+            None => continue,
+        };
+        let question = record.get("question").and_then(Value::as_str).map(|s| s.trim()).unwrap_or("");
+        if question.is_empty() {
+            continue;
+        }
+        if record.get("kind").and_then(Value::as_str) == Some("chat") {
+            continue;
+        }
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(selected) = record.get("selected").and_then(Value::as_array) {
+            for s in selected {
+                if let Some(text) = s.as_str() {
+                    if !text.trim().is_empty() {
+                        parts.push(text.to_string());
+                    }
+                }
+            }
+        }
+        if let Some(text) = record.get("answer").and_then(Value::as_str) {
+            if !text.trim().is_empty() {
+                parts.push(text.trim().to_string());
+            }
+        }
+        if let Some(text) = record.get("notes").and_then(Value::as_str) {
+            if !text.trim().is_empty() {
+                parts.push(format!("note: {}", text.trim()));
+            }
+        }
+        if parts.is_empty() {
+            continue;
+        }
+        result.push((question.to_string(), parts.join("; ")));
+    }
+    result
+}
+
 pub fn encode_dialog_answer(answer: &Value) -> Value {
     match answer.get("kind").and_then(Value::as_str) {
         Some("confirmed") => json!({
@@ -261,5 +315,73 @@ mod tests {
 
     fn base64_encode(value: &Value) -> String {
         base64::engine::general_purpose::STANDARD.encode(value.to_string())
+    }
+
+    #[test]
+    fn decode_ask_qa_pairs_option_answer() {
+        let value = json!({
+            "answers": [{ "questionIndex": 0, "question": "Q?", "kind": "option", "answer": "A" }],
+            "cancelled": false
+        });
+        let pairs = decode_ask_qa_pairs(&value.to_string());
+        assert_eq!(pairs, vec![("Q?".to_string(), "A".to_string())]);
+    }
+
+    #[test]
+    fn decode_ask_qa_pairs_multi_with_notes() {
+        let value = json!({
+            "answers": [{ "question": "Q?", "kind": "multi", "selected": ["A", "B"], "answer": "own", "notes": "note text" }]
+        });
+        let pairs = decode_ask_qa_pairs(&value.to_string());
+        assert_eq!(pairs, vec![("Q?".to_string(), "A; B; own; note: note text".to_string())]);
+    }
+
+    #[test]
+    fn decode_ask_qa_pairs_skips_chat_kind() {
+        let value = json!({
+            "answers": [{ "question": "Q?", "kind": "chat", "answer": "A" }]
+        });
+        assert!(decode_ask_qa_pairs(&value.to_string()).is_empty());
+    }
+
+    #[test]
+    fn decode_ask_qa_pairs_skips_empty_question() {
+        let value = json!({
+            "answers": [{ "question": "", "kind": "option", "answer": "A" }]
+        });
+        assert!(decode_ask_qa_pairs(&value.to_string()).is_empty());
+    }
+
+    #[test]
+    fn decode_ask_qa_pairs_bad_json() {
+        assert!(decode_ask_qa_pairs("not json").is_empty());
+    }
+
+    #[test]
+    fn decode_ask_qa_pairs_string_root() {
+        assert!(decode_ask_qa_pairs("\"hello\"").is_empty());
+    }
+
+    #[test]
+    fn decode_ask_qa_pairs_array_root() {
+        assert!(decode_ask_qa_pairs("[]").is_empty());
+    }
+
+    #[test]
+    fn decode_ask_qa_pairs_answers_not_array() {
+        assert!(decode_ask_qa_pairs("{\"answers\":\"nope\"}").is_empty());
+    }
+
+    #[test]
+    fn decode_ask_qa_pairs_null_and_number_items() {
+        assert!(decode_ask_qa_pairs("[null,42,{\"question\":\"\",\"kind\":\"option\"}]").is_empty());
+    }
+
+    #[test]
+    fn decode_ask_qa_pairs_no_parts() {
+        let value = json!({
+            "answers": [{ "question": "Q?", "kind": "option" }]
+        });
+        assert!(decode_ask_qa_pairs(&value.to_string()).is_empty());
     }
 }

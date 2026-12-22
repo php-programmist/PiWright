@@ -10,7 +10,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::extensions;
-use crate::git::exec::{wsl_cwd_for, wsl_distro};
+use crate::git::exec::{project_of, wsl_cwd_for, wsl_distro};
 use crate::gitlab;
 use crate::notify;
 use crate::secrets;
@@ -30,8 +30,8 @@ mod tabs;
 mod title;
 
 use dialogs::{
-    decode_extension_dialog, decode_extension_ui, encode_dialog_answer, telegram_text, DIALOG_EXPIRY_GRACE_MS,
-    is_telegram_title,
+    decode_ask_qa_pairs, decode_extension_dialog, decode_extension_ui, encode_dialog_answer, telegram_text,
+    DIALOG_EXPIRY_GRACE_MS, is_telegram_title,
 };
 
 const HANDSHAKE: [&str; 6] = [
@@ -463,15 +463,35 @@ impl SessionHub {
 
     pub async fn respond_dialog(&self, host_id: &str, id: &str, answer: &Value) -> Result<Value, String> {
         let entry = self.entry(host_id).await.ok_or_else(|| "unknown host".to_string())?;
-        let existed = entry.dialogs.lock().expect("dialogs lock").remove(id).is_some();
-        if !existed {
+        let removed = entry.dialogs.lock().expect("dialogs lock").remove(id);
+        if removed.is_none() {
             return Ok(json!({ "ok": false, "error": "dialog already answered or expired" }));
         }
+        let dialog = removed.expect("checked above");
+        let qa_pairs = if dialog.get("kind").and_then(Value::as_str) == Some("ask")
+            && answer.get("kind").and_then(Value::as_str) == Some("value")
+        {
+            decode_ask_qa_pairs(answer.get("value").and_then(Value::as_str).unwrap_or(""))
+        } else {
+            Vec::new()
+        };
         let mut frame = json!({ "type": "extension_ui_response", "id": id });
         let fields = encode_dialog_answer(answer);
         if let (Some(target), Some(extra)) = (frame.as_object_mut(), fields.as_object()) {
             for (key, value) in extra {
                 target.insert(key.clone(), value.clone());
+            }
+        }
+        if !qa_pairs.is_empty() {
+            let session_id = entry.meta.lock().expect("meta lock").session_id.clone();
+            if let Some(session_id) = session_id {
+                if !session_id.is_empty() {
+                    if let Some(project) = project_of(std::slice::from_ref(&entry.project)) {
+                        tokio::spawn(async move {
+                            crate::kanban::record_qa(&project, &session_id, qa_pairs).await;
+                        });
+                    }
+                }
             }
         }
         if entry.outbound.send(frame).await.is_err() {

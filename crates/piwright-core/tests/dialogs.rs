@@ -119,6 +119,15 @@ fn log_text(env: &Env) -> String {
     std::fs::read_to_string(env.dir.join("pi.log")).unwrap_or_default()
 }
 
+fn init_repo(dir: &std::path::Path) {
+    let out = std::process::Command::new("git").args(["init", "-b", "main"]).current_dir(dir).output().expect("git init");
+    assert!(out.status.success(), "git init failed: {}", String::from_utf8_lossy(&out.stderr));
+    let out = std::process::Command::new("git").args(["config", "user.email", "test@example.com"]).current_dir(dir).output().expect("git config");
+    assert!(out.status.success());
+    let out = std::process::Command::new("git").args(["config", "user.name", "test"]).current_dir(dir).output().expect("git config");
+    assert!(out.status.success());
+}
+
 async fn open_host(socket: &mut Socket, id: u64, env: &Env) -> String {
     let created = rpc(socket, id, "sessions:new", json!([{ "kind": "native", "dir": env.dir }])).await;
     assert_eq!(created["ok"], json!(true), "{created}");
@@ -344,6 +353,120 @@ async fn set_status_strips_ansi() {
     let status = event(&events, "extension_status");
     assert_eq!(status["key"], json!("k"));
     assert_eq!(status["text"], json!("red"));
+    drop(socket);
+    tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
+}
+
+#[tokio::test]
+async fn ask_answer_records_qa_into_linked_card() {
+    let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let env = Env::new("qa-record");
+    init_repo(&env.dir);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let project = json!({ "kind": "native", "dir": env.dir });
+
+    let created = rpc(&mut socket, 1, "kanban:board-create", json!([project.clone(), "Board"])).await;
+    assert_eq!(created["value"]["ok"], json!(true));
+    let board_id = created["value"]["board"]["id"].as_str().expect("board id").to_string();
+
+    let card_created = rpc(&mut socket, 2, "kanban:card-create", json!([project.clone(), board_id, { "title": "Card" }])).await;
+    assert_eq!(card_created["value"]["ok"], json!(true));
+    let card_id = card_created["value"]["board"]["cards"][0]["id"].as_str().expect("card id").to_string();
+
+    let commented = rpc(&mut socket, 3, "kanban:card-comment", json!([project.clone(), board_id, {
+        "cardId": card_id,
+        "text": "Session linked.",
+        "session": { "id": "fake", "title": "Fake" }
+    }])).await;
+    assert_eq!(commented["value"]["ok"], json!(true));
+
+    let host = open_host(&mut socket, 4, &env).await;
+    let (prompt, events) = prompt_collect(&mut socket, 5, &host, "dlg-ask").await;
+    assert_eq!(prompt["ok"], json!(true));
+    let open = event(&events, "dialog_open");
+    let dialog_id = open["id"].as_str().expect("dialog id").to_string();
+
+    let value = json!({
+        "answers": [{ "questionIndex": 0, "question": "Q?", "kind": "option", "answer": "A" }],
+        "cancelled": false
+    });
+    let answered = rpc(&mut socket, 6, "session:respond-dialog", json!([host, dialog_id, {
+        "kind": "value",
+        "value": value.to_string()
+    }])).await;
+    assert_eq!(answered["value"]["ok"], json!(true));
+
+    let mut qa_found = false;
+    for i in 7..17u64 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let fetched = rpc(&mut socket, i, "kanban:board-get", json!([project.clone(), board_id])).await;
+        if let Some(cards) = fetched["value"]["board"]["cards"].as_array() {
+            for card in cards {
+                if card["id"].as_str() == Some(card_id.as_str()) {
+                    if let Some(qa) = card["qa"].as_array() {
+                        if qa.len() == 1 {
+                            assert_eq!(qa[0]["question"], json!("Q?"));
+                            assert_eq!(qa[0]["answer"], json!("A"));
+                            assert!(qa[0]["id"].as_str().unwrap_or("").starts_with("q-"));
+                            qa_found = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if qa_found {
+            break;
+        }
+    }
+    assert!(qa_found, "qa not recorded after polling");
+    drop(socket);
+    tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
+}
+
+#[tokio::test]
+async fn ask_cancelled_answer_records_nothing() {
+    let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let env = Env::new("qa-cancel");
+    init_repo(&env.dir);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let project = json!({ "kind": "native", "dir": env.dir });
+
+    let created = rpc(&mut socket, 1, "kanban:board-create", json!([project.clone(), "Board"])).await;
+    assert_eq!(created["value"]["ok"], json!(true));
+    let board_id = created["value"]["board"]["id"].as_str().expect("board id").to_string();
+
+    let card_created = rpc(&mut socket, 2, "kanban:card-create", json!([project.clone(), board_id, { "title": "Card" }])).await;
+    assert_eq!(card_created["value"]["ok"], json!(true));
+    let card_id = card_created["value"]["board"]["cards"][0]["id"].as_str().expect("card id").to_string();
+
+    let commented = rpc(&mut socket, 3, "kanban:card-comment", json!([project.clone(), board_id, {
+        "cardId": card_id,
+        "text": "Session linked.",
+        "session": { "id": "fake", "title": "Fake" }
+    }])).await;
+    assert_eq!(commented["value"]["ok"], json!(true));
+
+    let host = open_host(&mut socket, 4, &env).await;
+    let (prompt, events) = prompt_collect(&mut socket, 5, &host, "dlg-ask").await;
+    assert_eq!(prompt["ok"], json!(true));
+    let open = event(&events, "dialog_open");
+    let dialog_id = open["id"].as_str().expect("dialog id").to_string();
+
+    let answered = rpc(&mut socket, 6, "session:respond-dialog", json!([host, dialog_id, {}])).await;
+    assert_eq!(answered["value"]["ok"], json!(true));
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let fetched = rpc(&mut socket, 7, "kanban:board-get", json!([project.clone(), board_id])).await;
+    if let Some(cards) = fetched["value"]["board"]["cards"].as_array() {
+        for card in cards {
+            if card["id"].as_str() == Some(card_id.as_str()) {
+                assert!(card.get("qa").is_none() || card["qa"].is_null(), "qa should be absent: {card}");
+            }
+        }
+    }
     drop(socket);
     tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
 }
