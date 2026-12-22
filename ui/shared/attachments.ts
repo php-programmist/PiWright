@@ -26,7 +26,7 @@ export function isImageFilePath(path: string): boolean {
   return path.includes('.') && imageMimeTypeForExtension(ext) !== null
 }
 
-/** Имя файла внутри `.pi/attachments/`: плоское, без разделителей пути; буквы/цифры Unicode
+/** Имя файла внутри `.piwright/attachments/`: плоское, без разделителей пути; буквы/цифры Unicode
  *  (кириллица и т.п.) сохраняются, прочие символы — в `_`. */
 export function sanitizeAttachmentName(name: string): string {
   const cleaned = name.replace(/[^\p{L}\p{N}._-]/gu, '_').replace(/^\.+/, '_').slice(0, 100)
@@ -34,15 +34,15 @@ export function sanitizeAttachmentName(name: string): string {
 }
 
 /** Ссылка в тексте промпта — pi читает файл своим инструментом (`@file` в RPC-режиме — текстом).
- *  Вложения всегда лежат в общей папке корня репо `<root>/.pi/attachments/`; сессия в worktree
+ *  Вложения всегда лежат в общей папке корня репо `<root>/.piwright/attachments/`; сессия в worktree
  *  (`<root>/.pi/worktrees/<name>`) имеет cwd внутри worktree — ref выходит на два уровня вверх. */
 export function attachmentRef(projectDir: string, name: string): string {
-  return splitWorktreeHostDir(projectDir) !== null ? `@../../.pi/attachments/${name}` : `@.pi/attachments/${name}`
+  return splitWorktreeHostDir(projectDir) !== null ? `@../../.piwright/attachments/${name}` : `@.piwright/attachments/${name}`
 }
 
 export type AttachmentSegment = { kind: 'text'; text: string } | { kind: 'ref'; ref: string; name: string }
 
-const ATTACHMENT_REF_RE = /@((?:\.\.\/)*\.pi\/attachments\/)([\p{L}\p{N}._-]+)/gu
+const ATTACHMENT_REF_RE = /@((?:\.\.\/)*\.piwright\/attachments\/)([\p{L}\p{N}._-]+)/gu
 
 /** Текст промпта → сегменты «текст / ref вложения» для рендера превью в чате. */
 export function splitAttachmentRefs(text: string): AttachmentSegment[] {

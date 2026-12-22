@@ -180,7 +180,7 @@ function AssistantMessage({ entry, project, onFork, onRewind }: { entry: TextEnt
 }
 
 /** Превью вложения-картинки в сообщении пользователя: грузится из общей папки корня репо
- *  (`<root>/.pi/attachments/`, у worktree-сессий — из корня, не из worktree); клик — Lightbox.
+ *  (`<root>/.piwright/attachments/`, у worktree-сессий — из корня, не из worktree); клик — Lightbox.
  *  Пока не загрузилось или файл исчез — показываем текстовый ref. */
 function UserAttachmentImage({ project, name, fallback }: { project: ProjectEntry | null; name: string; fallback: string }): React.JSX.Element {
   const [url, setUrl] = useState<string | null>(null)
@@ -189,7 +189,7 @@ function UserAttachmentImage({ project, name, fallback }: { project: ProjectEntr
     if (project === null) return
     let cancelled = false
     const baseDir = splitWorktreeHostDir(project.dir)?.root ?? project.dir
-    void window.piwright.filesReadImage({ ...project, dir: baseDir }, `.pi/attachments/${name}`).then((r) => {
+    void window.piwright.filesReadImage({ ...project, dir: baseDir }, `.piwright/attachments/${name}`).then((r) => {
       if (!cancelled) setUrl(r.ok ? r.dataUrl : '')
     })
     return () => {

@@ -2039,8 +2039,8 @@ fn attachment_images(project: &Value, names: &[String]) -> Vec<Value> {
         if !safe_attachment_name(name) {
             continue;
         }
-        let Some(mime) = image_mime(name) else { continue };
-        let path = std::path::Path::new(dir).join(".pi").join("attachments").join(name);
+        let Some(mime) = crate::attachments::image_mime(name) else { continue };
+        let path = std::path::Path::new(&crate::attachments::base_dir(dir)).join(".piwright").join("attachments").join(name);
         let Ok(bytes) = std::fs::read(&path) else { continue };
         let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
         blocks.push(json!({ "type": "image", "data": data, "mimeType": mime }));
@@ -2050,17 +2050,6 @@ fn attachment_images(project: &Value, names: &[String]) -> Vec<Value> {
 
 fn safe_attachment_name(name: &str) -> bool {
     !name.is_empty() && !name.contains("..") && name.chars().all(|ch| ch.is_alphanumeric() || ch == '.' || ch == '_' || ch == '-')
-}
-
-fn image_mime(name: &str) -> Option<&'static str> {
-    match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
-        "png" => Some("image/png"),
-        "jpg" | "jpeg" => Some("image/jpeg"),
-        "gif" => Some("image/gif"),
-        "webp" => Some("image/webp"),
-        "bmp" => Some("image/bmp"),
-        _ => None,
-    }
 }
 
 fn filter_settings_pi_path(kind: &str, raw: &str) -> Option<String> {

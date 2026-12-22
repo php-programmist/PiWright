@@ -640,6 +640,8 @@ fn reply(frame: &ClientFrame, shell: &ShellSlot, files: &FileHub, remote: &Remot
         SETTINGS_GET_CHANNEL => value_result(frame.id, settings::get()),
         SETTINGS_SET_CHANNEL => settings_set(frame.id, &frame.args, remote),
         SOUNDS_READ_CHANNEL => sounds_read(frame.id, &frame.args),
+        "attachments:put" => crate::attachments::put(frame.id, &frame.args),
+        "attachments:choose" => crate::attachments::choose(frame.id, &frame.args, shell_host(shell)),
         "remote:status" => value_result(frame.id, remote.status_value()),
         "remote:check-port" => value_result(
             frame.id,

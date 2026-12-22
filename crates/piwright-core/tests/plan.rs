@@ -346,7 +346,7 @@ async fn prompt_sends_attachment_as_base64_and_keeps_file() {
     let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let env = Env::new("img");
     std::env::set_var("PIWRIGHT_FAKE_IMAGE", "1");
-    let file = env.dir.join(".pi").join("attachments").join("pic.png");
+    let file = env.dir.join(".piwright").join("attachments").join("pic.png");
     std::fs::create_dir_all(file.parent().expect("parent")).expect("dir");
     std::fs::write(&file, b"PNGDATA").expect("write");
     let server = RpcServer::start().expect("start");

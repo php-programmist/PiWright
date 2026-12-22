@@ -2,6 +2,7 @@
 
 use tokio::runtime::Builder;
 
+pub mod attachments;
 pub mod db;
 pub mod deploy;
 pub(crate) mod extensions;

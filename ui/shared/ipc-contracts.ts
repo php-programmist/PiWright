@@ -1200,7 +1200,7 @@ export interface TermExitMessage {
   code: number
 }
 
-/** Вложение промпта: сохранено в `.pi/attachments/`. ref — ссылка для текста промпта.
+/** Вложение промпта: сохранено в `.piwright/attachments/`. ref — ссылка для текста промпта.
  *  dataUrl — превью для чипа вложения (только картинки, иначе пустая строка). */
 export interface AttachmentResult {
   ok: boolean
@@ -1641,7 +1641,7 @@ export interface PiWrightApi {
   filesReveal(project: ProjectEntry, path: string): Promise<FileWriteResult>
   /** Открыть внешнюю ссылку (http/https/mailto) в системном браузере. */
   shellOpenExternal(url: string): Promise<GitOpResult>
-  /** base64 → файл в `.pi/attachments/` (paste); name — желаемое, возвращается фактическое. */
+  /** base64 → файл в `.piwright/attachments/` (paste); name — желаемое, возвращается фактическое. */
   putAttachment(project: ProjectEntry, name: string, base64: string): Promise<AttachmentResult>
   kanbanBoards(project: ProjectEntry): Promise<KanbanBoardsResult>
   kanbanBoardGet(project: ProjectEntry, boardId: string): Promise<KanbanBoardResult>
@@ -1679,7 +1679,7 @@ export interface PiWrightApi {
   /** Веб-режим: экспорт темы строкой (браузер скачивает файл сам). */
   kanbanThemeExportData(id: string, project?: ProjectEntry): Promise<KanbanThemeExportDataResult>
   kanbanThemeDelete(id: string, project?: ProjectEntry): Promise<KanbanThemeListResult>
-  /** Диалог выбора файла → копия в `.pi/attachments/`. */
+  /** Диалог выбора файла → копия в `.piwright/attachments/`. */
   chooseAttachment(project: ProjectEntry): Promise<AttachmentResult>
   soundsRead(path: string): Promise<SoundReadResult>
   soundsChoose(): Promise<{ ok: boolean; error: string | null; path: string }>
