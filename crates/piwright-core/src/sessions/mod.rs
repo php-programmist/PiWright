@@ -935,32 +935,86 @@ impl SessionHub {
             return;
         };
         let mut batch: Vec<Value> = Vec::new();
+        let mut turn = ReplayTurn::default();
         for message in messages {
             match message.get("role").and_then(Value::as_str) {
-                Some("user") => batch.push(json!({
-                    "type": "injected_user_message",
-                    "text": content_text(message.get("content"))
-                })),
-                Some("assistant") => {
+                Some("user") => {
                     let text = content_text(message.get("content"));
-                    if !text.is_empty() {
-                        batch.push(json!({ "type": "assistant_delta", "text": text }));
+                    if text.trim().is_empty() {
+                        continue;
                     }
+                    if turn.stop_reason.is_none()
+                        || matches!(turn.stop_reason.as_deref(), Some("stop") | Some("length") | Some("error") | Some("aborted"))
+                    {
+                        turn.flush(&mut batch);
+                    }
+                    turn.active = true;
+                    if turn.start_ts.is_none() {
+                        turn.start_ts = message.get("timestamp").and_then(Value::as_i64);
+                    }
+                    batch.push(json!({
+                        "type": "injected_user_message",
+                        "text": text
+                    }));
+                }
+                Some("assistant") => {
+                    let timestamp = message.get("timestamp").and_then(Value::as_i64);
+                    let duration = message.get("durationMs").and_then(Value::as_i64).unwrap_or(0);
+                    if turn.active {
+                        let usage = message.get("usage");
+                        turn.input += num_u64(usage.and_then(|usage| usage.get("input")));
+                        turn.output += num_u64(usage.and_then(|usage| usage.get("output")));
+                        turn.cache_read += num_u64(usage.and_then(|usage| usage.get("cacheRead")));
+                        turn.cache_write += num_u64(usage.and_then(|usage| usage.get("cacheWrite")));
+                        if let Some(reasoning) = usage.and_then(|usage| usage.get("reasoning")) {
+                            if !reasoning.is_null() {
+                                turn.reasoning = Some(turn.reasoning.unwrap_or(0) + num_u64(Some(reasoning)));
+                            }
+                        }
+                        let total = num_u64(usage.and_then(|usage| usage.get("totalTokens")));
+                        if total > 0 {
+                            turn.context_tokens = Some(total);
+                        }
+                        turn.generation_ms += duration as u64;
+                        if let Some(timestamp) = timestamp {
+                            turn.end_ts = Some(timestamp + duration);
+                        }
+                    }
+                    turn.stop_reason = message.get("stopReason").and_then(Value::as_str).map(str::to_string);
                     if let Some(blocks) = message.get("content").and_then(Value::as_array) {
                         for block in blocks {
-                            if block.get("type").and_then(Value::as_str) != Some("toolCall") {
-                                continue;
+                            match block.get("type").and_then(Value::as_str) {
+                                Some("thinking") => {
+                                    let Some(thinking) = block.get("thinking").and_then(Value::as_str) else { continue };
+                                    if !thinking.trim().is_empty() {
+                                        batch.push(json!({ "type": "thought_delta", "text": thinking }));
+                                    }
+                                }
+                                Some("text") => {
+                                    let Some(text) = block.get("text").and_then(Value::as_str) else { continue };
+                                    if !text.is_empty() {
+                                        batch.push(json!({ "type": "assistant_delta", "text": text }));
+                                    }
+                                }
+                                Some("toolCall") => {
+                                    let Some(id) = block.get("id").and_then(Value::as_str) else { continue };
+                                    let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
+                                    batch.push(json!({
+                                        "type": "tool_start",
+                                        "call": { "id": id, "name": name, "args": block.get("arguments").cloned().unwrap_or(json!({})), "parentToolCallId": null }
+                                    }));
+                                }
+                                _ => {}
                             }
-                            let Some(id) = block.get("id").and_then(Value::as_str) else { continue };
-                            let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
-                            batch.push(json!({
-                                "type": "tool_start",
-                                "call": { "id": id, "name": name, "args": block.get("arguments").cloned().unwrap_or(json!({})), "parentToolCallId": null }
-                            }));
                         }
                     }
                 }
                 Some("toolResult") => {
+                    if turn.active {
+                        if let Some(timestamp) = message.get("timestamp").and_then(Value::as_i64) {
+                            turn.end_ts = Some(timestamp + message.get("durationMs").and_then(Value::as_i64).unwrap_or(0));
+                        }
+                    }
                     let Some(id) = message.get("toolCallId").and_then(Value::as_str) else { continue };
                     let name = message.get("toolName").and_then(Value::as_str).unwrap_or("tool");
                     batch.push(json!({
@@ -973,9 +1027,24 @@ impl SessionHub {
                         }
                     }));
                 }
+                Some("compactionSummary") => {
+                    let tokens_before = num_u64(message.get("tokensBefore"));
+                    batch.push(json!({
+                        "type": "compaction_end",
+                        "end": {
+                            "reason": "manual",
+                            "tokensBefore": if tokens_before > 0 { Some(tokens_before) } else { None },
+                            "tokensAfter": null,
+                            "aborted": false,
+                            "error": null,
+                            "willRetry": false
+                        }
+                    }));
+                }
                 _ => {}
             }
         }
+        turn.flush(&mut batch);
         if batch.is_empty() {
             return;
         }
@@ -990,6 +1059,55 @@ impl SessionHub {
             channel: "pi:status".to_string(),
             value: entry.status_json(),
         });
+    }
+}
+
+#[derive(Default)]
+struct ReplayTurn {
+    active: bool,
+    start_ts: Option<i64>,
+    end_ts: Option<i64>,
+    input: u64,
+    output: u64,
+    cache_read: u64,
+    cache_write: u64,
+    reasoning: Option<u64>,
+    context_tokens: Option<u64>,
+    generation_ms: u64,
+    stop_reason: Option<String>,
+}
+
+impl ReplayTurn {
+    fn flush(&mut self, batch: &mut Vec<Value>) {
+        if !self.active {
+            return;
+        }
+        let duration_ms = match (self.start_ts, self.end_ts) {
+            (Some(start), Some(end)) if end > start => Some(end - start),
+            _ => None,
+        };
+        if self.input > 0 || self.output > 0 || duration_ms.is_some() {
+            let tps = if self.generation_ms > 0 && self.output > 0 {
+                Some(self.output as f64 * 1000.0 / self.generation_ms as f64)
+            } else {
+                None
+            };
+            let speed = tps.map(|tps| json!({ "ttftMs": null, "tokensPerSecond": tps }));
+            batch.push(json!({
+                "type": "turn_result",
+                "usage": {
+                    "inputTokens": self.input,
+                    "outputTokens": self.output,
+                    "cacheReadTokens": self.cache_read,
+                    "cacheWriteTokens": self.cache_write,
+                    "reasoningTokens": self.reasoning,
+                    "contextTokens": self.context_tokens,
+                    "speed": speed
+                },
+                "durationMs": duration_ms
+            }));
+        }
+        *self = Self::default();
     }
 }
 

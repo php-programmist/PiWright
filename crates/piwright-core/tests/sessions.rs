@@ -276,7 +276,7 @@ async fn replay_batches_stay_one_per_open() {
     assert_eq!(events.len(), 1);
     let batch = &events[0]["event"];
     assert_eq!(batch["type"], json!("replay_batch"));
-    assert_eq!(batch["events"].as_array().expect("batch").len(), 5);
+    assert_eq!(batch["events"].as_array().expect("batch").len(), 9);
     assert_eq!(batch["events"][0], json!({ "type": "injected_user_message", "text": "one" }));
     assert_eq!(batch["events"][1], json!({ "type": "injected_user_message", "text": "two" }));
     assert_eq!(batch["events"][2], json!({ "type": "assistant_delta", "text": "pong" }));
@@ -293,10 +293,51 @@ async fn replay_batches_stay_one_per_open() {
     let (opened_again, events_again) = collect(&mut socket, 3, 1).await;
     assert_eq!(opened_again["value"]["hostId"], json!(host));
     assert_eq!(events_again.len(), 1);
-    assert_eq!(events_again[0]["event"]["events"].as_array().expect("batch").len(), 5);
+    assert_eq!(events_again[0]["event"]["events"].as_array().expect("batch").len(), 9);
     send_invoke_args(&mut socket, 4, "sessions:list", json!([])).await;
     let (listed, _) = collect(&mut socket, 4, 0).await;
     assert_eq!(listed["value"]["active"].as_array().expect("active").len(), 1);
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn replay_batch_reconstructs_thoughts_compaction_and_turn_result() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("replay-reconstruct");
+    let session_file = dir.join("fake.jsonl");
+    set_pi_env(&session_file.to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    send_invoke_args(&mut socket, 2, "sessions:open", json!([{ "kind": "native", "dir": dir }, session_file.to_string_lossy(), null])).await;
+    let (opened, events) = collect(&mut socket, 2, 1).await;
+    assert_eq!(opened["value"]["hostId"], json!(host));
+    let batch = events[0]["event"]["events"].as_array().expect("batch").clone();
+    assert_eq!(batch.len(), 9);
+    assert_eq!(batch[5], json!({ "type": "thought_delta", "text": "deep thought" }));
+    assert_eq!(batch[6], json!({ "type": "assistant_delta", "text": "after" }));
+    assert_eq!(batch[7], json!({
+        "type": "compaction_end",
+        "end": { "reason": "manual", "tokensBefore": 1234, "tokensAfter": null, "aborted": false, "error": null, "willRetry": false }
+    }));
+    assert_eq!(batch[8]["type"], json!("turn_result"));
+    assert_eq!(batch[8]["usage"]["inputTokens"], json!(30));
+    assert_eq!(batch[8]["usage"]["outputTokens"], json!(12));
+    assert_eq!(batch[8]["usage"]["cacheReadTokens"], json!(4));
+    assert_eq!(batch[8]["usage"]["cacheWriteTokens"], json!(1));
+    assert_eq!(batch[8]["usage"]["reasoningTokens"], json!(null));
+    assert_eq!(batch[8]["usage"]["contextTokens"], json!(44));
+    let speed = &batch[8]["usage"]["speed"];
+    assert_eq!(speed["ttftMs"], json!(null));
+    assert_eq!(speed["tokensPerSecond"].as_f64(), Some(6.0));
+    assert_eq!(batch[8]["durationMs"], json!(52000));
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_PI_BIN");
     std::env::remove_var("PIWRIGHT_PI_ARGS");
@@ -347,11 +388,11 @@ async fn two_clients_receive_identical_pi_events() {
     let (created, _) = collect(&mut first, 1, 0).await;
     let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
     send_invoke_args(&mut first, 2, "session:prompt", json!([host, "go", [], null])).await;
-    let (result_first, events_first) = collect(&mut first, 2, 3).await;
-    let events_second = collect_events(&mut second, 3).await;
+    let (result_first, events_first) = collect(&mut first, 2, 4).await;
+    let events_second = collect_events(&mut second, 4).await;
     assert_eq!(result_first["value"], json!({ "ok": true, "error": null }));
     assert_eq!(events_first, events_second);
-    assert_eq!(event_bodies(&events_first).len(), 3);
+    assert_eq!(event_bodies(&events_first).len(), 4);
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_PI_BIN");
     std::env::remove_var("PIWRIGHT_PI_ARGS");

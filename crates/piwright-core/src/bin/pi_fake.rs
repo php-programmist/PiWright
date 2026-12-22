@@ -119,11 +119,13 @@ fn rpc_loop() {
             }
             "clear_queue" => respond(&id, command, json!({ "steering": [], "followUp": [] })),
             "get_messages" => respond(&id, command, json!({ "messages": [
-                { "role": "user", "content": [{ "type": "text", "text": "one" }] },
-                { "role": "user", "content": "two" },
+                { "role": "user", "content": [{ "type": "text", "text": "one" }], "timestamp": 1700000000000i64 },
+                { "role": "user", "content": "two", "timestamp": 1700000050000i64 },
                 { "role": "assistant", "content": [{ "type": "text", "text": "pong" }] },
                 { "role": "assistant", "content": [{ "type": "toolCall", "id": "r1", "name": "bash", "arguments": { "command": "ls" } }] },
-                { "role": "toolResult", "toolCallId": "r1", "toolName": "bash", "content": [{ "type": "text", "text": "listed" }], "isError": false, "details": { "patch": "--- a\n+++ b" } }
+                { "role": "toolResult", "toolCallId": "r1", "toolName": "bash", "content": [{ "type": "text", "text": "listed" }], "isError": false, "details": { "patch": "--- a\n+++ b" } },
+                { "role": "assistant", "content": [{ "type": "thinking", "thinking": "deep thought" }, { "type": "text", "text": "after" }], "usage": { "input": 30, "output": 12, "cacheRead": 4, "cacheWrite": 1, "totalTokens": 44 }, "durationMs": 2000, "timestamp": 1700000100000i64, "stopReason": "stop" },
+                { "role": "compactionSummary", "tokensBefore": 1234 }
             ] })),
             "prompt" | "steer" | "follow_up" => {
                 match (command, message) {
