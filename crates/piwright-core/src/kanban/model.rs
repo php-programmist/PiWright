@@ -10,6 +10,8 @@ pub const QA_MAX: usize = 2000;
 pub const QA_ENTRIES_MAX: usize = 100;
 pub const CHECKLIST_ITEM_MAX: usize = 500;
 pub const CHECKLIST_MAX: usize = 50;
+pub const BLOCKS_MAX: usize = 50;
+const PROJECT_PATH_MAX: usize = 500;
 pub const ROLE_MAX: usize = 32;
 pub const WORKFLOW_MAX: usize = 20000;
 pub const IMAGE_PATH_MAX: usize = 500;
@@ -73,6 +75,21 @@ pub struct Card {
     pub qa: Option<Vec<QaEntry>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checklist: Option<Vec<ChecklistItem>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocks: Option<Vec<BlockRef>>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockRef {
+    pub id: String,
+    pub card_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub title: String,
+    pub at: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -351,6 +368,50 @@ fn parse_card_checklist(raw: &Value) -> Option<Vec<ChecklistItem>> {
     }
 }
 
+fn parse_card_blocks(raw: &Value) -> Option<Vec<BlockRef>> {
+    let list = raw.as_array()?;
+    let parsed: Vec<BlockRef> = list
+        .iter()
+        .filter_map(|item| {
+            let record = item.as_object()?;
+            let id = string_field(record, "id")?;
+            if !is_valid_id(&id, "x") {
+                return None;
+            }
+            let card_id = string_field(record, "cardId")?;
+            if !is_valid_id(&card_id, "c") {
+                return None;
+            }
+            if let Some(board_id) = record.get("boardId") {
+                if !board_id.as_str().is_some_and(|board_id| is_valid_id(board_id, "b")) {
+                    return None;
+                }
+            }
+            let project = match record.get("project") {
+                Some(value) => Some(sanitize_text(value, PROJECT_PATH_MAX)?),
+                None => None,
+            };
+            let title = sanitize_text(record.get("title")?, TITLE_MAX)?;
+            if !is_iso(record.get("at")?) {
+                return None;
+            }
+            Some(BlockRef {
+                id,
+                card_id,
+                board_id: record.get("boardId").and_then(Value::as_str).map(str::to_string),
+                project,
+                title,
+                at: record.get("at")?.as_str()?.to_string(),
+            })
+        })
+        .collect();
+    if parsed.is_empty() {
+        None
+    } else {
+        Some(parsed)
+    }
+}
+
 fn parse_card(raw: &Value, column_ids: &std::collections::HashSet<String>) -> Option<Card> {
     let record = raw.as_object()?;
     let id = string_field(record, "id")?;
@@ -394,6 +455,7 @@ fn parse_card(raw: &Value, column_ids: &std::collections::HashSet<String>) -> Op
         commits: record.get("commits").and_then(parse_card_commits),
         qa: record.get("qa").and_then(parse_card_qa),
         checklist: record.get("checklist").and_then(parse_card_checklist),
+        blocks: record.get("blocks").and_then(parse_card_blocks),
     })
 }
 
@@ -607,6 +669,7 @@ pub fn apply_card_create(board: &mut Board, title: &Value, description: Option<&
         commits: None,
         qa: None,
         checklist: None,
+        blocks: None,
     });
     Ok(())
 }
@@ -814,6 +877,50 @@ pub fn apply_checklist_toggle(board: &mut Board, card_id: &str, item_id: &str, d
     let checklist = board.cards[card_index].checklist.get_or_insert_with(Vec::new);
     let position = checklist.iter().position(|item| item.id == item_id).ok_or_else(|| format!("Checklist item not found: {item_id}"))?;
     checklist[position].done = done;
+    board.cards[card_index].updated_at = now_iso();
+    Ok(())
+}
+
+fn block_key_matches(item: &BlockRef, entry: &BlockRef) -> bool {
+    item.project.as_deref().unwrap_or_default() == entry.project.as_deref().unwrap_or_default()
+        && item.board_id.as_deref().unwrap_or_default() == entry.board_id.as_deref().unwrap_or_default()
+        && item.card_id == entry.card_id
+}
+
+pub fn apply_blocks_add(board: &mut Board, card_id: &str, entries: &[BlockRef]) -> Result<(), String> {
+    let card_index = card_index(board, card_id)?;
+    for entry in entries {
+        if entry.project.is_none() && entry.board_id.is_none() && entry.card_id == card_id {
+            return Err("A card cannot block itself".to_string());
+        }
+        let duplicate = board.cards[card_index].blocks.iter().flatten().any(|item| block_key_matches(item, entry));
+        if duplicate {
+            continue;
+        }
+        board.cards[card_index].blocks.get_or_insert_with(Vec::new).push(entry.clone());
+    }
+    let total = board.cards[card_index].blocks.as_ref().map_or(0, Vec::len);
+    if total > BLOCKS_MAX {
+        return Err(format!("Blocks list is full (max {BLOCKS_MAX})"));
+    }
+    board.cards[card_index].updated_at = now_iso();
+    Ok(())
+}
+
+pub fn apply_blocks_remove(board: &mut Board, card_id: &str, item_id: &str) -> Result<(), String> {
+    if !is_valid_id(item_id, "x") {
+        return Err(format!("Invalid block item id: {item_id}"));
+    }
+    let card_index = card_index(board, card_id)?;
+    let empty = {
+        let blocks = board.cards[card_index].blocks.get_or_insert_with(Vec::new);
+        let position = blocks.iter().position(|item| item.id == item_id).ok_or_else(|| format!("Block not found: {item_id}"))?;
+        blocks.remove(position);
+        blocks.is_empty()
+    };
+    if empty {
+        board.cards[card_index].blocks = None;
+    }
     board.cards[card_index].updated_at = now_iso();
     Ok(())
 }
