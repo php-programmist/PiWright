@@ -1027,6 +1027,10 @@ async fn handle_extension_ui_request(entry: &Arc<Session>, events: &broadcast::S
     };
     if method == "input" {
         if let Some(title) = frame.get("title").and_then(Value::as_str) {
+            if let Some(body) = gitlab::agent::decode_title(title) {
+                answer_gitlab(entry, id, body).await;
+                return;
+            }
             if is_telegram_title(title) {
                 answer_telegram(entry, id, title).await;
                 return;
@@ -1114,6 +1118,26 @@ async fn answer_telegram(entry: &Arc<Session>, id: &str, title: &str) {
 
 async fn respond_telegram(entry: &Arc<Session>, id: &str, value: &str) {
     let _ = entry.outbound.send(json!({ "type": "extension_ui_response", "id": id, "value": value })).await;
+}
+
+async fn answer_gitlab(entry: &Arc<Session>, id: &str, body: Option<Value>) {
+    let Some(body) = body else {
+        respond_gitlab(entry, id, json!({ "ok": false, "error": gitlab::INVALID_REQUEST })).await;
+        return;
+    };
+    let Some(project) = gitlab::project_entry(&entry.project) else {
+        respond_gitlab(entry, id, json!({ "ok": false, "error": gitlab::probe::GLAB_BAD_PROJECT })).await;
+        return;
+    };
+    let entry = entry.clone();
+    let id = id.to_string();
+    tokio::spawn(async move {
+        respond_gitlab(&entry, &id, gitlab::agent::call(&project, &body).await).await;
+    });
+}
+
+async fn respond_gitlab(entry: &Arc<Session>, id: &str, value: Value) {
+    let _ = entry.outbound.send(json!({ "type": "extension_ui_response", "id": id, "value": value.to_string() })).await;
 }
 
 fn translate(

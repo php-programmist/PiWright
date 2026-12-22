@@ -1,6 +1,7 @@
 use base64::Engine;
 use serde_json::{json, Value};
 
+use crate::gitlab::agent::GITLAB_AGENT_PREFIX;
 use crate::gitlab::parse::strip_ansi;
 
 pub const DIALOG_EXPIRY_GRACE_MS: u64 = 2000;
@@ -68,6 +69,9 @@ pub fn decode_extension_dialog(method: &str, payload: &Value) -> Option<Value> {
             }))
         }
         "input" => {
+            if title.starts_with(GITLAB_AGENT_PREFIX) {
+                return None;
+            }
             if is_telegram_title(&title) {
                 return None;
             }
@@ -240,6 +244,11 @@ mod tests {
     fn telegram_prefix_is_not_a_dialog() {
         assert!(is_telegram_title("piwright:telegram:x"));
         assert!(decode_extension_dialog("input", &json!({ "title": "piwright:telegram:x" })).is_none());
+    }
+
+    #[test]
+    fn gitlab_prefix_is_not_a_dialog() {
+        assert!(decode_extension_dialog("input", &json!({ "title": format!("{}x", GITLAB_AGENT_PREFIX) })).is_none());
     }
 
     #[test]

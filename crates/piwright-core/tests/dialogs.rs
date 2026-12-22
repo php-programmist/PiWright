@@ -240,6 +240,46 @@ async fn input_dialog_carries_placeholder() {
     tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
 }
 
+async fn gitlab_request_is_answered_without_dialog(tag: &str, marker: &str) {
+    let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let env = Env::new(tag);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_host(&mut socket, 1, &env).await;
+
+    send(&mut socket, 2, "session:prompt", json!([host, marker, [], null])).await;
+    let (prompt, events) = collect(&mut socket, 2, 0).await;
+    assert_eq!(prompt["ok"], json!(true), "{prompt}");
+    assert!(
+        events.iter().all(|event| event["event"]["type"] != json!("dialog_open")),
+        "{events:?}"
+    );
+
+    let value = json!({ "ok": false, "error": "Invalid request." });
+    let needle = format!("\"value\":{}", json!(value.to_string()));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let log = log_text(&env);
+        if log.contains(&needle) {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "gitlab response missing from log: {log}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    drop(socket);
+    tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
+}
+
+#[tokio::test]
+async fn gitlab_title_is_answered_without_dialog_card() {
+    gitlab_request_is_answered_without_dialog("gitlab", "dlg-gitlab").await;
+}
+
+#[tokio::test]
+async fn gitlab_broken_title_is_answered_without_dialog_card() {
+    gitlab_request_is_answered_without_dialog("gitlab-broken", "dlg-gitlab-broken").await;
+}
+
 #[tokio::test]
 async fn pending_dialogs_lists_open_dialogs() {
     let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());

@@ -215,6 +215,14 @@ fn rpc_loop() {
                     ("prompt", text) if text == "dlg-status" => {
                         emit(&json!({ "type": "extension_ui_request", "id": "d5", "method": "setStatus", "statusKey": "k", "statusText": "\u{1b}[31mred\u{1b}[0m" }));
                     }
+                    ("prompt", "dlg-gitlab") => {
+                        let payload = json!({ "action": "bogus" });
+                        let title = format!("piwright:gitlab:{}", base64::engine::general_purpose::STANDARD.encode(payload.to_string()));
+                        emit(&json!({ "type": "extension_ui_request", "id": "d6", "method": "input", "title": title }));
+                    }
+                    ("prompt", "dlg-gitlab-broken") => {
+                        emit(&json!({ "type": "extension_ui_request", "id": "d7", "method": "input", "title": "piwright:gitlab:not-base64!!" }));
+                    }
                     ("prompt", _) => {}
                     (_, _) => emit(&json!({ "type": "queue_update", "steering": [message], "followUp": [] })),
                 }
