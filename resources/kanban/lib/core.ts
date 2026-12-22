@@ -38,6 +38,18 @@ export interface KanbanComment {
   commits?: KanbanCommitRef[]
 }
 
+/** Задача, которую блокирует карточка: цель в своей/чужой доске или чужом репозитории.
+ *  boardId отсутствует — та же доска; project отсутствует — тот же репозиторий;
+ *  title — снапшот заголовка цели на момент добавления. */
+export interface KanbanBlockRef {
+  id: string
+  cardId: string
+  boardId?: string
+  project?: string
+  title: string
+  at: string
+}
+
 export interface KanbanCard {
   id: string
   title: string
@@ -52,6 +64,7 @@ export interface KanbanCard {
   commits?: KanbanCardCommit[]
   qa?: { id: string; question: string; answer: string; at: string }[]
   checklist?: { id: string; text: string; done: boolean }[]
+  blocks?: KanbanBlockRef[]
 }
 
 /** Воркфлоу доски: максимум один на колонку, имя воркфлоу — имя колонки. */
@@ -87,11 +100,11 @@ export const KANBAN_DEFAULT_WORKFLOW = [
 const KANBAN_ID_HEX = '[0-9a-f]{8}'
 const KANBAN_ID_SUFFIX_REGEX = new RegExp(`^${KANBAN_ID_HEX}$`)
 
-export function isValidKanbanId(id: unknown, prefix: 'b' | 'col' | 'c' | 'm' | 'q' | 'k'): id is string {
+export function isValidKanbanId(id: unknown, prefix: 'b' | 'col' | 'c' | 'm' | 'q' | 'k' | 'x'): id is string {
   return typeof id === 'string' && id.startsWith(`${prefix}-`) && KANBAN_ID_SUFFIX_REGEX.test(id.slice(prefix.length + 1))
 }
 
-export function newKanbanId(prefix: 'b' | 'col' | 'c' | 'm' | 'q' | 'k'): string {
+export function newKanbanId(prefix: 'b' | 'col' | 'c' | 'm' | 'q' | 'k' | 'x'): string {
   const hex = crypto.randomUUID().replace(/-/g, '').slice(0, 8)
   return `${prefix}-${hex}`
 }
@@ -103,6 +116,7 @@ export const KANBAN_COMMENT_MAX = 10000
 export const KANBAN_QA_MAX = 2000
 export const KANBAN_CHECKLIST_ITEM_MAX = 500
 export const KANBAN_CHECKLIST_MAX = 50
+export const KANBAN_BLOCKS_MAX = 50
 export const KANBAN_ROLE_MAX = 32
 export const KANBAN_WORKFLOW_MAX = 20000
 
@@ -268,6 +282,78 @@ export function applyChecklistRemove(board: KanbanBoard, input: { cardId: string
   })
 }
 
+/** Ключ дедупликации записи blocks: тот же ключ сравнивает цели (project|boardId|cardId). */
+export function kanbanBlockKey(entry: KanbanBlockRef): string {
+  return `${entry.project ?? ''}|${entry.boardId ?? ''}|${entry.cardId}`
+}
+
+function cardBlocks(board: KanbanBoard, cardId: string, fn: (items: KanbanBlockRef[]) => KanbanBlockRef[]): KanbanBoard {
+  const card = board.cards.find((item) => item.id === cardId)
+  if (card === undefined) throw new Error(`Card not found: ${cardId}`)
+  const items = fn(card.blocks ?? [])
+  const next: KanbanCard = {
+    ...card,
+    blocks: items.length > 0 ? items : undefined,
+    updatedAt: new Date().toISOString()
+  }
+  return withCard(board, next)
+}
+
+export interface BlocksAddInput {
+  cardId: string
+  entries: KanbanBlockRef[]
+}
+
+/** Записи строят вызывающие (тул резолвит цели); здесь — self-block, дедуп (дубли молча
+ *  пропускаются) и лимит. */
+export function applyBlocksAdd(board: KanbanBoard, input: BlocksAddInput): KanbanBoard {
+  return cardBlocks(board, input.cardId, (items) => {
+    const known = new Set(items.map(kanbanBlockKey))
+    const additions: KanbanBlockRef[] = []
+    for (const entry of input.entries) {
+      if (entry.project === undefined && entry.boardId === undefined && entry.cardId === input.cardId) {
+        throw new Error('A card cannot block itself')
+      }
+      const key = kanbanBlockKey(entry)
+      if (known.has(key)) continue
+      known.add(key)
+      additions.push(entry)
+    }
+    if (items.length + additions.length > KANBAN_BLOCKS_MAX) throw new Error(`Blocks list is full (max ${KANBAN_BLOCKS_MAX})`)
+    return [...items, ...additions]
+  })
+}
+
+export function applyBlocksRemove(board: KanbanBoard, input: { cardId: string; itemId: string }): KanbanBoard {
+  if (!isValidKanbanId(input.itemId, 'x')) throw new Error(`Invalid block id: ${input.itemId}`)
+  return cardBlocks(board, input.cardId, (items) => {
+    if (!items.some((item) => item.id === input.itemId)) throw new Error(`Block not found: ${input.itemId}`)
+    return items.filter((item) => item.id !== input.itemId)
+  })
+}
+
+function parseCardBlocks(raw: unknown): KanbanBlockRef[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const parsed: KanbanBlockRef[] = []
+  for (const item of raw) {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) continue
+    const record = item as Record<string, unknown>
+    if (!isValidKanbanId(record['id'], 'x')) continue
+    if (!isValidKanbanId(record['cardId'], 'c')) continue
+    const boardId = record['boardId']
+    if (boardId !== undefined && !isValidKanbanId(boardId, 'b')) continue
+    const project = record['project']
+    if (project !== undefined && (typeof project !== 'string' || project.trim().length === 0 || project.length > 500)) continue
+    const title = sanitizeKanbanText(record['title'], KANBAN_TITLE_MAX)
+    if (title === null || !isIsoString(record['at'])) continue
+    const block: KanbanBlockRef = { id: record['id'], cardId: record['cardId'], title, at: record['at'] }
+    if (boardId !== undefined) block.boardId = boardId
+    if (project !== undefined) block.project = project
+    parsed.push(block)
+  }
+  return parsed.length > 0 ? parsed : undefined
+}
+
 function parseCardChecklist(raw: unknown): { id: string; text: string; done: boolean }[] | undefined {
   if (!Array.isArray(raw)) return undefined
   const parsed: { id: string; text: string; done: boolean }[] = []
@@ -315,7 +401,8 @@ function parseCard(raw: unknown, columnIds: Set<string>): KanbanCard | null {
     sessions: parseCardSessions(record['sessions']),
     commits: parseCardCommits(record['commits']),
     qa: parseCardQa(record['qa']),
-    checklist: parseCardChecklist(record['checklist'])
+    checklist: parseCardChecklist(record['checklist']),
+    blocks: parseCardBlocks(record['blocks'])
   }
 }
 

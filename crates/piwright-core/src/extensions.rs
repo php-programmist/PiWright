@@ -75,7 +75,7 @@ const BUNDLED_EXTENSIONS: [BundledExtension; 9] = [
     },
     BundledExtension {
         name: "kanban",
-        version: "kanban-20",
+        version: "kanban-21",
         flag: Some("kanbanEnabled"),
         files: &[
             ("index.ts", include_str!("../../../resources/kanban/index.ts")),

@@ -1,6 +1,7 @@
 import { Type } from 'typebox'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import {
+  kanbanBlocks,
   kanbanChecklist,
   kanbanColumn,
   kanbanComment,
@@ -258,6 +259,42 @@ export default function (pi: ExtensionAPI): void {
     executionMode: 'sequential',
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       return run(kanbanChecklist(env(ctx), params))
+    }
+  })
+
+  pi.registerTool({
+    name: 'kanban_blocks',
+    label: 'Kanban: blocks',
+    description:
+      'Manage the list of tasks THIS card blocks (downstream tasks): add targets (cardId + optional board + optional project folder of another repo) or remove an entry by itemId. Cross-repo targets are rendered with a project badge in the UI.',
+    promptSnippet: 'kanban_blocks: add/remove the tasks this card blocks (targets may live in other repos via project)',
+    promptGuidelines: [
+      'When the task you are working on blocks other tasks (they must not start until this card is done), record them with kanban_blocks (action add, targets: [{ cardId, board?, project? }]); targets in other repositories are addressed by target.project — the absolute folder of that repo.'
+    ],
+    parameters: Type.Object({
+      board: BOARD_PARAM,
+      project: PROJECT_PARAM,
+      id: Type.String({ description: 'Card id (c-xxxxxxxx) — the blocking card.' }),
+      action: Type.Union([Type.Literal('add'), Type.Literal('remove')], {
+        description: 'Blocks operation.'
+      }),
+      targets: Type.Optional(
+        Type.Array(
+          Type.Object({
+            cardId: Type.String({ description: 'Target card id (c-xxxxxxxx) blocked by this card.' }),
+            board: Type.Optional(Type.String({ description: 'Target board id (b-xxxxxxxx) or name; the source board when omitted.' })),
+            project: Type.Optional(
+              Type.String({ description: 'Folder of another project holding the target (absolute, or relative to the session cwd); the source project when omitted.' })
+            )
+          }),
+          { description: 'add action: cards this card blocks; several at once.' }
+        )
+      ),
+      itemId: Type.Optional(Type.String({ description: 'remove action: block entry id (x-xxxxxxxx).' }))
+    }),
+    executionMode: 'sequential',
+    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+      return run(kanbanBlocks(env(ctx), params))
     }
   })
 

@@ -3,6 +3,8 @@
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { basename, extname, join, resolve } from 'node:path'
 import {
+  applyBlocksAdd,
+  applyBlocksRemove,
   applyCardComment,
   applyCardCreate,
   applyCardMove,
@@ -18,6 +20,7 @@ import {
   casMutate,
   isValidKanbanId,
   isValidKanbanImagePath,
+  kanbanBlockKey,
   KANBAN_CHECKLIST_ITEM_MAX,
   KANBAN_COMMENT_MAX,
   KANBAN_ROLE_MAX,
@@ -25,6 +28,7 @@ import {
   newKanbanId,
   sanitizeKanbanText,
   sanitizeKanbanTitle,
+  type KanbanBlockRef,
   type KanbanBoard,
   type KanbanCard,
   type KanbanColumn,
@@ -277,6 +281,17 @@ function checklistSection(card: KanbanCard): string {
   return `\n\nChecklist (${done}/${items.length} done) — acceptance criteria; mark nothing yourself, the user checks items off during acceptance:\n${lines.join('\n')}`
 }
 
+/** Blocks-лист карточки текстом: нисходящие задачи; чужие цели — с тегом [project …] / [board …]. */
+function blocksSection(card: KanbanCard): string {
+  const items = card.blocks ?? []
+  if (items.length === 0) return ''
+  const lines = items.map((item) => {
+    const tag = item.project !== undefined ? ` [project ${basename(item.project)}]` : item.boardId !== undefined ? ` [board ${item.boardId}]` : ''
+    return `- ${item.title}${tag} (${item.id})`
+  })
+  return `\n\nBlocks (${items.length}) — tasks this card blocks; do not start them until this card is done:\n${lines.join('\n')}`
+}
+
 const PICK_SESSION_NAME_MAX = 120
 
 /** Same collapse/trim/120 as rename_session. Duplicated: the kanban extension is copied standalone and cannot import session-tools. */
@@ -475,6 +490,8 @@ export async function kanbanGetCard(env: KanbanToolEnv, args: { board?: string; 
   parts.push(`Description:\n${card.description.length > 0 ? card.description : '(empty)'}`)
   const checklist = checklistSection(card)
   if (checklist.length > 0) parts.push(checklist.trimStart())
+  const blocks = blocksSection(card)
+  if (blocks.length > 0) parts.push(blocks.trimStart())
   if (card.comments.length > 0) {
     parts.push(`Comments (${card.comments.length}):\n${card.comments.map(renderComment).join('\n')}`)
   }
@@ -807,6 +824,104 @@ export async function kanbanChecklist(
       value: true
     }))
     return { text: `Checklist item ${itemId} removed from card ${cardId}.`, details: { cardId, itemId } }
+  } catch (err) {
+    return { text: errorText(err) }
+  }
+}
+
+export type BlocksAction = 'add' | 'remove'
+
+function sameRootCompare(a: string, b: string): boolean {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+/** Blocks-лист карточки: задачи, которые нельзя начинать, пока эта карточка не готова.
+ *  Цели резолвятся по одной: та же доска / другая доска того же корня / чужой проект;
+ *  запись без project — тот же канбан-корень, boardId — только когда доска цели ≠ доски источника. */
+export async function kanbanBlocks(
+  env: KanbanToolEnv,
+  args: {
+    board?: string
+    project?: string
+    id: string
+    action: BlocksAction
+    targets?: { cardId: string; board?: string; project?: string }[]
+    itemId?: string
+  }
+): Promise<KanbanToolResult> {
+  const cardId = requireCardId(args.id)
+  if (cardId === null) return { text: `Invalid card id: ${args.id} (expected c-xxxxxxxx)` }
+  let ctx: BoardContext
+  try {
+    ctx = await boardContext(env, args.board, args.project)
+  } catch (err) {
+    return { text: errorText(err) }
+  }
+  const card = ctx.board.cards.find((item) => item.id === cardId)
+  if (card === undefined) return { text: `Card not found: ${cardId} on board "${ctx.board.name}".` }
+  try {
+    if (args.action === 'add') {
+      const targets = (Array.isArray(args.targets) ? args.targets : []).filter(
+        (item) => item !== null && typeof item === 'object' && typeof item.cardId === 'string' && item.cardId.trim().length > 0
+      )
+      if (targets.length === 0) return { text: 'targets is required for the add action (one or more { cardId, board?, project? }).' }
+      const at = new Date().toISOString()
+      const entries: KanbanBlockRef[] = []
+      for (const target of targets) {
+        const targetCardId = requireCardId(target.cardId.trim())
+        if (targetCardId === null) return { text: `Invalid target card id: ${target.cardId} (expected c-xxxxxxxx)` }
+        const boardParam = target.board?.trim() ?? ''
+        const projectParam = target.project?.trim() ?? ''
+        let targetCtx: BoardContext
+        if (projectParam === '') {
+          targetCtx =
+            boardParam === ''
+              ? ctx
+              : { root: ctx.root, dir: ctx.dir, board: await findBoard(ctx.root, boardParam) }
+        } else {
+          targetCtx = await boardContext(env, boardParam === '' ? undefined : boardParam, projectParam)
+        }
+        const targetCard = targetCtx.board.cards.find((item) => item.id === targetCardId)
+        if (targetCard === undefined) {
+          return {
+            text: `Target card not found: ${targetCardId} (board "${targetCtx.board.name}", project "${targetCtx.root}")`
+          }
+        }
+        const entry: KanbanBlockRef = {
+          id: newKanbanId('x'),
+          cardId: targetCardId,
+          title: targetCard.title.slice(0, 300),
+          at
+        }
+        if (projectParam !== '' && !sameRootCompare(ctx.root, targetCtx.root)) {
+          entry.project = await projectCwd(env.cwd, projectParam)
+        }
+        if (targetCtx.board.id !== ctx.board.id) entry.boardId = targetCtx.board.id
+        entries.push(entry)
+      }
+      const before = new Set((card.blocks ?? []).map(kanbanBlockKey))
+      await casMutate(createFsStore(ctx.dir), ctx.board.id, (board) => ({
+        board: applyBlocksAdd(board, { cardId, entries }),
+        value: true
+      }))
+      const updated = await readBoard(ctx.dir, ctx.board.id)
+      const blocks = updated?.cards.find((item) => item.id === cardId)?.blocks ?? []
+      const added = blocks.filter((item) => !before.has(kanbanBlockKey(item)))
+      if (added.length === 0) {
+        return { text: `No new blocks; all targets already blocked by card ${cardId}.`, details: { cardId, added: 0 } }
+      }
+      return {
+        text: `Added ${added.length} block(s) to card ${cardId}:\n${added.map((item) => `${item.title} (${item.id})`).join('\n')}`,
+        details: { cardId, added: added.length }
+      }
+    }
+    const itemId = args.itemId?.trim() ?? ''
+    if (!isValidKanbanId(itemId, 'x')) return { text: `Invalid block id: ${args.itemId ?? ''} (expected x-xxxxxxxx)` }
+    await casMutate(createFsStore(ctx.dir), ctx.board.id, (board) => ({
+      board: applyBlocksRemove(board, { cardId, itemId }),
+      value: true
+    }))
+    return { text: `Block ${itemId} removed from card ${cardId}.`, details: { cardId, itemId } }
   } catch (err) {
     return { text: errorText(err) }
   }
