@@ -390,6 +390,14 @@ async fn invoke_frame(
     if frame.channel == "app:update-status" {
         return value_result(frame.id, updates.status_value());
     }
+    if frame.channel == "app:changelog" {
+        let update_url = crate::settings::get()
+            .get("updateUrl")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        return value_result(frame.id, crate::changelog::fetch_changelog(&update_url, &crate::window_state::user_data_dir()).await);
+    }
     reply(&frame, &shell, &files, &remote)
 }
 
