@@ -64,7 +64,7 @@ fn empty_artifact(error: &str, canceled: bool) -> Value {
     json!({ "ok": false, "canceled": canceled, "path": null, "error": error })
 }
 
-async fn view_pipeline(project: &Project, repo: Option<&str>, pipeline_id: i64) -> (Option<Value>, Option<String>) {
+pub(crate) async fn view_pipeline(project: &Project, repo: Option<&str>, pipeline_id: i64) -> (Option<Value>, Option<String>) {
     let result = run_json(project, repo, &parse::pipeline_get_args(pipeline_id), GLAB_TIMEOUT).await;
     if !result.ok {
         return (None, Some(failed(&result.error)));
@@ -75,7 +75,7 @@ async fn view_pipeline(project: &Project, repo: Option<&str>, pipeline_id: i64) 
     }
 }
 
-fn artifact_zip_path(dir: &str, job_id: i64) -> Option<String> {
+pub(crate) fn artifact_zip_path(dir: &str, job_id: i64) -> Option<String> {
     if job_id <= 0 {
         return None;
     }
@@ -95,6 +95,41 @@ fn artifact_zip_path(dir: &str, job_id: i64) -> Option<String> {
     }
 }
 
+pub(crate) async fn get_payload(project: &Project, repo: Option<&str>, pipeline_id: i64) -> Value {
+    let (pipeline, error) = view_pipeline(project, repo, pipeline_id).await;
+    match pipeline {
+        Some(pipeline) => json!({ "ok": true, "pipeline": pipeline, "error": null }),
+        None => {
+            let error = error.unwrap_or_else(|| "glab failed".to_string());
+            json!({ "ok": false, "pipeline": null, "error": error })
+        }
+    }
+}
+
+pub(crate) async fn trace_payload(project: &Project, repo: Option<&str>, pipeline_id: i64, job_id: i64) -> Value {
+    let (pipeline, error) = view_pipeline(project, repo, pipeline_id).await;
+    let pipeline = match pipeline {
+        Some(pipeline) => pipeline,
+        None => {
+            let error = error.unwrap_or_else(|| "glab failed".to_string());
+            return empty_trace(&error);
+        }
+    };
+    let project_path = match pipeline.get("projectPath").and_then(Value::as_str) {
+        Some(project_path) => project_path.to_string(),
+        None => {
+            let error = "Pipeline URL has no project path.";
+            return empty_trace(error);
+        }
+    };
+    let result = run(project, repo, &parse::job_trace_args(&project_path, job_id), GLAB_TIMEOUT).await;
+    if result.code != 0 {
+        return empty_trace(&failed_run(&result));
+    }
+    let (text, truncated) = parse::tail_job_log(&result.stdout, JOB_LOG_TAIL_BYTES);
+    json!({ "ok": true, "text": text, "truncated": truncated, "error": null })
+}
+
 pub async fn get(id: u64, args: &[Value]) -> ServerFrame {
     let project = match args.first().and_then(project_entry) {
         Some(project) => project,
@@ -108,13 +143,15 @@ pub async fn get(id: u64, args: &[Value]) -> ServerFrame {
         Some(pipeline_id) => pipeline_id,
         None => return fail(id, INVALID_REQUEST, empty_ci(INVALID_REQUEST)),
     };
-    let (pipeline, error) = view_pipeline(&project, repo.as_deref(), pipeline_id).await;
-    match pipeline {
-        Some(pipeline) => body(id, json!({ "ok": true, "pipeline": pipeline, "error": null })),
-        None => {
-            let error = error.unwrap_or_else(|| "glab failed".to_string());
-            fail(id, &error, empty_ci(&error))
-        }
+    frame_by_ok(id, &get_payload(&project, repo.as_deref(), pipeline_id).await)
+}
+
+fn frame_by_ok(id: u64, value: &Value) -> ServerFrame {
+    if value.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+        body(id, value.clone())
+    } else {
+        let error = value.get("error").and_then(Value::as_str).unwrap_or_default().to_string();
+        fail(id, &error, value.clone())
     }
 }
 
@@ -135,27 +172,7 @@ pub async fn trace(id: u64, args: &[Value]) -> ServerFrame {
         Some(job_id) => job_id,
         None => return fail(id, INVALID_REQUEST, empty_trace(INVALID_REQUEST)),
     };
-    let (pipeline, error) = view_pipeline(&project, repo.as_deref(), pipeline_id).await;
-    let pipeline = match pipeline {
-        Some(pipeline) => pipeline,
-        None => {
-            let error = error.unwrap_or_else(|| "glab failed".to_string());
-            return fail(id, &error, empty_trace(&error));
-        }
-    };
-    let project_path = match pipeline.get("projectPath").and_then(Value::as_str) {
-        Some(project_path) => project_path.to_string(),
-        None => {
-            let error = "Pipeline URL has no project path.";
-            return fail(id, error, empty_trace(error));
-        }
-    };
-    let result = run(&project, repo.as_deref(), &parse::job_trace_args(&project_path, job_id), GLAB_TIMEOUT).await;
-    if result.code != 0 {
-        return fail(id, &failed_run(&result), empty_trace(&failed_run(&result)));
-    }
-    let (text, truncated) = parse::tail_job_log(&result.stdout, JOB_LOG_TAIL_BYTES);
-    body(id, json!({ "ok": true, "text": text, "truncated": truncated, "error": null }))
+    frame_by_ok(id, &trace_payload(&project, repo.as_deref(), pipeline_id, job_id).await)
 }
 
 pub async fn retry(id: u64, args: &[Value]) -> ServerFrame {

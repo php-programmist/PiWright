@@ -15,6 +15,20 @@ fn failed(error: &str) -> String {
     }
 }
 
+pub(crate) async fn list_mrs(project: &Project, repo: Option<&str>) -> Result<Vec<Value>, String> {
+    let result = run_json(project, repo, &["mr".to_string(), "list".to_string()], GLAB_TIMEOUT).await;
+    if !result.ok {
+        return Err(failed(&result.error));
+    }
+    let raw = result.data.unwrap_or(Value::Null);
+    let mut items = match parse::parse_merge_request_list(&raw) {
+        Some(items) => items,
+        None => return Err(GLAB_UNEXPECTED_JSON.to_string()),
+    };
+    enrich_pipeline_statuses(project, repo, &raw, &mut items).await;
+    Ok(items)
+}
+
 pub async fn mr_list(id: u64, args: &[Value]) -> ServerFrame {
     let project = match args.first().and_then(project_entry) {
         Some(project) => project,
@@ -24,18 +38,10 @@ pub async fn mr_list(id: u64, args: &[Value]) -> ServerFrame {
         Some(repo) => repo,
         None => return fail(id, INVALID_REPOSITORY, json!({ "ok": false, "items": [] })),
     };
-    let repo_ref = repo.as_deref();
-    let result = run_json(&project, repo_ref, &["mr".to_string(), "list".to_string()], GLAB_TIMEOUT).await;
-    if !result.ok {
-        return fail(id, &failed(&result.error), json!({ "ok": false, "items": [] }));
+    match list_mrs(&project, repo.as_deref()).await {
+        Ok(items) => body(id, json!({ "ok": true, "items": items })),
+        Err(error) => fail(id, &error, json!({ "ok": false, "items": [] })),
     }
-    let raw = result.data.unwrap_or(Value::Null);
-    let mut items = match parse::parse_merge_request_list(&raw) {
-        Some(items) => items,
-        None => return fail(id, GLAB_UNEXPECTED_JSON, json!({ "ok": false, "items": [] })),
-    };
-    enrich_pipeline_statuses(&project, repo_ref, &raw, &mut items).await;
-    body(id, json!({ "ok": true, "items": items }))
 }
 
 async fn enrich_pipeline_statuses(project: &Project, repo: Option<&str>, raw: &Value, items: &mut [Value]) {
@@ -72,6 +78,17 @@ async fn enrich_pipeline_statuses(project: &Project, repo: Option<&str>, raw: &V
     parse::merge_pipeline_nodes(&payload, items);
 }
 
+pub(crate) async fn list_pipelines(project: &Project, repo: Option<&str>) -> Result<Vec<Value>, String> {
+    let result = run_json(project, repo, &["ci".to_string(), "list".to_string()], GLAB_TIMEOUT).await;
+    if !result.ok {
+        return Err(failed(&result.error));
+    }
+    match parse::parse_pipeline_list(result.data.as_ref().unwrap_or(&Value::Null)) {
+        Some(items) => Ok(items),
+        None => Err(GLAB_UNEXPECTED_JSON.to_string()),
+    }
+}
+
 pub async fn ci_list(id: u64, args: &[Value]) -> ServerFrame {
     let project = match args.first().and_then(project_entry) {
         Some(project) => project,
@@ -81,13 +98,8 @@ pub async fn ci_list(id: u64, args: &[Value]) -> ServerFrame {
         Some(repo) => repo,
         None => return fail(id, INVALID_REPOSITORY, json!({ "ok": false, "items": [] })),
     };
-    let result = run_json(&project, repo.as_deref(), &["ci".to_string(), "list".to_string()], GLAB_TIMEOUT).await;
-    if !result.ok {
-        return fail(id, &failed(&result.error), json!({ "ok": false, "items": [] }));
+    match list_pipelines(&project, repo.as_deref()).await {
+        Ok(items) => body(id, json!({ "ok": true, "items": items })),
+        Err(error) => fail(id, &error, json!({ "ok": false, "items": [] })),
     }
-    let items = match parse::parse_pipeline_list(result.data.as_ref().unwrap_or(&Value::Null)) {
-        Some(items) => items,
-        None => return fail(id, GLAB_UNEXPECTED_JSON, json!({ "ok": false, "items": [] })),
-    };
-    body(id, json!({ "ok": true, "items": items }))
 }

@@ -608,3 +608,175 @@ fn main() {
     }
 }
 "#;
+#[allow(clippy::await_holding_lock)]
+mod agent {
+    use super::*;
+
+
+fn encode_body(body: &Value) -> String {
+    use base64::Engine;
+    format!("{}{}", piwright_core::gitlab::agent::GITLAB_AGENT_PREFIX, base64::engine::general_purpose::STANDARD.encode(body.to_string()))
+}
+
+fn project_from(entry: Value) -> piwright_core::git::exec::Project {
+    piwright_core::gitlab::project_entry(&entry).expect("project")
+}
+
+fn build_fake_glab(dir: &std::path::Path, source: &str) -> std::path::PathBuf {
+    let src = dir.join("fake_agent.rs");
+    let exe = dir.join("glab_agent.exe");
+    std::fs::write(&src, source).expect("src");
+    let status = std::process::Command::new(rustc_bin()).arg(&src).arg("-o").arg(&exe).status().expect("rustc");
+    assert!(status.success(), "rustc");
+    exe
+}
+
+const FAKE_GLAB_AGENT: &str = r#"
+fn main() {
+    let joined = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
+    if joined.starts_with("mr list") {
+        println!("{}", "[{\"iid\":7,\"title\":\"T\",\"source_branch\":\"s\",\"target_branch\":\"main\"}]");
+    } else if joined.starts_with("mr view") {
+        let mut description = String::new();
+        for _ in 0..2001 { description.push('d'); }
+        println!("{{\"iid\":7,\"title\":\"T\",\"description\":\"{}\",\"author\":{{\"username\":\"u\"}},\"source_branch\":\"s\",\"target_branch\":\"main\",\"state\":\"opened\",\"draft\":false,\"web_url\":\"https://g.example/g/p/-/merge_requests/7\"}}", description);
+    } else if joined.starts_with("mr note list") {
+        let mut out = String::from("[");
+        for i in 0..25 {
+            if i > 0 { out.push(','); }
+            let mut body = String::new();
+            for _ in 0..501 { body.push('n'); }
+            out.push_str(&format!("{{\"id\":\"d{i}\",\"notes\":[{{\"id\":{i},\"body\":\"{}\",\"author\":{{\"username\":\"a\"}}}}]}}", body));
+        }
+        out.push(']');
+        println!("{out}");
+    } else if joined.starts_with("mr diff") {
+        print!("{}", "p".repeat(200 * 1024 + 10));
+    } else if joined.starts_with("api graphql") {
+        println!("{{}}");
+    } else if joined.starts_with("ci get") {
+        println!("{}", "{\"id\":5,\"status\":\"success\",\"ref\":\"main\",\"sha\":\"abcdef1234\",\"web_url\":\"https://g.example/g/p/-/pipelines/5\",\"jobs\":[{\"id\":9,\"name\":\"build\",\"stage\":\"test\",\"status\":\"success\"}] }");
+    } else if joined.starts_with("api projects") {
+        print!("log line\n");
+    } else {
+        eprintln!("unexpected {joined}");
+        std::process::exit(2);
+    }
+}
+"#;
+
+fn fake_glab_env(dir: &std::path::Path, source: &str) -> EnvVar {
+    let exe = build_fake_glab(dir, source);
+    EnvVar::set("PIWRIGHT_GLAB_BIN", &exe)
+}
+
+#[tokio::test]
+async fn agent_decodes_title_and_lists_mrs() {
+    let _lock = env_lock();
+    let dir = std::env::temp_dir().join(format!("pwr-agent-list-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let _user = EnvVar::set("PIWRIGHT_RUST_USER_DATA", &dir);
+    let _bin = fake_glab_env(&dir, FAKE_GLAB_AGENT);
+    let project = project_from(json!({"kind": "native", "dir": dir}));
+    let title = encode_body(&json!({"action": "mr_list"}));
+    assert!(piwright_core::gitlab::agent::decode_title(&title).unwrap().is_some());
+    let value = piwright_core::gitlab::agent::call(&project, &json!({"action": "mr_list"})).await;
+    assert_eq!(value["ok"], json!(true), "{value}");
+    assert_eq!(value["items"][0]["iid"], json!(7));
+    assert_eq!(value["items"][0]["title"], json!("T"));
+}
+
+#[tokio::test]
+async fn agent_mr_view_clips_description_and_limits_comments() {
+    let _lock = env_lock();
+    let dir = std::env::temp_dir().join(format!("pwr-agent-view-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let _user = EnvVar::set("PIWRIGHT_RUST_USER_DATA", &dir);
+    let _bin = fake_glab_env(&dir, FAKE_GLAB_AGENT);
+    let project = project_from(json!({"kind": "native", "dir": dir}));
+    let value = piwright_core::gitlab::agent::call(&project, &json!({"action": "mr_view", "iid": 7})).await;
+    assert_eq!(value["ok"], json!(true), "{value}");
+    assert_eq!(value["description"].as_str().map(|text| text.chars().count()), Some(2000));
+    let comments = value["comments"].as_array().expect("comments");
+    assert_eq!(comments.len(), 20);
+    assert_eq!(comments[0]["body"].as_str().map(|text| text.chars().count()), Some(500));
+    assert!(value.get("commentsError").is_none());
+    assert!(value.get("pipelines").is_none());
+}
+
+#[tokio::test]
+async fn agent_mr_diff_caps_patch_tail() {
+    let _lock = env_lock();
+    let dir = std::env::temp_dir().join(format!("pwr-agent-diff-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    std::fs::write(dir.join("settings.json"), r#"{"gitlabEnabled":true,"gitlabCheckoutDiff":true}"#).expect("settings");
+    let _user = EnvVar::set("PIWRIGHT_RUST_USER_DATA", &dir);
+    let _bin = fake_glab_env(&dir, FAKE_GLAB_AGENT);
+    let project = project_from(json!({"kind": "native", "dir": dir}));
+    let value = piwright_core::gitlab::agent::call(&project, &json!({"action": "mr_diff", "iid": 7})).await;
+    assert_eq!(value["ok"], json!(true), "{value}");
+    assert_eq!(value["truncated"], json!(true));
+    assert_eq!(value["patch"].as_str().map(|text| text.len()), Some(200 * 1024));
+}
+
+#[tokio::test]
+async fn agent_mr_diff_and_checkout_are_gated() {
+    let _lock = env_lock();
+    let dir = std::env::temp_dir().join(format!("pwr-agent-gate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let _user = EnvVar::set("PIWRIGHT_RUST_USER_DATA", &dir);
+    let project = project_from(json!({"kind": "native", "dir": dir}));
+    let value = piwright_core::gitlab::agent::call(&project, &json!({"action": "mr_diff", "iid": 7})).await;
+    assert_eq!(value, json!({"ok": false, "error": "Checkout and diff are disabled."}));
+    let value = piwright_core::gitlab::agent::call(&project, &json!({"action": "mr_checkout", "iid": 7})).await;
+    assert_eq!(value, json!({"ok": false, "error": "Checkout and diff are disabled."}));
+}
+
+#[tokio::test]
+async fn agent_ci_log_returns_tail() {
+    let _lock = env_lock();
+    let dir = std::env::temp_dir().join(format!("pwr-agent-log-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let _user = EnvVar::set("PIWRIGHT_RUST_USER_DATA", &dir);
+    let _bin = fake_glab_env(&dir, FAKE_GLAB_AGENT);
+    let project = project_from(json!({"kind": "native", "dir": dir}));
+    let value = piwright_core::gitlab::agent::call(&project, &json!({"action": "ci_log", "pipelineId": 5, "jobId": 9})).await;
+    assert_eq!(value, json!({"ok": true, "text": "log line\n", "truncated": false}));
+}
+
+#[tokio::test]
+async fn agent_ci_artifacts_rejects_outside_path() {
+    let _lock = env_lock();
+    let dir = std::env::temp_dir().join(format!("pwr-agent-artifacts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let _user = EnvVar::set("PIWRIGHT_RUST_USER_DATA", &dir);
+    let _bin = fake_glab_env(&dir, FAKE_GLAB_AGENT);
+    let project = project_from(json!({"kind": "native", "dir": dir}));
+    let value = piwright_core::gitlab::agent::call(
+        &project,
+        &json!({"action": "ci_artifacts", "pipelineId": 5, "jobId": 9, "dest": "../outside"}),
+    )
+    .await;
+    assert_eq!(value, json!({"ok": false, "error": "Path is outside the project."}));
+}
+
+#[tokio::test]
+async fn agent_rejects_unknown_action_and_bad_body() {
+    let _lock = env_lock();
+    let dir = std::env::temp_dir().join(format!("pwr-agent-unknown-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let _user = EnvVar::set("PIWRIGHT_RUST_USER_DATA", &dir);
+    let project = project_from(json!({"kind": "native", "dir": dir}));
+    let value = piwright_core::gitlab::agent::call(&project, &json!({"action": "bogus"})).await;
+    assert_eq!(value, json!({"ok": false, "error": "Invalid request."}));
+    let value = piwright_core::gitlab::agent::call(&project, &json!([])).await;
+    assert_eq!(value, json!({"ok": false, "error": "Invalid request."}));
+}
+}

@@ -62,6 +62,35 @@ fn has_404(text: &str) -> bool {
     false
 }
 
+pub(crate) async fn view_payload(project: &Project, repo: Option<&str>, iid: i64) -> Value {
+    let viewed = run_json(project, repo, &parse::view_mr_args(iid), GLAB_TIMEOUT).await;
+    if !viewed.ok {
+        return empty_view(&failed(&viewed.error));
+    }
+    let detail = match parse::parse_mr_detail(viewed.data.as_ref().unwrap_or(&Value::Null)) {
+        Some(detail) => detail,
+        None => return empty_view(GLAB_UNEXPECTED_JSON),
+    };
+    let notes = run_json(project, repo, &parse::note_list_args(iid), GLAB_TIMEOUT).await;
+    let (comments, comments_error) = if !notes.ok {
+        (json!([]), json!(failed(&notes.error)))
+    } else {
+        match parse::parse_mr_notes(notes.data.as_ref().unwrap_or(&Value::Null)) {
+            Some(comments) => (json!(comments), json!(null)),
+            None => (json!([]), json!(GLAB_UNEXPECTED_JSON)),
+        }
+    };
+    let pipelines = mr_pipelines_of(project, repo, &detail).await;
+    json!({
+        "ok": true,
+        "detail": detail,
+        "comments": comments,
+        "error": null,
+        "commentsError": comments_error,
+        "pipelines": pipelines,
+    })
+}
+
 pub async fn view(id: u64, args: &[Value]) -> ServerFrame {
     let project = match args.first().and_then(project_entry) {
         Some(project) => project,
@@ -75,36 +104,17 @@ pub async fn view(id: u64, args: &[Value]) -> ServerFrame {
         Some(iid) => iid,
         None => return fail(id, INVALID_REQUEST, empty_view(INVALID_REQUEST)),
     };
-    let repo_ref = repo.as_deref();
-    let viewed = run_json(&project, repo_ref, &parse::view_mr_args(iid), GLAB_TIMEOUT).await;
-    if !viewed.ok {
-        return fail(id, &failed(&viewed.error), empty_view(&failed(&viewed.error)));
-    }
-    let detail = match parse::parse_mr_detail(viewed.data.as_ref().unwrap_or(&Value::Null)) {
-        Some(detail) => detail,
-        None => return fail(id, GLAB_UNEXPECTED_JSON, empty_view(GLAB_UNEXPECTED_JSON)),
-    };
-    let notes = run_json(&project, repo_ref, &parse::note_list_args(iid), GLAB_TIMEOUT).await;
-    let (comments, comments_error) = if !notes.ok {
-        (json!([]), json!(failed(&notes.error)))
+    let payload = view_payload(&project, repo.as_deref(), iid).await;
+    frame_by_ok(id, &payload)
+}
+
+fn frame_by_ok(id: u64, value: &Value) -> ServerFrame {
+    if value.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+        body(id, value.clone())
     } else {
-        match parse::parse_mr_notes(notes.data.as_ref().unwrap_or(&Value::Null)) {
-            Some(comments) => (json!(comments), json!(null)),
-            None => (json!([]), json!(GLAB_UNEXPECTED_JSON)),
-        }
-    };
-    let pipelines = mr_pipelines_of(&project, repo_ref, &detail).await;
-    body(
-        id,
-        json!({
-            "ok": true,
-            "detail": detail,
-            "comments": comments,
-            "error": null,
-            "commentsError": comments_error,
-            "pipelines": pipelines,
-        }),
-    )
+        let error = value.get("error").and_then(Value::as_str).unwrap_or_default().to_string();
+        fail(id, &error, value.clone())
+    }
 }
 
 async fn mr_pipelines_of(project: &Project, repo: Option<&str>, detail: &Value) -> Vec<Value> {
@@ -136,6 +146,32 @@ fn merge_options(args: &[Value]) -> Option<parse::MergeOptions> {
     })
 }
 
+pub(crate) async fn merge_payload(project: &Project, repo: Option<&str>, iid: i64, options: &parse::MergeOptions) -> Value {
+    let result = run(project, repo, &parse::merge_mr_args(iid, options), GLAB_TIMEOUT).await;
+    if !options.auto_merge || result.code != 0 {
+        return action_result(&result);
+    }
+    let data: Value = match serde_json::from_str(&result.stdout) {
+        Ok(data) => data,
+        Err(_) => return json!({ "ok": true, "error": null, "stdout": result.stdout, "stderr": result.stderr }),
+    };
+    let (merged, pipeline_status) = match parse::parse_merge_outcome(&data) {
+        Some(outcome) => outcome,
+        None => return json!({ "ok": true, "error": null, "stdout": result.stdout, "stderr": result.stderr }),
+    };
+    if !merged {
+        return json!({ "ok": true, "error": null, "stdout": "Will auto-merge", "stderr": result.stderr });
+    }
+    if pipeline_status.as_deref() == Some("success") || pipeline_status.as_deref() == Some("skipped") {
+        return json!({ "ok": true, "error": null, "stdout": "Merged", "stderr": result.stderr });
+    }
+    let error = match pipeline_status {
+        Some(status) => format!("Merge request merged before the pipeline succeeded ({status})"),
+        None => "Merge request merged before the pipeline succeeded".to_string(),
+    };
+    json!({ "ok": false, "error": error, "stdout": result.stdout, "stderr": result.stderr })
+}
+
 pub async fn merge(id: u64, args: &[Value]) -> ServerFrame {
     let project = match args.first().and_then(project_entry) {
         Some(project) => project,
@@ -153,39 +189,11 @@ pub async fn merge(id: u64, args: &[Value]) -> ServerFrame {
         Some(options) => options,
         None => return fail(id, INVALID_REQUEST, empty_action(INVALID_REQUEST)),
     };
-    let result = run(&project, repo.as_deref(), &parse::merge_mr_args(iid, &options), GLAB_TIMEOUT).await;
-    if !options.auto_merge || result.code != 0 {
-        return action_frame(id, &result);
-    }
-    let data: Value = match serde_json::from_str(&result.stdout) {
-        Ok(data) => data,
-        Err(_) => return body(id, json!({ "ok": true, "error": null, "stdout": result.stdout, "stderr": result.stderr })),
-    };
-    let (merged, pipeline_status) = match parse::parse_merge_outcome(&data) {
-        Some(outcome) => outcome,
-        None => return body(id, json!({ "ok": true, "error": null, "stdout": result.stdout, "stderr": result.stderr })),
-    };
-    if !merged {
-        return body(id, json!({ "ok": true, "error": null, "stdout": "Will auto-merge", "stderr": result.stderr }));
-    }
-    if pipeline_status.as_deref() == Some("success") || pipeline_status.as_deref() == Some("skipped") {
-        return body(id, json!({ "ok": true, "error": null, "stdout": "Merged", "stderr": result.stderr }));
-    }
-    let error = match pipeline_status {
-        Some(status) => format!("Merge request merged before the pipeline succeeded ({status})"),
-        None => "Merge request merged before the pipeline succeeded".to_string(),
-    };
-    fail(id, &error, json!({ "ok": false, "error": error, "stdout": result.stdout, "stderr": result.stderr }))
+    frame_by_ok(id, &merge_payload(&project, repo.as_deref(), iid, &options).await)
 }
 
 fn action_frame(id: u64, result: &ExecResult) -> ServerFrame {
-    let value = action_result(result);
-    if value.get("ok").and_then(Value::as_bool).unwrap_or(false) {
-        body(id, value)
-    } else {
-        let error = value.get("error").and_then(Value::as_str).unwrap_or_default().to_string();
-        fail(id, &error, value)
-    }
+    frame_by_ok(id, &action_result(result))
 }
 
 pub async fn cancel_auto_merge(id: u64, args: &[Value]) -> ServerFrame {
@@ -322,6 +330,28 @@ fn empty_create(error: &str) -> Value {
     json!({ "ok": false, "iid": null, "error": error, "stdout": "", "stderr": "" })
 }
 
+pub(crate) async fn create_payload(project: &Project, repo: Option<&str>, options: &parse::CreateOptions) -> Value {
+    let mut result = run(project, repo, &parse::create_mr_args(options), GLAB_TIMEOUT).await;
+    if result.code != 0 && glab_json_format_unsupported(&result) {
+        result = run(project, repo, &without_json_format(&parse::create_mr_args(options)), GLAB_TIMEOUT).await;
+    }
+    if result.code != 0 {
+        return json!({ "ok": false, "iid": null, "error": failed_run(&result), "stdout": result.stdout, "stderr": result.stderr });
+    }
+    match parse::parse_created_mr_iid(&result.stdout) {
+        Some(iid) => json!({ "ok": true, "iid": iid, "error": null, "stdout": result.stdout, "stderr": result.stderr }),
+        None => {
+            let stdout = result.stdout.trim();
+            let error = if stdout.is_empty() {
+                "glab did not return a merge request id".to_string()
+            } else {
+                stdout.to_string()
+            };
+            json!({ "ok": false, "iid": null, "error": error, "stdout": result.stdout, "stderr": result.stderr })
+        }
+    }
+}
+
 pub async fn create(id: u64, args: &[Value]) -> ServerFrame {
     let project = match args.first().and_then(project_entry) {
         Some(project) => project,
@@ -335,25 +365,7 @@ pub async fn create(id: u64, args: &[Value]) -> ServerFrame {
         Some(options) => options,
         None => return fail(id, INVALID_REQUEST, empty_create(INVALID_REQUEST)),
     };
-    let mut result = run(&project, repo.as_deref(), &parse::create_mr_args(&options), GLAB_TIMEOUT).await;
-    if result.code != 0 && glab_json_format_unsupported(&result) {
-        result = run(&project, repo.as_deref(), &without_json_format(&parse::create_mr_args(&options)), GLAB_TIMEOUT).await;
-    }
-    if result.code != 0 {
-        return fail(id, &failed_run(&result), json!({ "ok": false, "iid": null, "error": failed_run(&result), "stdout": result.stdout, "stderr": result.stderr }));
-    }
-    match parse::parse_created_mr_iid(&result.stdout) {
-        Some(iid) => body(id, json!({ "ok": true, "iid": iid, "error": null, "stdout": result.stdout, "stderr": result.stderr })),
-        None => {
-            let stdout = result.stdout.trim();
-            let error = if stdout.is_empty() {
-                "glab did not return a merge request id".to_string()
-            } else {
-                stdout.to_string()
-            };
-            fail(id, &error, json!({ "ok": false, "iid": null, "error": error, "stdout": result.stdout, "stderr": result.stderr }))
-        }
-    }
+    frame_by_ok(id, &create_payload(&project, repo.as_deref(), &options).await)
 }
 
 fn empty_branch(error: &str) -> Value {

@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod ci;
 pub mod lists;
 pub mod mr;
