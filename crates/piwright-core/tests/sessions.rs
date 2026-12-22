@@ -404,7 +404,9 @@ async fn two_clients_receive_identical_pi_events() {
     let (result_first, events_first) = collect(&mut first, 2, 4).await;
     let events_second = collect_events(&mut second, 4).await;
     assert_eq!(result_first["value"], json!({ "ok": true, "error": null }));
-    assert_eq!(events_first, events_second);
+    // session_stats после хода приходит асинхронно, поэтому окно collect у двух клиентов может
+    // захватить разное его количество: сравниваем перевод pi-событий без него.
+    assert_eq!(turn_bodies(&events_first), turn_bodies(&events_second));
     assert_eq!(turn_bodies(&events_first).len(), 4);
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_PI_BIN");
