@@ -21,8 +21,10 @@ const PATH_OUTSIDE: &str = "Path is outside the project.";
 
 pub fn decode_title(title: &str) -> Option<Option<Value>> {
     let rest = title.strip_prefix(GITLAB_AGENT_PREFIX)?;
-    let bytes = base64::engine::general_purpose::STANDARD.decode(rest).ok()?;
-    Some(serde_json::from_slice::<Value>(&bytes).ok())
+    match base64::engine::general_purpose::STANDARD.decode(rest) {
+        Ok(bytes) => Some(serde_json::from_slice::<Value>(&bytes).ok()),
+        Err(_) => Some(None),
+    }
 }
 
 pub async fn call(project: &Project, body: &Value) -> Value {
@@ -392,6 +394,7 @@ mod tests {
         assert_eq!(decode_title("other:title"), None);
         assert_eq!(decode_title(&encode(r#"{"action":"ci_list"}"#)), Some(Some(json!({"action": "ci_list"}))));
         assert_eq!(decode_title(&encode("not json")), Some(None));
+        assert_eq!(decode_title("piwright:gitlab:not base64 !!"), Some(None));
     }
 
     #[test]
