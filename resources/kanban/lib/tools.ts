@@ -377,13 +377,14 @@ export async function kanbanPickTask(
   }
   const description = card.description.length > 0 ? `\n\nDescription:\n${card.description}` : ''
   const checklist = checklistSection(card)
+  const blocks = blocksSection(card)
   const comments = await commentsSection(ctx.root, card)
   const workflow = ctx.board.workflows.find((item) => item.columnId === column.id)
   const workflowText = workflow !== undefined ? `\n\nWorkflow for column "${column.name}":\n${workflow.text}` : ''
   return {
     text:
       `Picked card ${card.id} "${card.title}" (column "${column.name}").` +
-      ` The card is not moved — move it with kanban_move according to the workflow when appropriate.${sessionNote}${description}${checklist}${comments.text}${workflowText}`,
+      ` The card is not moved — move it with kanban_move according to the workflow when appropriate.${sessionNote}${description}${checklist}${blocks}${comments.text}${workflowText}`,
     details: {
       picked: true,
       cardId: card.id,
