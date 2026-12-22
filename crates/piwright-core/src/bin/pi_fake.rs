@@ -75,6 +75,9 @@ fn rpc_loop() {
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .unwrap_or_else(|| json!([]));
+    let fake_model = std::env::var("PIWRIGHT_FAKE_MODEL").unwrap_or_else(|_| "fake/fake".to_string());
+    let (model_provider, model_id) =
+        fake_model.split_once('/').unwrap_or((fake_model.as_str(), fake_model.as_str()));
     let mut fork_messages: Vec<Value> = std::env::var("PIWRIGHT_FAKE_FORK_MESSAGES")
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
@@ -110,9 +113,9 @@ fn rpc_loop() {
                 "sessionFile": if forked { forked_session.clone().unwrap_or_else(|| session_file.clone()) } else { session_file.clone() },
                 "sessionName": session_name,
                 "model": {
-                    "provider": "fake",
-                    "id": "fake",
-                    "name": "fake",
+                    "provider": model_provider,
+                    "id": model_id,
+                    "name": model_id,
                     "contextWindow": 1000,
                     "imageInput": std::env::var("PIWRIGHT_FAKE_IMAGE").ok().as_deref() == Some("1")
                 },

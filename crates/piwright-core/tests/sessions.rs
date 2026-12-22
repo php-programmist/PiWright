@@ -1508,6 +1508,98 @@ async fn session_stats_arrives_at_handshake_before_prompt() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+fn prompt_messages(log: &std::path::Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(log) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|frame| frame["type"].as_str() == Some("prompt"))
+        .filter_map(|frame| frame["message"].as_str().map(str::to_string))
+        .collect()
+}
+
+fn count_usage_prompts(log: &std::path::Path) -> usize {
+    prompt_messages(log)
+        .iter()
+        .filter(|message| message.as_str() == "/xai-usage status on")
+        .count()
+}
+
+fn count_slash_prompts(log: &std::path::Path) -> usize {
+    prompt_messages(log).iter().filter(|message| message.starts_with('/')).count()
+}
+
+#[tokio::test]
+async fn usage_probe_fires_for_xai_providers_once_per_visit() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("usage-probe");
+    let user = fresh_dir("usage-probe-user");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    let log = dir.join("fake.log");
+    std::env::set_var("PIWRIGHT_FAKE_LOG", &log);
+    std::env::set_var(
+        "PIWRIGHT_FAKE_MODELS",
+        r#"[{"provider":"p","id":"m","name":"m","contextWindow":1000},{"provider":"xai","id":"grok-4.7","name":"Grok 4.7","contextWindow":1000},{"provider":"xai-auth","id":"grok-4.7","name":"Grok 4.7","contextWindow":1000}]"#,
+    );
+    std::env::set_var("PIWRIGHT_FAKE_COMMANDS", "xai-usage");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    assert_eq!(created["ok"], json!(true));
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "go", [], null])).await;
+    let (result, _) = collect(&mut socket, 2, 0).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    assert_eq!(count_usage_prompts(&log), 0, "default fake model must not be probed");
+    let mut id = 3;
+    for (key, expected) in [("xai/grok-4.7", 1), ("xai/grok-4.7", 1), ("p/m", 1), ("xai-auth/grok-4.7", 2)] {
+        send_invoke_args(&mut socket, id, "session:set-model", json!([host.clone(), key])).await;
+        let (result, _) = collect(&mut socket, id, 0).await;
+        assert_eq!(result["value"], json!({ "ok": true, "error": null }), "set-model {key}");
+        assert_eq!(count_usage_prompts(&log), expected, "probe count after set-model {key}");
+        id += 1;
+    }
+    std::env::set_var("PIWRIGHT_FAKE_SESSION", dir.join("fake2.jsonl"));
+    std::env::remove_var("PIWRIGHT_FAKE_COMMANDS");
+    let log2 = dir.join("fake2.log");
+    std::env::set_var("PIWRIGHT_FAKE_LOG", &log2);
+    send_invoke_args(&mut socket, id, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, id, 0).await;
+    let host2 = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host2).await;
+    id += 1;
+    send_invoke_args(&mut socket, id, "session:set-model", json!([host2, "xai/grok-4.7"])).await;
+    let (result, _) = collect(&mut socket, id, 0).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    assert_eq!(count_usage_prompts(&log2), 0, "no probe without the extension command");
+    assert_eq!(count_slash_prompts(&log2), 0, "no slash prompt without the extension command");
+    std::env::set_var("PIWRIGHT_FAKE_SESSION", dir.join("fake3.jsonl"));
+    std::env::set_var("PIWRIGHT_FAKE_MODEL", "xai/grok-4.7");
+    std::env::set_var("PIWRIGHT_FAKE_COMMANDS", "xai-usage");
+    let log3 = dir.join("fake3.log");
+    std::env::set_var("PIWRIGHT_FAKE_LOG", &log3);
+    send_invoke_args(&mut socket, id, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, id, 0).await;
+    let host3 = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host3).await;
+    assert_eq!(count_usage_prompts(&log3), 1, "startup probes the model pi reports");
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::env::remove_var("PIWRIGHT_FAKE_LOG");
+    std::env::remove_var("PIWRIGHT_FAKE_MODELS");
+    std::env::remove_var("PIWRIGHT_FAKE_COMMANDS");
+    std::env::remove_var("PIWRIGHT_FAKE_MODEL");
+    std::fs::remove_dir_all(&user).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[tokio::test]
 async fn session_stats_arrives_again_after_turn_end() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());

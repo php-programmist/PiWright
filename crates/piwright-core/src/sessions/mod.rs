@@ -31,6 +31,7 @@ pub(crate) mod history;
 mod plan;
 mod tabs;
 mod title;
+mod usage_probes;
 
 use dialogs::{
     decode_ask_qa_pairs, decode_extension_dialog, decode_extension_ui, encode_dialog_answer, telegram_text,
@@ -99,6 +100,7 @@ struct Session {
     checkpoints: Mutex<HashMap<usize, (String, i64)>>,
     checkpoints_loaded: Mutex<bool>,
     next_prompt_slot: Mutex<Option<usize>>,
+    usage_probed: Mutex<Option<String>>,
 }
 
 struct Meta {
@@ -512,6 +514,7 @@ impl SessionHub {
                 let _ = self.apply_thinking(&entry, remembered, true).await;
             }
         }
+        self.probe_usage(&entry).await;
         Ok(json!({ "ok": true, "error": null }))
     }
 
@@ -832,6 +835,7 @@ impl SessionHub {
             checkpoints: Mutex::new(HashMap::new()),
             checkpoints_loaded: Mutex::new(false),
             next_prompt_slot: Mutex::new(None),
+            usage_probed: Mutex::new(None),
             meta: Mutex::new(Meta {
                 title: title.unwrap_or("New Chat").to_string(),
                 session_name: None,
@@ -890,6 +894,7 @@ impl SessionHub {
         if entry.closed.load(Ordering::SeqCst) {
             return Err("session was closed".to_string());
         }
+        *entry.usage_probed.lock().expect("usage probe lock") = None;
         let project = entry.project.clone();
         let dir = project
             .get("dir")
@@ -946,6 +951,7 @@ impl SessionHub {
                 return Err("session was closed".to_string());
             }
             self.sync_prompt_slot(entry).await;
+            self.probe_usage(entry).await;
             if let Some(model) = extra.model {
                 let _ = self.set_model(&entry.host_id, model).await;
             }
@@ -1084,6 +1090,27 @@ impl SessionHub {
 
     async fn call(&self, entry: &Session, command: &str, args: Option<&Value>) -> Result<Value, String> {
         pi_call(entry, command, args).await
+    }
+
+    async fn probe_usage(&self, entry: &Arc<Session>) {
+        let provider = {
+            let meta = entry.meta.lock().expect("meta lock");
+            meta.model.as_deref().and_then(|model| model.split('/').next()).map(str::to_string)
+        };
+        let Some(provider) = provider else { return };
+        {
+            let mut probed = entry.usage_probed.lock().expect("usage probe lock");
+            if probed.as_deref() == Some(provider.as_str()) {
+                return;
+            }
+            *probed = Some(provider.clone());
+        }
+        let message = {
+            let meta = entry.meta.lock().expect("meta lock");
+            usage_probes::usage_prompt_for(Some(&provider), &meta.commands)
+        };
+        let Some(message) = message else { return };
+        let _ = self.call(entry, "prompt", Some(&json!({ "message": message }))).await;
     }
 
     async fn replay(&self, entry: &Session) {
