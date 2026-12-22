@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import {
   GLAB_UNEXPECTED_JSON,
   mergePipelineNodes,
+  mergeRequestPipelineQuery,
+  mrPipelinesQuery,
   mrProjectPath,
   parseMergeRequestList,
   parseMrPipelines,
@@ -14,6 +16,19 @@ import type { ProjectEntry } from '../src/shared/ipc-contracts'
 import type { GlabJsonResult, GlabRunResult } from '../src/main/gitlab/gitlab-service'
 
 const project: ProjectEntry = { kind: 'native', dir: 'D:/proj' }
+
+function braceBalance(query: string): [number, number] {
+  return [query.split('{').length - 1, query.split('}').length - 1]
+}
+
+describe('graphql query templates', () => {
+  it('mrPipelinesQuery is brace-balanced', () => {
+    expect(braceBalance(mrPipelinesQuery('overseer/core', 431))).toEqual([9, 9])
+  })
+  it('mergeRequestPipelineQuery is brace-balanced', () => {
+    expect(braceBalance(mergeRequestPipelineQuery('overseer/core', [1, 2]))).toEqual([9, 9])
+  })
+})
 
 function json<T>(data: unknown, ok = true, error: string | null = null): GlabJsonResult<T> {
   return { ok, data: ok ? (data as T) : null, error, code: ok ? 0 : 1, stdout: '', stderr: error ?? '' }

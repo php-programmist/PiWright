@@ -135,12 +135,12 @@ export function mrProjectPath(raw: unknown): string | null {
 export function mergeRequestPipelineQuery(path: string, iids: number[]): string {
   const escaped = path.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
   const list = iids.map((iid) => `"${iid}"`).join(', ')
-  return `query { project(fullPath: "${escaped}") { mergeRequests(iids: [${list}]) { nodes { iid headPipeline { id status stages(first: 20) { nodes { name status jobs(first: 50) { nodes { name status } } } } } } } }`
+  return `query { project(fullPath: "${escaped}") { mergeRequests(iids: [${list}]) { nodes { iid headPipeline { id status stages(first: 20) { nodes { name status jobs(first: 50) { nodes { name status } } } } } } } } }`
 }
 
 export function mrPipelinesQuery(path: string, iid: number): string {
   const escaped = path.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-  return `query { project(fullPath: "${escaped}") { mergeRequest(iid: "${iid}") { pipelines(first: 20) { nodes { id status sha stages(first: 20) { nodes { name status jobs(first: 50) { nodes { name status } } } } } } } }`
+  return `query { project(fullPath: "${escaped}") { mergeRequest(iid: "${iid}") { pipelines(first: 20) { nodes { id status sha stages(first: 20) { nodes { name status jobs(first: 50) { nodes { name status } } } } } } } } }`
 }
 
 const STATUS_RANK: Record<string, number> = {
