@@ -63,6 +63,16 @@ fn rpc_loop() {
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .unwrap_or_else(|| json!([]));
+    let mut fork_messages: Vec<Value> = std::env::var("PIWRIGHT_FAKE_FORK_MESSAGES")
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|raw| raw.as_array().cloned())
+        .unwrap_or_default();
+    let mut fork_entry_seq = fork_messages.len();
+    let forked_session = std::env::var("PIWRIGHT_FAKE_FORKED_SESSION")
+        .ok()
+        .filter(|value| !value.is_empty());
+    let mut forked = false;
     let mut line = String::new();
     loop {
         line.clear();
@@ -85,7 +95,7 @@ fn rpc_loop() {
         match command {
             "get_state" => respond(&id, command, json!({
                 "sessionId": "fake",
-                "sessionFile": session_file,
+                "sessionFile": if forked { forked_session.clone().unwrap_or_else(|| session_file.clone()) } else { session_file.clone() },
                 "sessionName": session_name,
                 "model": {
                     "provider": "fake",
@@ -117,6 +127,24 @@ fn rpc_loop() {
                     respond_err(&id, command, "unknown thinking level");
                 }
             }
+            "get_fork_messages" => respond(&id, command, json!({ "messages": fork_messages.clone() })),
+            "fork" => {
+                if std::env::var("PIWRIGHT_FAKE_FORK_FAIL").ok().as_deref() == Some("1") {
+                    respond_err(&id, command, "nope");
+                } else if std::env::var("PIWRIGHT_FAKE_FORK_CANCELLED").ok().as_deref() == Some("1") {
+                    respond(&id, command, json!({ "cancelled": true }));
+                } else {
+                    forked = true;
+                    let entry_id = request.get("entryId").and_then(Value::as_str).unwrap_or("");
+                    if let Some(position) = fork_messages
+                        .iter()
+                        .position(|message| message.get("entryId").and_then(Value::as_str) == Some(entry_id))
+                    {
+                        fork_messages.truncate(position);
+                    }
+                    respond(&id, command, json!({}));
+                }
+            }
             "clear_queue" => respond(&id, command, json!({ "steering": [], "followUp": [] })),
             "get_messages" => respond(&id, command, json!({ "messages": [
                 { "role": "system", "content": "sys", "sections": { "intro": "abc", "old": null }, "toolsAdded": [{ "name": "read" }], "toolsRemoved": [{ "name": "old" }] },
@@ -129,6 +157,10 @@ fn rpc_loop() {
                 { "role": "compactionSummary", "tokensBefore": 1234 }
             ] })),
             "prompt" | "steer" | "follow_up" => {
+                if command == "prompt" && !message.starts_with("Invent a short title") {
+                    fork_entry_seq += 1;
+                    fork_messages.push(json!({ "entryId": format!("e{fork_entry_seq}"), "text": message }));
+                }
                 match (command, message) {
                     ("prompt", "hold") => emit(&json!({ "type": "agent_start" })),
                     ("prompt", "go") => {

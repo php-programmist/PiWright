@@ -24,6 +24,7 @@ use crate::settings;
 use crate::win_spawn::hide_console;
 
 mod breakdown;
+mod checkpoints;
 mod dialogs;
 pub(crate) mod history;
 mod plan;
@@ -94,6 +95,9 @@ struct Session {
     closed: AtomicBool,
     startup: watch::Sender<bool>,
     meta: Mutex<Meta>,
+    checkpoints: Mutex<HashMap<usize, (String, i64)>>,
+    checkpoints_loaded: Mutex<bool>,
+    next_prompt_slot: Mutex<Option<usize>>,
 }
 
 struct Meta {
@@ -267,8 +271,157 @@ impl SessionHub {
                 fields["images"] = Value::Array(blocks);
             }
         }
-        self.call(&entry, command, Some(&fields)).await?;
+        let captured_slot = self.capture_prompt_checkpoint(&entry).await;
+        let result = self.call(&entry, command, Some(&fields)).await;
+        if result.is_err() {
+            if let Some(slot) = captured_slot {
+                entry.checkpoints.lock().expect("checkpoints lock").remove(&slot);
+                self.persist_checkpoints(&entry);
+            }
+        }
+        result?;
         Ok(json!({ "ok": true, "error": null }))
+    }
+
+    /// Code checkpoint before sending a prompt: slot = count of user prompts in the branch; increment is unconditional.
+    async fn capture_prompt_checkpoint(&self, entry: &Session) -> Option<usize> {
+        let slot = (*entry.next_prompt_slot.lock().expect("next prompt slot lock"))?;
+        *entry.next_prompt_slot.lock().expect("next prompt slot lock") = Some(slot + 1);
+        if entry.meta.lock().expect("meta lock").session_file.is_none() {
+            return None;
+        }
+        self.ensure_checkpoints_loaded(entry).await;
+        let project = project_of(std::slice::from_ref(&entry.project))?;
+        let capture = crate::git::checkpoints::capture(&project).await;
+        let sha = capture.sha.filter(|_| capture.ok)?;
+        entry
+            .checkpoints
+            .lock()
+            .expect("checkpoints lock")
+            .insert(slot, (sha, now_ms()));
+        self.persist_checkpoints(entry);
+        Some(slot)
+    }
+
+    async fn ensure_checkpoints_loaded(&self, entry: &Session) {
+        if *entry.checkpoints_loaded.lock().expect("checkpoints loaded lock") {
+            return;
+        }
+        let Some(session_file) = entry.meta.lock().expect("meta lock").session_file.clone() else {
+            return;
+        };
+        let map = checkpoints::CheckpointStore::new().load(&session_file);
+        *entry.checkpoints.lock().expect("checkpoints lock") = map;
+        *entry.checkpoints_loaded.lock().expect("checkpoints loaded lock") = true;
+    }
+
+    fn persist_checkpoints(&self, entry: &Session) {
+        let Some(session_file) = entry.meta.lock().expect("meta lock").session_file.clone() else {
+            return;
+        };
+        let map = entry.checkpoints.lock().expect("checkpoints lock").clone();
+        checkpoints::CheckpointStore::new().save(&session_file, &map);
+    }
+
+    async fn fork_messages(&self, entry: &Session) -> Result<Vec<(String, String)>, String> {
+        let response = self.call(entry, "get_fork_messages", None).await?;
+        let messages = response
+            .get("data")
+            .and_then(|data| data.get("messages"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(messages
+            .iter()
+            .filter_map(|message| {
+                let entry_id = message.get("entryId").and_then(Value::as_str)?;
+                let text = message.get("text").and_then(Value::as_str)?;
+                Some((entry_id.to_string(), text.to_string()))
+            })
+            .collect())
+    }
+
+    async fn sync_prompt_slot(&self, entry: &Session) {
+        if let Ok(messages) = self.fork_messages(entry).await {
+            *entry.next_prompt_slot.lock().expect("next prompt slot lock") = Some(messages.len());
+        }
+    }
+
+    /// Rewind session and code to a prompt checkpoint: fork moves pi to a new branch, worktree comes from the snapshot.
+    pub async fn rewind(&self, host_id: &str, text: &str, occurrence: u64) -> Result<Value, String> {
+        let entry = self.entry(host_id).await.ok_or_else(|| "Session not found".to_string())?;
+        if entry.streaming.load(Ordering::SeqCst) {
+            return Ok(json!({
+                "ok": false,
+                "error": "Session is busy — wait for the current turn to finish",
+                "codeRestored": Value::Null
+            }));
+        }
+        let messages = self.fork_messages(&entry).await.unwrap_or_default();
+        let Some(target) = match_prompt_from_tail(&messages, text, occurrence) else {
+            return Ok(json!({ "ok": false, "error": "Prompt not found in session history", "codeRestored": Value::Null }));
+        };
+        self.ensure_checkpoints_loaded(&entry).await;
+        let checkpoint = entry.checkpoints.lock().expect("checkpoints lock").get(&target).cloned();
+        let code_restored = if let Some((sha, _)) = checkpoint {
+            let Some(project) = project_of(std::slice::from_ref(&entry.project)) else {
+                return Err("invalid project".to_string());
+            };
+            match crate::git::checkpoints::restore(&project, &sha).await {
+                Ok(()) => json!(true),
+                Err(error) => {
+                    return Ok(json!({ "ok": false, "error": format!("Code restore failed: {error}"), "codeRestored": false }));
+                }
+            }
+        } else {
+            json!(false)
+        };
+        let note = if code_restored.as_bool() == Some(true) {
+            " (code was rolled back; the previous state is in git stash)"
+        } else {
+            ""
+        };
+        let fork = match self.call(&entry, "fork", Some(&json!({ "entryId": messages[target].0 }))).await {
+            Ok(response) => response,
+            Err(error) => {
+                return Ok(json!({ "ok": false, "error": format!("fork failed: {error}{note}"), "codeRestored": code_restored }));
+            }
+        };
+        if fork
+            .get("data")
+            .and_then(|data| data.get("cancelled"))
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            return Ok(json!({ "ok": false, "error": format!("Rewind was cancelled{note}"), "codeRestored": code_restored }));
+        }
+        let response = match self.call(&entry, "get_state", None).await {
+            Ok(response) => response,
+            Err(error) => return Ok(json!({ "ok": false, "error": error, "codeRestored": Value::Null })),
+        };
+        {
+            let data = response.get("data");
+            let mut meta = entry.meta.lock().expect("meta lock");
+            if let Some(file) = data
+                .and_then(|data| data.get("sessionFile"))
+                .and_then(Value::as_str)
+                .filter(|file| !file.is_empty())
+            {
+                meta.session_file = Some(file.to_string());
+            }
+            if let Some(id) = data
+                .and_then(|data| data.get("sessionId"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+            {
+                meta.session_id = Some(id.to_string());
+            }
+        }
+        self.sync_prompt_slot(&entry).await;
+        self.emit_status(&entry).await;
+        entry.checkpoints.lock().expect("checkpoints lock").retain(|slot, _| *slot < target);
+        self.persist_checkpoints(&entry);
+        Ok(json!({ "ok": true, "error": Value::Null, "codeRestored": code_restored }))
     }
 
     /// Авто-переименование первого промпта (Electron maybeGenerateTitle): одноразовый pi придумывает
@@ -671,6 +824,9 @@ impl SessionHub {
             grace_gen: AtomicU64::new(0),
             closed: AtomicBool::new(false),
             startup: startup_tx,
+            checkpoints: Mutex::new(HashMap::new()),
+            checkpoints_loaded: Mutex::new(false),
+            next_prompt_slot: Mutex::new(None),
             meta: Mutex::new(Meta {
                 title: title.unwrap_or("New Chat").to_string(),
                 session_name: None,
@@ -784,6 +940,7 @@ impl SessionHub {
             if entry.closed.load(Ordering::SeqCst) {
                 return Err("session was closed".to_string());
             }
+            self.sync_prompt_slot(entry).await;
             if let Some(model) = extra.model {
                 let _ = self.set_model(&entry.host_id, model).await;
             }
@@ -2187,6 +2344,27 @@ fn pi_args(extension_paths: &[String]) -> Vec<String> {
         args.push(path.clone());
     }
     args
+}
+
+/// Prompt index in get_fork_messages: match text from the tail, occurrence 0 = last match.
+fn match_prompt_from_tail(messages: &[(String, String)], text: &str, occurrence: u64) -> Option<usize> {
+    let mut seen: u64 = 0;
+    for index in (0..messages.len()).rev() {
+        if messages[index].1.trim() == text.trim() {
+            if seen == occurrence {
+                return Some(index);
+            }
+            seen += 1;
+        }
+    }
+    None
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn hex(bytes: &[u8]) -> String {

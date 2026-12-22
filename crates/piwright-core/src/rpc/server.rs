@@ -415,6 +415,7 @@ fn is_session_channel(channel: &str) -> bool {
             | "loops:snapshot"
             | "stats:query"
             | "session:abort"
+            | "session:rewind"
             | "session:set-model"
             | "session:set-thinking"
             | "session:respond-dialog"
@@ -516,6 +517,18 @@ async fn local_session_frame(frame: &ClientFrame, hub: &Arc<SessionHub>) -> Serv
                     Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
                 },
                 None => value_result(frame.id, json!({ "ok": false, "error": "Invalid request" })),
+            }
+        }
+        "session:rewind" => {
+            let host_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
+            let text = frame.args.get(1).and_then(Value::as_str).unwrap_or("");
+            let occurrence = frame.args.get(2).and_then(Value::as_u64).unwrap_or(0);
+            hub.await_ready(host_id).await;
+            match hub.rewind(host_id, text, occurrence).await {
+                Ok(value) => value_result(frame.id, value),
+                Err(error) => {
+                    value_result(frame.id, json!({ "ok": false, "error": error, "codeRestored": Value::Null }))
+                }
             }
         }
         "session:set-model" => {

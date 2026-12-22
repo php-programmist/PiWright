@@ -334,7 +334,12 @@ async fn handoff_opens_linked_session_with_prompt() {
         }
     }
     assert!(created, "handoff_created missing");
-    let log = log_text(&env);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut log = log_text(&env);
+    while !log.contains("carry context") && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        log = log_text(&env);
+    }
     assert!(log.contains("\"parentSession\":"), "lineage missing: {log}");
     assert!(log.contains("carry context"), "handoff prompt missing: {log}");
     drop(socket);
