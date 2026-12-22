@@ -405,6 +405,7 @@ fn is_session_channel(channel: &str) -> bool {
             | "session:schedule"
             | "session:scheduled-list"
             | "session:scheduled-cancel"
+            | "session:commands"
             | "loop:start"
             | "loop:stop"
             | "loop:resume"
@@ -559,6 +560,10 @@ async fn local_session_frame(frame: &ClientFrame, hub: &Arc<SessionHub>) -> Serv
             }
         }
         "session:pending-dialogs" => value_result(frame.id, hub.pending_dialogs().await),
+        "session:commands" => {
+            let host_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
+            value_result(frame.id, hub.commands(host_id).await)
+        }
         "telegram:toggle-session" => {
             let host_id = frame.args.first().and_then(Value::as_str);
             let enabled = frame.args.get(1).and_then(Value::as_bool).unwrap_or(false);

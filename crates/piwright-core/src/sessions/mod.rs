@@ -102,7 +102,7 @@ struct Meta {
     thinking_level: Option<String>,
     thinking_levels: Vec<String>,
     models: Vec<Value>,
-    commands: Vec<String>,
+    commands: Vec<Value>,
 }
 
 impl SessionHub {
@@ -344,6 +344,29 @@ impl SessionHub {
         self.apply_thinking(&entry, level, true).await
     }
 
+    /// Electron parity: fresh `get_commands` per call; handshake cache is fallback only and keeps `ok: true`.
+    pub async fn commands(&self, host_id: &str) -> Value {
+        let Some(entry) = self.entry(host_id).await else {
+            return json!({ "ok": false, "error": "Session not found", "commands": [] });
+        };
+        self.wait_startup(&entry).await;
+        match self.call(&entry, "get_commands", None).await {
+            Ok(response) => {
+                let commands: Vec<Value> = response
+                    .get("data")
+                    .and_then(|data| data.get("commands"))
+                    .and_then(Value::as_array)
+                    .map(|list| list.iter().filter_map(decode_slash_command).collect())
+                    .unwrap_or_default();
+                json!({ "ok": true, "error": null, "commands": commands })
+            }
+            Err(_) => {
+                let commands = entry.meta.lock().expect("meta lock").commands.clone();
+                json!({ "ok": true, "error": null, "commands": commands })
+            }
+        }
+    }
+
     async fn apply_thinking(&self, entry: &Session, level: &str, persist: bool) -> Result<(), String> {
         self.call(entry, "set_thinking_level", Some(&json!({ "level": level }))).await?;
         entry.meta.lock().expect("meta lock").thinking_level = Some(level.to_string());
@@ -411,7 +434,7 @@ impl SessionHub {
 
     async fn refresh_single_catalog(&self, entry: &Session) -> Result<(), String> {
         let commands = entry.meta.lock().expect("meta lock").commands.clone();
-        if commands.iter().any(|c| c == MODELS_REFRESH_COMMAND) {
+        if commands.iter().any(|c| c.get("name").and_then(Value::as_str) == Some(MODELS_REFRESH_COMMAND)) {
             self.call(entry, "prompt", Some(&json!({ "message": format!("/{}", MODELS_REFRESH_COMMAND) }))).await?;
         }
         let response = self.call(entry, "get_available_models", None).await?;
@@ -732,7 +755,7 @@ impl SessionHub {
                     let commands = data
                         .and_then(|data| data.get("commands"))
                         .and_then(Value::as_array)
-                        .map(|list| list.iter().filter_map(|c| c.get("name").and_then(Value::as_str).map(str::to_string)).collect())
+                        .map(|list| list.iter().filter_map(decode_slash_command).collect())
                         .unwrap_or_default();
                     entry.meta.lock().expect("meta lock").commands = commands;
                 }
@@ -1394,6 +1417,16 @@ pub(super) fn grace_ms() -> u64 {
 const EXTENDED_THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 // Порт `decodeModel` из Electron: провайдер и id обязательны, остальное подставляется.
+// Port of Electron `decodeCommands`: string name required; description/source null when not strings.
+fn decode_slash_command(value: &Value) -> Option<Value> {
+    let name = value.get("name").and_then(Value::as_str)?;
+    Some(json!({
+        "name": name,
+        "description": value.get("description").and_then(Value::as_str),
+        "source": value.get("source").and_then(Value::as_str)
+    }))
+}
+
 fn decode_pi_model(value: &Value) -> Option<Value> {
     let provider = value.get("provider").and_then(Value::as_str)?;
     let id = value.get("id").and_then(Value::as_str)?;
