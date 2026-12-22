@@ -23,6 +23,7 @@ use crate::rpc::frames::ServerFrame;
 use crate::settings;
 use crate::win_spawn::hide_console;
 
+mod breakdown;
 mod dialogs;
 pub(crate) mod history;
 mod plan;
@@ -424,6 +425,29 @@ impl SessionHub {
                 let commands = entry.meta.lock().expect("meta lock").commands.clone();
                 json!({ "ok": true, "error": null, "commands": commands })
             }
+        }
+    }
+
+    // Mirror of session-host.ts contextBreakdown(): a dead process yields breakdown null, not an error.
+    pub async fn context_breakdown(&self, host_id: &str) -> Value {
+        let Some(entry) = self.entry(host_id).await else {
+            return json!({ "ok": false, "error": "Session not found", "breakdown": null });
+        };
+        self.wait_startup(&entry).await;
+        if entry.state.load(Ordering::SeqCst) == STATE_DISCONNECTED {
+            return json!({ "ok": true, "error": null, "breakdown": null });
+        }
+        match self.call(&entry, "get_messages", None).await {
+            Ok(response) => {
+                let messages = response
+                    .get("data")
+                    .and_then(|data| data.get("messages"))
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                json!({ "ok": true, "error": null, "breakdown": breakdown::estimate_context_breakdown(&messages) })
+            }
+            Err(error) => json!({ "ok": false, "error": error, "breakdown": null }),
         }
     }
 

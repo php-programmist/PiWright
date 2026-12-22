@@ -716,6 +716,59 @@ async fn session_commands_unknown_host_fails() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+#[tokio::test]
+async fn session_context_breakdown_returns_estimate() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("context-breakdown");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    send_invoke_args(&mut socket, 2, "session:context-breakdown", json!([host])).await;
+    let (result, _) = collect(&mut socket, 2, 0).await;
+    assert_eq!(
+        result["value"],
+        json!({
+            "ok": true,
+            "error": null,
+            "breakdown": {
+                "contextTokens": 44,
+                "userMessages": 2,
+                "assistantText": 6,
+                "assistantToolCalls": 5,
+                "toolResults": 2,
+                "other": 23,
+                "systemAndTools": 6
+            }
+        })
+    );
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn session_context_breakdown_unknown_host_fails() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("context-breakdown-unknown");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "session:context-breakdown", json!(["no-such-host"])).await;
+    let (result, _) = collect(&mut socket, 1, 0).await;
+    assert_eq!(result["value"], json!({ "ok": false, "error": "Session not found", "breakdown": null }));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 async fn collect_result_and_status(socket: &mut Socket, id: u64) -> (Value, Option<Value>) {
     let mut result = None;
     let mut status = None;

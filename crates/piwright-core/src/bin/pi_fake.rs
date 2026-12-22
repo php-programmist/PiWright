@@ -119,6 +119,7 @@ fn rpc_loop() {
             }
             "clear_queue" => respond(&id, command, json!({ "steering": [], "followUp": [] })),
             "get_messages" => respond(&id, command, json!({ "messages": [
+                { "role": "system", "content": "sys", "sections": { "intro": "abc", "old": null }, "toolsAdded": [{ "name": "read" }], "toolsRemoved": [{ "name": "old" }] },
                 { "role": "user", "content": [{ "type": "text", "text": "one" }], "timestamp": 1700000000000i64 },
                 { "role": "user", "content": "two", "timestamp": 1700000050000i64 },
                 { "role": "assistant", "content": [{ "type": "text", "text": "pong" }] },
