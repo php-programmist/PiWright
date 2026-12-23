@@ -16,6 +16,10 @@ function blocksOf(board: KanbanBoard, cardId: string) {
   return board.cards.find((card) => card.id === cardId)!.blocks
 }
 
+function blockedByOf(board: KanbanBoard, cardId: string) {
+  return board.cards.find((card) => card.id === cardId)!.blockedBy
+}
+
 describe('applyBlocksAdd', () => {
   it('adds an entry with a generated x- id', () => {
     const { board, ids } = boardWithCards(2)
@@ -73,6 +77,29 @@ describe('applyBlocksAdd', () => {
       'Blocks list is full (max 50)',
     )
   })
+
+  it('writes a reverse blockedBy entry on the same-board target', () => {
+    const { board, ids } = boardWithCards(2)
+    const next = applyBlocksAdd(board, { cardId: ids[0]!, entries: [{ cardId: ids[1]!, title: 'Task 1' }] })
+    const forward = blocksOf(next, ids[0]!)![0]!
+    const blockedBy = blockedByOf(next, ids[1]!)!
+    expect(blockedBy).toHaveLength(1)
+    expect(blockedBy[0]!.id).toBe(forward.id)
+    expect(blockedBy[0]!.cardId).toBe(ids[0])
+    expect(blockedBy[0]!.title).toBe('Task 0')
+    expect(blockedBy[0]!.boardId).toBeUndefined()
+    expect(blockedBy[0]!.project).toBeUndefined()
+  })
+
+  it('cross-board entry writes no reverse record', () => {
+    const { board, ids } = boardWithCards(2)
+    const next = applyBlocksAdd(board, {
+      cardId: ids[0]!,
+      entries: [{ cardId: ids[1]!, boardId: 'b-22222222', title: 'Other board' }],
+    })
+    expect(blocksOf(next, ids[0]!)).toHaveLength(1)
+    expect(blockedByOf(next, ids[1]!)).toBeUndefined()
+  })
 })
 
 describe('applyBlocksRemove', () => {
@@ -99,6 +126,15 @@ describe('applyBlocksRemove', () => {
     const next = applyBlocksAdd(board, { cardId: ids[0]!, entries: [{ cardId: ids[1]!, title: 'Task 1' }] })
     expect(() => applyBlocksRemove(next, { cardId: ids[0]!, itemId: 'k-11111111' })).toThrow('Invalid block item id')
     expect(() => applyBlocksRemove(next, { cardId: ids[0]!, itemId: 'x-11111111' })).toThrow('Block not found')
+  })
+
+  it('clears the target blockedBy back to undefined when the last reverse entry is removed', () => {
+    const { board, ids } = boardWithCards(2)
+    let next = applyBlocksAdd(board, { cardId: ids[0]!, entries: [{ cardId: ids[1]!, title: 'Task 1' }] })
+    const forward = blocksOf(next, ids[0]!)![0]!
+    expect(blockedByOf(next, ids[1]!)).toHaveLength(1)
+    next = applyBlocksRemove(next, { cardId: ids[0]!, itemId: forward.id })
+    expect(blockedByOf(next, ids[1]!)).toBeUndefined()
   })
 })
 
@@ -129,5 +165,33 @@ describe('parseKanbanBoard blocks', () => {
     const { board } = boardWithCards(1)
     const parsed = parseKanbanBoard(JSON.parse(JSON.stringify(board)))!
     expect(parsed.cards[0]!.blocks).toBeUndefined()
+  })
+})
+
+describe('parseKanbanBoard blockedBy', () => {
+  it('drops malformed entries and keeps valid ones', () => {
+    const { board, ids } = boardWithCards(2)
+    const raw = JSON.parse(JSON.stringify(board))
+    const now = new Date().toISOString()
+    raw.cards[0].blockedBy = [
+      { id: 'x-11111111', cardId: ids[1], title: 'Good', at: now },
+      { id: 'k-11111111', cardId: ids[1], title: 'bad id prefix', at: now },
+      { id: 'x-22222222', cardId: 'not-a-card', title: 'bad cardId', at: now },
+      { id: 'x-55555555', cardId: ids[1], title: '   ', at: now },
+      { id: 'x-66666666', cardId: ids[1], title: 'no at' },
+      { id: 'x-77777777', cardId: ids[1], title: 'bad project', project: '', at: now },
+      { id: 'x-88888888', cardId: ids[1], title: 'Foreign', boardId: 'b-11111111', project: 'D:/other/repo', at: now },
+    ]
+    const parsed = parseKanbanBoard(raw)!
+    const blockedBy = parsed.cards[0]!.blockedBy!
+    expect(blockedBy.map((item) => item.id)).toEqual(['x-11111111', 'x-88888888'])
+    expect(blockedBy[1]!.boardId).toBe('b-11111111')
+    expect(blockedBy[1]!.project).toBe('D:/other/repo')
+  })
+
+  it('card without blockedBy parses to undefined', () => {
+    const { board } = boardWithCards(1)
+    const parsed = parseKanbanBoard(JSON.parse(JSON.stringify(board)))!
+    expect(parsed.cards[0]!.blockedBy).toBeUndefined()
   })
 })
