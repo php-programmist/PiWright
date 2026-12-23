@@ -749,7 +749,7 @@ impl SessionHub {
         });
     }
 
-    fn session_file_of(&self, host_id: &str) -> Option<String> {
+    pub fn session_file_of(&self, host_id: &str) -> Option<String> {
         self.sessions.lock().expect("sessions").get(host_id).and_then(|entry| entry.meta.lock().expect("meta").session_file.clone())
     }
 

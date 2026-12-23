@@ -332,3 +332,220 @@ async fn telegram_token_never_reaches_the_log_and_owner_sends() {
     std::fs::remove_dir_all(&dir).ok();
     drop_server(server).await;
 }
+
+fn set_pi_env(session_file: &str) {
+    std::env::set_var("PIWRIGHT_PI_BIN", env!("CARGO_BIN_EXE_pi_fake"));
+    std::env::set_var("PIWRIGHT_PI_ARGS", "--rpc");
+    std::env::set_var("PIWRIGHT_FAKE_SESSION", session_file);
+}
+
+fn clear_pi_env() {
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+}
+
+async fn wait_ready(socket: &mut Socket, host: &str) -> Value {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_frame(socket))
+            .await
+            .expect("ready timeout");
+        if frame["t"].as_str() == Some("event")
+            && frame["channel"].as_str() == Some("pi:status")
+            && frame["value"]["hostId"].as_str() == Some(host)
+            && frame["value"]["state"].as_str() == Some("ready")
+        {
+            return frame["value"].clone();
+        }
+    }
+}
+
+async fn wait_status_flag(socket: &mut Socket, host: &str, key: &str, want: bool) -> Value {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_frame(socket))
+            .await
+            .expect("status timeout");
+        if frame["t"].as_str() == Some("event")
+            && frame["channel"].as_str() == Some("pi:status")
+            && frame["value"]["hostId"].as_str() == Some(host)
+            && frame["value"][key].as_bool() == Some(want)
+        {
+            return frame["value"].clone();
+        }
+    }
+}
+
+async fn invoke_result(socket: &mut Socket, id: u64, channel: &str, args: Value) -> Value {
+    invoke_result_with_statuses(socket, id, channel, args).await.0
+}
+
+async fn invoke_result_with_statuses(
+    socket: &mut Socket,
+    id: u64,
+    channel: &str,
+    args: Value,
+) -> (Value, Vec<Value>) {
+    let frame = json!({ "t": "invoke", "id": id, "channel": channel, "args": args });
+    socket.send(Message::text(frame.to_string())).await.expect("send");
+    socket.flush().await.expect("flush");
+    let mut statuses = Vec::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_frame(socket))
+            .await
+            .expect("result timeout");
+        if frame["t"] == json!("result") && frame["id"] == json!(id) {
+            return (frame, statuses);
+        }
+        if frame["t"].as_str() == Some("event") && frame["channel"].as_str() == Some("pi:status") {
+            statuses.push(frame["value"].clone());
+        }
+    }
+}
+
+#[tokio::test]
+async fn share_session_requires_valid_arguments() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("share-args");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(server.client_url()).await.expect("rpc").0;
+    next_frame(&mut socket).await;
+    for (id, args) in [
+        (1u64, json!(["h1"])),
+        (2u64, json!([123, true])),
+        (3u64, json!(["h1", "yes"])),
+    ] {
+        let result = invoke_result(&mut socket, id, "remote:share-session", args).await;
+        assert_eq!(
+            result["value"],
+            json!({ "ok": false, "error": "Invalid arguments" }),
+            "{result:?}"
+        );
+    }
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn share_unknown_session_not_found() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("share-unknown");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(server.client_url()).await.expect("rpc").0;
+    next_frame(&mut socket).await;
+    let result = invoke_result(&mut socket, 1, "remote:share-session", json!(["nope", true])).await;
+    assert_eq!(result["value"], json!({ "ok": false, "error": "Session not found" }));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn telegram_toggle_errors_parity() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("tg-parity");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(server.client_url()).await.expect("rpc").0;
+    next_frame(&mut socket).await;
+    let invalid = invoke_result(&mut socket, 1, "telegram:toggle-session", json!(["h1"])).await;
+    assert_eq!(invalid["value"], json!({ "ok": false, "error": "Invalid arguments" }));
+    let missing = invoke_result(&mut socket, 2, "telegram:toggle-session", json!(["nope", true])).await;
+    assert_eq!(missing["value"], json!({ "ok": false, "error": "Session not found" }));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn share_session_sets_flag_persists_and_restores() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let project = fresh_dir("share-proj");
+    let user = fresh_dir("share-user");
+    let session_file = project.join("fake.jsonl");
+    std::fs::write(&session_file, "").unwrap();
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    set_pi_env(&session_file.to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(server.client_url()).await.expect("rpc").0;
+    next_frame(&mut socket).await;
+    let created = invoke_result(
+        &mut socket,
+        1,
+        "sessions:new",
+        json!([{ "kind": "native", "dir": project }]),
+    )
+    .await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let ready = wait_ready(&mut socket, &host).await;
+    assert_eq!(ready["shared"], json!(false));
+    assert_eq!(ready["telegram"], json!(false));
+    let session_file_status = ready["sessionFile"].as_str().expect("sessionFile").to_string();
+    assert!(!session_file_status.is_empty());
+
+    let (shared_ok, shared_statuses) =
+        invoke_result_with_statuses(&mut socket, 2, "remote:share-session", json!([&host, true])).await;
+    assert_eq!(shared_ok["value"], json!({ "ok": true, "error": null }));
+    if !shared_statuses.iter().any(|status| status["shared"] == json!(true)) {
+        let status = wait_status_flag(&mut socket, &host, "shared", true).await;
+        assert_eq!(status["shared"], json!(true));
+    }
+
+    let (tg_ok, tg_statuses) =
+        invoke_result_with_statuses(&mut socket, 3, "telegram:toggle-session", json!([&host, true])).await;
+    assert_eq!(tg_ok["value"], json!({ "ok": true, "error": null }));
+    if !tg_statuses.iter().any(|status| status["telegram"] == json!(true)) {
+        let status = wait_status_flag(&mut socket, &host, "telegram", true).await;
+        assert_eq!(status["telegram"], json!(true));
+    }
+
+    let settings_text = std::fs::read_to_string(user.join("settings.json")).expect("settings");
+    let settings: Value = serde_json::from_str(&settings_text).expect("json");
+    assert_eq!(
+        settings["sessionToggles"][&session_file_status],
+        json!({ "telegram": true, "shared": true })
+    );
+
+    let _ = invoke_result(&mut socket, 4, "sessions:close", json!([&host])).await;
+    let opened = invoke_result(
+        &mut socket,
+        5,
+        "sessions:open",
+        json!([{ "kind": "native", "dir": project }, session_file_status, null]),
+    )
+    .await;
+    assert_eq!(opened["value"]["ok"], json!(true));
+    let host2 = opened["value"]["hostId"].as_str().expect("hostId").to_string();
+    let restored = wait_ready(&mut socket, &host2).await;
+    assert_eq!(restored["shared"], json!(true), "{restored:?}");
+    assert_eq!(restored["telegram"], json!(true), "{restored:?}");
+
+    let (_, off_shared) =
+        invoke_result_with_statuses(&mut socket, 6, "remote:share-session", json!([&host2, false])).await;
+    if !off_shared.iter().any(|status| status["shared"] == json!(false)) {
+        let _ = wait_status_flag(&mut socket, &host2, "shared", false).await;
+    }
+    let (_, off_tg) =
+        invoke_result_with_statuses(&mut socket, 7, "telegram:toggle-session", json!([&host2, false])).await;
+    if !off_tg.iter().any(|status| status["telegram"] == json!(false)) {
+        let _ = wait_status_flag(&mut socket, &host2, "telegram", false).await;
+    }
+
+    let settings_text = std::fs::read_to_string(user.join("settings.json")).expect("settings");
+    let settings: Value = serde_json::from_str(&settings_text).expect("json");
+    assert!(
+        settings["sessionToggles"].get(&session_file_status).is_none(),
+        "{settings:?}"
+    );
+
+    drop_server(server).await;
+    clear_pi_env();
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&project).ok();
+    std::fs::remove_dir_all(&user).ok();
+}

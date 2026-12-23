@@ -453,6 +453,7 @@ fn is_session_channel(channel: &str) -> bool {
             | "session:respond-dialog"
             | "session:pending-dialogs"
             | "telegram:toggle-session"
+            | "remote:share-session"
     )
 }
 
@@ -614,23 +615,53 @@ async fn local_session_frame(frame: &ClientFrame, hub: &Arc<SessionHub>) -> Serv
             let host_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
             value_result(frame.id, hub.context_breakdown(host_id).await)
         }
-        "telegram:toggle-session" => {
-            let host_id = frame.args.first().and_then(Value::as_str);
-            let enabled = frame.args.get(1).and_then(Value::as_bool).unwrap_or(false);
-            match host_id {
-                Some(host_id) => match hub.set_telegram(host_id, enabled).await {
-                    Ok(()) => value_result(frame.id, json!({ "ok": true, "error": null })),
-                    Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
-                },
-                None => value_result(frame.id, json!({ "ok": false, "error": "Invalid request" })),
-            }
-        }
+        "telegram:toggle-session" => toggle_session_frame(frame, hub, true).await,
+        "remote:share-session" => toggle_session_frame(frame, hub, false).await,
         _ => ServerFrame::Result {
             id: frame.id,
             ok: false,
             value: None,
             error: Some(NOT_PORTED.to_string()),
         },
+    }
+}
+
+async fn toggle_session_frame(frame: &ClientFrame, hub: &Arc<SessionHub>, telegram: bool) -> ServerFrame {
+    let (Some(host_id), Some(enabled)) = (
+        frame.args.first().and_then(Value::as_str),
+        frame.args.get(1).and_then(Value::as_bool),
+    ) else {
+        return value_result(frame.id, json!({ "ok": false, "error": "Invalid arguments" }));
+    };
+    let result = if telegram {
+        hub.set_telegram(host_id, enabled).await
+    } else {
+        hub.set_shared(host_id, enabled).await
+    };
+    match result {
+        Ok(()) => {
+            if let Some(session_file) = hub.session_file_of(host_id) {
+                let current = settings::get()
+                    .get("sessionToggles")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let (toggle_telegram, toggle_shared) = if telegram {
+                    (Some(enabled), None)
+                } else {
+                    (None, Some(enabled))
+                };
+                let _ = settings::set(&json!({
+                    "sessionToggles": settings::patch_session_toggles(
+                        &current,
+                        &session_file,
+                        toggle_telegram,
+                        toggle_shared,
+                    )
+                }));
+            }
+            value_result(frame.id, json!({ "ok": true, "error": null }))
+        }
+        Err(_) => value_result(frame.id, json!({ "ok": false, "error": "Session not found" })),
     }
 }
 

@@ -87,6 +87,7 @@ struct Session {
     turn_ended: AtomicBool,
     streaming: AtomicBool,
     telegram: AtomicBool,
+    shared: AtomicBool,
     image_input: AtomicBool,
     check_turn: AtomicBool,
     subagents: Mutex<HashSet<String>>,
@@ -205,6 +206,24 @@ impl SessionHub {
             return Ok(entry.host_id.clone());
         }
         let entry = self.register(project, Some(session_file), title).await?;
+        let toggles = settings::get()
+            .get("sessionToggles")
+            .and_then(|map| map.get(session_file))
+            .cloned();
+        if let Some(toggles) = toggles {
+            let mut changed = false;
+            if toggles.get("telegram").and_then(Value::as_bool) == Some(true) {
+                entry.telegram.store(true, Ordering::SeqCst);
+                changed = true;
+            }
+            if toggles.get("shared").and_then(Value::as_bool) == Some(true) {
+                entry.shared.store(true, Ordering::SeqCst);
+                changed = true;
+            }
+            if changed {
+                self.emit_status(&entry).await;
+            }
+        }
         self.arm_startup(&entry, true);
         Ok(entry.host_id.clone())
     }
@@ -658,8 +677,15 @@ impl SessionHub {
     }
 
     pub async fn set_telegram(&self, host_id: &str, enabled: bool) -> Result<(), String> {
-        let entry = self.entry(host_id).await.ok_or_else(|| "unknown host".to_string())?;
+        let entry = self.entry(host_id).await.ok_or_else(|| "Session not found".to_string())?;
         entry.telegram.store(enabled, Ordering::SeqCst);
+        self.emit_status(&entry).await;
+        Ok(())
+    }
+
+    pub async fn set_shared(&self, host_id: &str, enabled: bool) -> Result<(), String> {
+        let entry = self.entry(host_id).await.ok_or_else(|| "Session not found".to_string())?;
+        entry.shared.store(enabled, Ordering::SeqCst);
         self.emit_status(&entry).await;
         Ok(())
     }
@@ -823,6 +849,7 @@ impl SessionHub {
             turn_ended: AtomicBool::new(false),
             streaming: AtomicBool::new(false),
             telegram: AtomicBool::new(false),
+            shared: AtomicBool::new(false),
             image_input: AtomicBool::new(false),
             check_turn: AtomicBool::new(false),
             subagents: Mutex::new(HashSet::new()),
@@ -1169,6 +1196,7 @@ impl Session {
             "project": self.project,
             "title": meta.title,
             "telegram": self.telegram.load(Ordering::SeqCst),
+            "shared": self.shared.load(Ordering::SeqCst),
             "dot": status_dot(&kinds, self.state.load(Ordering::SeqCst))
         })
     }

@@ -38,7 +38,7 @@ const BOOL_FIELDS: [&str; 11] = [
     "gitlabAgentMerge",
     "gitlabCheckoutDiff",
 ];
-const OBJECT_MAP_FIELDS: [&str; 16] = [
+const OBJECT_MAP_FIELDS: [&str; 15] = [
     "expandedProjects",
     "kanbanBoardsExpanded",
     "kanbanColumnsCollapsed",
@@ -46,7 +46,6 @@ const OBJECT_MAP_FIELDS: [&str; 16] = [
     "kanbanCardAttention",
     "terminalTabs",
     "projectTabs",
-    "sessionToggles",
     "notifications",
     "projectDbConnections",
     "projectDeployTargets",
@@ -56,6 +55,7 @@ const OBJECT_MAP_FIELDS: [&str; 16] = [
     "projectKanbanTheme",
     "projectGitlabSounds",
 ];
+const SESSION_TOGGLES_MAX: usize = 200;
 const ARRAY_FIELDS: [&str; 2] = ["statusGroupOrder", "loops"];
 const PANEL_NAMES: [&str; 10] = [
     "git",
@@ -560,6 +560,11 @@ fn sanitize_patch(patch: &Map<String, Value>) -> Map<String, Value> {
             out.insert(field.to_string(), value.clone());
         }
     }
+    if patch.contains_key("sessionToggles") {
+        if let Some(value) = patch.get("sessionToggles").filter(|value| value.is_object()) {
+            out.insert("sessionToggles".to_string(), merge_session_toggles(value));
+        }
+    }
     for field in ARRAY_FIELDS {
         if let Some(value) = patch.get(field).filter(|value| value.is_array()) {
             out.insert(field.to_string(), value.clone());
@@ -673,6 +678,74 @@ fn sanitize_open_tabs(value: &Value) -> Value {
         out.push(entry);
     }
     Value::Array(out)
+}
+
+pub fn merge_session_toggles(value: &Value) -> Value {
+    let mut out = Map::new();
+    let Some(map) = value.as_object() else {
+        return Value::Object(out);
+    };
+    for (key, raw) in map {
+        if out.len() >= SESSION_TOGGLES_MAX {
+            break;
+        }
+        if key.is_empty() || key.chars().count() > 2000 {
+            continue;
+        }
+        let Some(record) = raw.as_object() else {
+            continue;
+        };
+        let Some(telegram) = record.get("telegram").and_then(Value::as_bool) else {
+            continue;
+        };
+        let Some(shared) = record.get("shared").and_then(Value::as_bool) else {
+            continue;
+        };
+        if !telegram && !shared {
+            continue;
+        }
+        out.insert(key.clone(), json!({ "telegram": telegram, "shared": shared }));
+    }
+    Value::Object(out)
+}
+
+pub fn patch_session_toggles(
+    current: &Value,
+    session_file: &str,
+    telegram: Option<bool>,
+    shared: Option<bool>,
+) -> Value {
+    let prev = current
+        .get(session_file)
+        .and_then(Value::as_object)
+        .map(|entry| {
+            (
+                entry.get("telegram").and_then(Value::as_bool).unwrap_or(false),
+                entry.get("shared").and_then(Value::as_bool).unwrap_or(false),
+            )
+        })
+        .unwrap_or((false, false));
+    let merged_telegram = telegram.unwrap_or(prev.0);
+    let merged_shared = shared.unwrap_or(prev.1);
+    let mut next = Map::new();
+    if merged_telegram || merged_shared {
+        next.insert(
+            session_file.to_string(),
+            json!({ "telegram": merged_telegram, "shared": merged_shared }),
+        );
+    }
+    if let Some(map) = current.as_object() {
+        for (key, value) in map {
+            if key == session_file {
+                continue;
+            }
+            if next.len() >= SESSION_TOGGLES_MAX {
+                break;
+            }
+            next.insert(key.clone(), value.clone());
+        }
+    }
+    Value::Object(next)
 }
 
 fn route_key(project: &(String, String, String), scoped: bool) -> &str {
