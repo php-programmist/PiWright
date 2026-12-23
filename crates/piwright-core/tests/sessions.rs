@@ -236,6 +236,45 @@ async fn live_smoke_wsl() {
 }
 
 #[tokio::test]
+async fn delete_history_refuses_active_session_file() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("delete-active");
+    let agent_home = fresh_dir("delete-active-home");
+    std::env::set_var("PIWRIGHT_RUST_AGENT_HOME", &agent_home);
+    let encoded = dir.to_string_lossy().replace([':', '\\', '/'], "-");
+    let session_path = agent_home.join("sessions").join(format!("--{encoded}--")).join("s.jsonl");
+    std::fs::create_dir_all(session_path.parent().expect("parent")).expect("dir");
+    std::fs::write(&session_path, "{\"type\":\"session\",\"id\":\"s\",\"cwd\":\"x\"}\n").expect("file");
+    set_pi_env(&session_path.to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir.to_string_lossy() }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    assert_eq!(created["ok"], json!(true), "{created:?}");
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let _ = collect_events(&mut socket, 1).await;
+    let project = json!({ "kind": "native", "dir": dir.to_string_lossy() });
+    send_invoke_args(&mut socket, 2, "sessions:delete-history", json!([project, session_path.to_string_lossy()])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"]["error"], json!("Session is active — close it first"));
+    assert!(session_path.exists(), "active session file must survive");
+    send_invoke_args(&mut socket, 3, "sessions:close", json!([host])).await;
+    let closed = next_frame(&mut socket).await;
+    assert_eq!(closed["value"]["ok"], json!(true), "{closed:?}");
+    send_invoke_args(&mut socket, 4, "sessions:delete-history", json!([project, session_path.to_string_lossy()])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    assert!(!session_path.exists(), "closed session file must be deleted");
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&agent_home).ok();
+}
+
+#[tokio::test]
 async fn prompt_go_streams_turn_and_deltas() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let dir = fresh_dir("go");

@@ -261,6 +261,14 @@ impl SessionHub {
         }
     }
 
+    pub(crate) fn is_session_file_active(&self, session_file: &str) -> bool {
+        self.sessions
+            .lock()
+            .expect("sessions lock")
+            .values()
+            .any(|entry| entry.meta.lock().expect("meta lock").session_file.as_deref() == Some(session_file))
+    }
+
     pub async fn list_sessions(&self) -> Value {
         let entries: Vec<Arc<Session>> = self.sessions.lock().expect("sessions lock").values().cloned().collect();
         let mut active = Vec::new();

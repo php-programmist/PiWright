@@ -1550,6 +1550,87 @@ fn port_busy_reports_busy_free_zero_and_overflow() {
 }
 
 #[tokio::test]
+async fn sessions_delete_history_removes_file_and_guards_paths() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let home = fresh_dir("sessions-delete");
+    std::env::set_var("PIWRIGHT_RUST_AGENT_HOME", &home);
+    let sessions = home.join("sessions");
+    let body = "{\"type\":\"session\",\"id\":\"s1\",\"cwd\":\"D:\\Proj-A\"}\n";
+    let mine = write_history_session(&sessions, "--D--Proj-A--", "mine.jsonl", body);
+    let foreign = write_history_session(&sessions, "--D--Proj-B--", "foreign.jsonl", body);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let project = json!({ "kind": "native", "dir": "D:\\Proj-A" });
+
+    send_invoke_args(&mut socket, 1, "sessions:delete-history", json!([project, foreign.to_string_lossy()])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"], json!({ "ok": false, "error": "Path is outside the sessions directory" }), "foreign project dir must be refused");
+    assert!(foreign.exists(), "refused file must survive");
+
+    let outside = home.join("outside.jsonl");
+    std::fs::write(&outside, body).expect("outside file");
+    send_invoke_args(&mut socket, 2, "sessions:delete-history", json!([project, outside.to_string_lossy()])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"]["error"], json!("Path is outside the sessions directory"));
+    assert!(outside.exists());
+
+    let traversal = sessions.join("--D--Proj-A--").join("..").join("..").join("evil.jsonl");
+    send_invoke_args(&mut socket, 3, "sessions:delete-history", json!([project, traversal.to_string_lossy()])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"]["error"], json!("Path is outside the sessions directory"));
+
+    let missing = sessions.join("--D--Proj-A--").join("ghost.jsonl");
+    send_invoke_args(&mut socket, 4, "sessions:delete-history", json!([project, missing.to_string_lossy()])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"]["ok"], json!(false), "missing file must fail like ENOENT: {result:?}");
+    assert!(!result["value"]["error"].as_str().unwrap_or("").is_empty(), "missing file error must be surfaced");
+
+    for (id, args) in [
+        (5, json!([])),
+        (6, json!([project, 42])),
+        (7, json!([project, ""])),
+        (8, json!([{"kind": "ssh", "dir": "/home/proj", "serverId": "srv"}, mine.to_string_lossy()])),
+        (9, json!([{"kind": "bogus", "dir": "D:\\Proj-A"}, mine.to_string_lossy()])),
+    ] {
+        send_invoke_args(&mut socket, id, "sessions:delete-history", args).await;
+        let result = next_frame(&mut socket).await;
+        assert_eq!(result["value"], json!({ "ok": false, "error": "Invalid request" }), "case {id}");
+    }
+
+    send_invoke_args(&mut socket, 10, "sessions:delete-history", json!([project, mine.to_string_lossy()])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    assert!(!mine.exists(), "file must be gone");
+
+    std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
+    std::fs::remove_dir_all(&home).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn sessions_delete_history_missing_root_reports_not_found() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let home = fresh_dir("sessions-delete-missing");
+    std::env::set_var("PIWRIGHT_RUST_AGENT_HOME", &home);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    send_invoke_args(
+        &mut socket,
+        1,
+        "sessions:delete-history",
+        json!([{ "kind": "native", "dir": "D:\\Proj-A" }, "C:\\anything.jsonl"]),
+    )
+    .await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"], json!({ "ok": false, "error": "Sessions directory not found" }));
+    std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
+    std::fs::remove_dir_all(&home).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
 async fn db_connection_save_sanitizes_and_never_stores_secrets() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let dir = fresh_dir("db-save");

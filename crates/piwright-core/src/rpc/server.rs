@@ -394,6 +394,33 @@ async fn invoke_frame(
             Ok(path) => value_result(frame.id, json!({ "ok": true, "error": null, "events": transcript::read_session_transcript(&path) })),
         };
     }
+    if frame.channel == "sessions:delete-history" {
+        let invalid = value_result(frame.id, json!({ "ok": false, "error": "Invalid request" }));
+        let project = frame.args.first().cloned().unwrap_or(Value::Null);
+        if !history::is_project_entry(&project) || project.get("kind").and_then(Value::as_str) != Some("native") {
+            return invalid;
+        }
+        let Some(session_path) = frame.args.get(1).and_then(Value::as_str).filter(|path| !path.is_empty()) else {
+            return invalid;
+        };
+        let cwd = project.get("dir").and_then(Value::as_str).unwrap_or("");
+        let Some(root) = crate::stats::session_roots().into_iter().next() else {
+            return value_result(frame.id, json!({ "ok": false, "error": "Sessions directory not found" }));
+        };
+        if !root.is_dir() {
+            return value_result(frame.id, json!({ "ok": false, "error": "Sessions directory not found" }));
+        }
+        if hub.is_session_file_active(session_path) {
+            return value_result(frame.id, json!({ "ok": false, "error": "Session is active — close it first" }));
+        }
+        return match transcript::check_session_path(&root, cwd, session_path) {
+            Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
+            Ok(path) => match std::fs::remove_file(&path) {
+                Ok(()) => value_result(frame.id, json!({ "ok": true, "error": null })),
+                Err(error) => value_result(frame.id, json!({ "ok": false, "error": error.to_string() })),
+            },
+        };
+    }
     if frame.channel == "sessions:activate-project" {
         if let Some(key) = frame.args.first().and_then(Value::as_str) {
             hub.activate_project(key).await;
