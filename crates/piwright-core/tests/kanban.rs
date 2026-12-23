@@ -699,3 +699,158 @@ async fn blocks_foreign_entry_parses() {
     drop_server(server).await;
     std::fs::remove_dir_all(&dir).ok();
 }
+
+fn card_by_id<'a>(board: &'a Value, card_id: &str) -> &'a Value {
+    board["board"]["cards"]
+        .as_array()
+        .expect("cards")
+        .iter()
+        .find(|card| card["id"].as_str() == Some(card_id))
+        .expect("card")
+}
+
+#[tokio::test]
+async fn blocks_add_writes_reverse_blocked_by() {
+    let (dir, server, mut socket, board_id, source_id, target_id) = blocks_setup("blocks-reverse").await;
+
+    let added = invoke(
+        &mut socket,
+        4,
+        "kanban:blocks-update",
+        json!([project(&dir), board_id, { "op": "add", "cardId": source_id, "targets": [{ "cardId": target_id }] }]),
+    )
+    .await;
+    assert_eq!(added["ok"], json!(true));
+    let entry_id = added["board"]["cards"][0]["blocks"][0]["id"].as_str().expect("entry id").to_string();
+
+    let board = invoke(&mut socket, 5, "kanban:board-get", json!([project(&dir), board_id])).await;
+    let target = card_by_id(&board, &target_id).clone();
+    let blocked_by = target["blockedBy"].as_array().expect("blockedBy");
+    assert_eq!(blocked_by.len(), 1, "reverse entry must be added once: {blocked_by:?}");
+    assert_eq!(blocked_by[0]["id"], json!(entry_id));
+    assert_eq!(blocked_by[0]["cardId"], json!(source_id));
+    assert_eq!(blocked_by[0]["title"], json!("blocker"));
+    assert!(blocked_by[0].get("boardId").is_none(), "same-board reverse entry must omit boardId: {blocked_by:?}");
+    assert!(blocked_by[0].get("project").is_none(), "same-board reverse entry must omit project: {blocked_by:?}");
+
+    let removed = invoke(
+        &mut socket,
+        6,
+        "kanban:blocks-update",
+        json!([project(&dir), board_id, { "op": "remove", "cardId": source_id, "itemId": entry_id }]),
+    )
+    .await;
+    assert_eq!(removed["ok"], json!(true));
+    let board = invoke(&mut socket, 7, "kanban:board-get", json!([project(&dir), board_id])).await;
+    let target = card_by_id(&board, &target_id);
+    assert!(target.get("blockedBy").is_none(), "empty blockedBy list must serialize as absent: {target}");
+
+    drop_server(server).await;
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn blocks_cross_board_writes_reverse_blocked_by() {
+    let (dir, server, mut socket, board_id, source_id, _target_id) = blocks_setup("blocks-cross-reverse").await;
+
+    let other = invoke(&mut socket, 4, "kanban:board-create", json!([project(&dir), "Other"])).await;
+    let other_id = other["board"]["id"].as_str().expect("id").to_string();
+    let other_todo = other["board"]["columns"][1]["id"].as_str().expect("todo").to_string();
+    let other_card = invoke(
+        &mut socket,
+        5,
+        "kanban:card-create",
+        json!([project(&dir), other_id, { "title": "far task", "columnId": other_todo }]),
+    )
+    .await;
+    let other_card_id = other_card["board"]["cards"][0]["id"].as_str().expect("card").to_string();
+
+    let added = invoke(
+        &mut socket,
+        6,
+        "kanban:blocks-update",
+        json!([project(&dir), board_id, { "op": "add", "cardId": source_id, "targets": [{ "cardId": other_card_id, "board": "Other" }] }]),
+    )
+    .await;
+    assert_eq!(added["ok"], json!(true));
+    let entry_id = added["board"]["cards"][0]["blocks"][0]["id"].as_str().expect("entry id").to_string();
+
+    let other_board = invoke(&mut socket, 7, "kanban:board-get", json!([project(&dir), other_id])).await;
+    let blocked_by = other_board["board"]["cards"][0]["blockedBy"].as_array().expect("blockedBy");
+    assert_eq!(blocked_by.len(), 1, "reverse entry must be added once: {blocked_by:?}");
+    assert_eq!(blocked_by[0]["id"], json!(entry_id));
+    assert_eq!(blocked_by[0]["cardId"], json!(source_id));
+    assert_eq!(blocked_by[0]["boardId"], json!(board_id));
+    assert!(blocked_by[0].get("project").is_none(), "same-repo reverse entry must omit project: {blocked_by:?}");
+
+    let removed = invoke(
+        &mut socket,
+        8,
+        "kanban:blocks-update",
+        json!([project(&dir), board_id, { "op": "remove", "cardId": source_id, "itemId": entry_id }]),
+    )
+    .await;
+    assert_eq!(removed["ok"], json!(true));
+    let other_board = invoke(&mut socket, 9, "kanban:board-get", json!([project(&dir), other_id])).await;
+    assert!(
+        other_board["board"]["cards"][0].get("blockedBy").is_none(),
+        "empty blockedBy list must serialize as absent: {}",
+        other_board["board"]["cards"][0]
+    );
+
+    drop_server(server).await;
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn blocks_foreign_blocked_by_parses() {
+    let dir = fresh_dir("blocked-by-foreign");
+    init_repo(&dir);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+
+    let board_id = "b-22222222";
+    std::fs::create_dir_all(boards_dir(&dir)).expect("dir");
+    let raw = json!({
+        "version": 1,
+        "id": board_id,
+        "name": "Foreign",
+        "rev": 3,
+        "workflows": [],
+        "columns": [{ "id": "col-11111111", "name": "Todo" }],
+        "cards": [{
+            "id": "c-33333333",
+            "title": "blocked",
+            "description": "",
+            "columnId": "col-11111111",
+            "order": 0,
+            "createdAt": "2020-01-01T00:00:00.000Z",
+            "updatedAt": "2020-01-01T00:00:00.000Z",
+            "images": [],
+            "comments": [],
+            "blockedBy": [{
+                "id": "x-44444444",
+                "cardId": "c-55555555",
+                "boardId": "b-66666666",
+                "project": "D:\\other\\repo",
+                "title": "foreign blocker",
+                "at": "2020-01-01T00:00:00.000Z"
+            }]
+        }]
+    });
+    std::fs::write(boards_dir(&dir).join(format!("{board_id}.json")), raw.to_string()).expect("seed");
+
+    let got = invoke(&mut socket, 1, "kanban:board-get", json!([project(&dir), board_id])).await;
+    assert_eq!(got["ok"], json!(true));
+    let entry = got["board"]["cards"][0]["blockedBy"][0].clone();
+    assert_eq!(entry["id"], json!("x-44444444"));
+    assert_eq!(entry["cardId"], json!("c-55555555"));
+    assert_eq!(entry["boardId"], json!("b-66666666"));
+    assert_eq!(entry["project"], json!("D:\\other\\repo"));
+    assert_eq!(entry["title"], json!("foreign blocker"));
+    assert_eq!(entry["at"], json!("2020-01-01T00:00:00.000Z"));
+
+    drop_server(server).await;
+    std::fs::remove_dir_all(&dir).ok();
+}

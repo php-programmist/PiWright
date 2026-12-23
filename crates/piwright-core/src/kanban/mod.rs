@@ -8,7 +8,8 @@ use serde_json::{json, Value};
 
 use crate::git::exec::{body, fail, project_of, Project, INVALID_REQUEST};
 use crate::kanban::model::{
-    apply_blocks_add, apply_blocks_remove, apply_board_rename, apply_card_comment, apply_card_create, apply_card_delete, apply_card_move,
+    apply_blocked_by_add, apply_blocked_by_remove, apply_blocks_add, apply_blocks_remove, apply_board_rename,
+    apply_card_comment, apply_card_create, apply_card_delete, apply_card_move, block_key_matches,
     apply_card_qa, apply_card_update, apply_checklist_add, apply_checklist_remove, apply_checklist_toggle,
     apply_checklist_update, apply_column_cards_move, apply_column_clear, apply_column_create,
     apply_column_delete, apply_column_move, apply_column_rename, apply_comment_delete,
@@ -868,22 +869,80 @@ async fn blocks_update(id: u64, args: &[Value]) -> ServerFrame {
                     at: now_iso(),
                 });
             }
-            mutate(id, &project, board_id, rev, move |board| match apply_blocks_add(board, &card_id, &entries) {
+            let source_card = source_board.cards.iter().find(|card| card.id == card_id);
+            let source_title = source_card.map(|card| card.title.clone()).unwrap_or_default();
+            let existing = source_card.and_then(|card| card.blocks.as_deref()).unwrap_or_default();
+            let to_add: Vec<BlockRef> = entries
+                .into_iter()
+                .filter(|entry| !existing.iter().any(|item| block_key_matches(item, entry)))
+                .collect();
+            let board_json = match cas_mutate(&dir, board_id, rev, &|board| match apply_blocks_add(board, &card_id, &to_add) {
                 Ok(()) => MutationOutcome::Changed(board.clone()),
                 Err(error) => MutationOutcome::Fail(error),
-            })
-            .await
+            }) {
+                Ok(board_json) => board_json,
+                Err(error) => return fail(id, &error, json!({"board": null})),
+            };
+            for entry in &to_add {
+                let Some(target_board_id) = entry.board_id.as_deref() else {
+                    continue;
+                };
+                let reverse = BlockRef {
+                    id: entry.id.clone(),
+                    card_id: card_id.clone(),
+                    board_id: Some(board_id.to_string()),
+                    project: None,
+                    title: source_title.clone(),
+                    at: entry.at.clone(),
+                };
+                if let Err(error) = cas_mutate(&dir, target_board_id, None, &|board| {
+                    match apply_blocked_by_add(board, &entry.card_id, std::slice::from_ref(&reverse)) {
+                        Ok(()) => MutationOutcome::Changed(board.clone()),
+                        Err(error) => MutationOutcome::Fail(error),
+                    }
+                }) {
+                    return fail(id, &error, json!({"board": null}));
+                }
+            }
+            body(id, json!({"ok": true, "error": null, "board": board_json}))
         }
         "remove" => {
             let item_id = match input.get("itemId").and_then(Value::as_str) {
                 Some(item_id) if !item_id.is_empty() => item_id.to_string(),
                 _ => return unchanged(id, &project, board_id).await,
             };
-            mutate(id, &project, board_id, None, move |board| match apply_blocks_remove(board, &card_id, &item_id) {
+            let root = match kanban_root(&project).await {
+                Ok(root) => root,
+                Err(error) => return fail(id, &error, json!({"board": null})),
+            };
+            let dir = boards_dir(&root);
+            let removed = read_board(&dir, board_id)
+                .and_then(|board| board.cards.into_iter().find(|card| card.id == card_id))
+                .and_then(|card| card.blocks.and_then(|blocks| blocks.into_iter().find(|item| item.id == item_id)));
+            let board_json = match cas_mutate(&dir, board_id, None, &|board| match apply_blocks_remove(board, &card_id, &item_id) {
                 Ok(()) => MutationOutcome::Changed(board.clone()),
                 Err(error) => MutationOutcome::Fail(error),
-            })
-            .await
+            }) {
+                Ok(board_json) => board_json,
+                Err(error) => return fail(id, &error, json!({"board": null})),
+            };
+            if let Some(removed) = removed {
+                if let Some(target_board_id) = removed.board_id.clone() {
+                    let target_has_card = read_board(&dir, &target_board_id)
+                        .is_some_and(|board| board.cards.iter().any(|card| card.id == removed.card_id));
+                    if target_has_card {
+                        if let Err(error) = cas_mutate(&dir, &target_board_id, None, &|board| {
+                            match apply_blocked_by_remove(board, &removed.card_id, &removed.id) {
+                                Ok(()) => MutationOutcome::Changed(board.clone()),
+                                Err(error) => MutationOutcome::Fail(error),
+                            }
+                        }) {
+                            return fail(id, &error, json!({"board": null}));
+                        }
+                    }
+                }
+            }
+            body(id, json!({"ok": true, "error": null, "board": board_json}))
         }
         _ => unchanged(id, &project, board_id).await,
     }

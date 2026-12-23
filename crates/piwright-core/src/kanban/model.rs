@@ -77,6 +77,8 @@ pub struct Card {
     pub checklist: Option<Vec<ChecklistItem>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocks: Option<Vec<BlockRef>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_by: Option<Vec<BlockRef>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -456,6 +458,7 @@ fn parse_card(raw: &Value, column_ids: &std::collections::HashSet<String>) -> Op
         qa: record.get("qa").and_then(parse_card_qa),
         checklist: record.get("checklist").and_then(parse_card_checklist),
         blocks: record.get("blocks").and_then(parse_card_blocks),
+        blocked_by: record.get("blockedBy").and_then(parse_card_blocks),
     })
 }
 
@@ -670,6 +673,7 @@ pub fn apply_card_create(board: &mut Board, title: &Value, description: Option<&
         qa: None,
         checklist: None,
         blocks: None,
+        blocked_by: None,
     });
     Ok(())
 }
@@ -881,7 +885,7 @@ pub fn apply_checklist_toggle(board: &mut Board, card_id: &str, item_id: &str, d
     Ok(())
 }
 
-fn block_key_matches(item: &BlockRef, entry: &BlockRef) -> bool {
+pub fn block_key_matches(item: &BlockRef, entry: &BlockRef) -> bool {
     item.project.as_deref().unwrap_or_default() == entry.project.as_deref().unwrap_or_default()
         && item.board_id.as_deref().unwrap_or_default() == entry.board_id.as_deref().unwrap_or_default()
         && item.card_id == entry.card_id
@@ -889,6 +893,8 @@ fn block_key_matches(item: &BlockRef, entry: &BlockRef) -> bool {
 
 pub fn apply_blocks_add(board: &mut Board, card_id: &str, entries: &[BlockRef]) -> Result<(), String> {
     let card_index = card_index(board, card_id)?;
+    let source_title = board.cards[card_index].title.clone();
+    let mut added: Vec<BlockRef> = Vec::new();
     for entry in entries {
         if entry.project.is_none() && entry.board_id.is_none() && entry.card_id == card_id {
             return Err("A card cannot block itself".to_string());
@@ -898,12 +904,27 @@ pub fn apply_blocks_add(board: &mut Board, card_id: &str, entries: &[BlockRef]) 
             continue;
         }
         board.cards[card_index].blocks.get_or_insert_with(Vec::new).push(entry.clone());
+        added.push(entry.clone());
     }
     let total = board.cards[card_index].blocks.as_ref().map_or(0, Vec::len);
     if total > BLOCKS_MAX {
         return Err(format!("Blocks list is full (max {BLOCKS_MAX})"));
     }
     board.cards[card_index].updated_at = now_iso();
+    for entry in added {
+        if entry.project.is_some() || entry.board_id.is_some() {
+            continue;
+        }
+        let reverse = BlockRef {
+            id: entry.id.clone(),
+            card_id: card_id.to_string(),
+            board_id: None,
+            project: None,
+            title: source_title.clone(),
+            at: entry.at.clone(),
+        };
+        apply_blocked_by_add(board, &entry.card_id, &[reverse])?;
+    }
     Ok(())
 }
 
@@ -912,14 +933,48 @@ pub fn apply_blocks_remove(board: &mut Board, card_id: &str, item_id: &str) -> R
         return Err(format!("Invalid block item id: {item_id}"));
     }
     let card_index = card_index(board, card_id)?;
-    let empty = {
+    let (removed, empty) = {
         let blocks = board.cards[card_index].blocks.get_or_insert_with(Vec::new);
         let position = blocks.iter().position(|item| item.id == item_id).ok_or_else(|| format!("Block not found: {item_id}"))?;
-        blocks.remove(position);
-        blocks.is_empty()
+        let removed = blocks.remove(position);
+        (removed, blocks.is_empty())
     };
     if empty {
         board.cards[card_index].blocks = None;
+    }
+    board.cards[card_index].updated_at = now_iso();
+    if removed.project.is_none() && removed.board_id.is_none() {
+        apply_blocked_by_remove(board, &removed.card_id, &removed.id)?;
+    }
+    Ok(())
+}
+
+pub fn apply_blocked_by_add(board: &mut Board, card_id: &str, entries: &[BlockRef]) -> Result<(), String> {
+    let card_index = card_index(board, card_id)?;
+    for entry in entries {
+        let duplicate = board.cards[card_index].blocked_by.iter().flatten().any(|item| block_key_matches(item, entry));
+        if duplicate {
+            continue;
+        }
+        board.cards[card_index].blocked_by.get_or_insert_with(Vec::new).push(entry.clone());
+    }
+    board.cards[card_index].updated_at = now_iso();
+    Ok(())
+}
+
+pub fn apply_blocked_by_remove(board: &mut Board, card_id: &str, item_id: &str) -> Result<(), String> {
+    if !is_valid_id(item_id, "x") {
+        return Err(format!("Invalid block item id: {item_id}"));
+    }
+    let card_index = card_index(board, card_id)?;
+    let empty = {
+        let blocked_by = board.cards[card_index].blocked_by.get_or_insert_with(Vec::new);
+        let position = blocked_by.iter().position(|item| item.id == item_id).ok_or_else(|| format!("Block not found: {item_id}"))?;
+        blocked_by.remove(position);
+        blocked_by.is_empty()
+    };
+    if empty {
+        board.cards[card_index].blocked_by = None;
     }
     board.cards[card_index].updated_at = now_iso();
     Ok(())
