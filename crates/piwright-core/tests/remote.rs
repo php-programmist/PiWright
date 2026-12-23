@@ -795,6 +795,66 @@ async fn phone_sees_shared_session_and_prompts_it() {
 }
 
 #[tokio::test]
+async fn phone_loop_on_brand_new_session_runs_first_turn() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let project = fresh_dir("bridge-loop");
+    let user = fresh_dir("bridge-loop-user");
+    let session_file = project.join("fake.jsonl");
+    std::fs::write(&session_file, "").unwrap();
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    set_pi_env(&session_file.to_string_lossy());
+    std::env::set_var("PIWRIGHT_FAKE_LOG", user.join("pi.log"));
+    let port = free_port();
+    std::fs::write(
+        user.join("settings.json"),
+        serde_json::to_string(&json!({ "notifications": notifications(true, port, "123456", "") })).unwrap(),
+    )
+    .unwrap();
+    let server = RpcServer::start().expect("start");
+    let mut rpc = connect_async(server.client_url()).await.expect("rpc").0;
+    next_frame(&mut rpc).await;
+    let running = wait_remote(&mut rpc, 50, |v| v["running"] == json!(true)).await;
+    assert_eq!(running["running"], json!(true));
+
+    let mut phone = phone_socket(port, "123456").await;
+    // Тот же порядок, что у ChatView.send с поднятой галкой: new → loop:start → prompt, без ожидания ready.
+    let created = invoke_result(&mut phone, 1, "sessions:new", json!([{ "kind": "native", "dir": project }])).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let started = invoke_result(&mut phone, 2, "loop:start", json!([&host, "again", 3, ""])).await;
+    assert_eq!(started["value"]["active"], json!(true), "loop must arm on a starting host: {started}");
+    let (result, events) = invoke_collect_events(&mut phone, 3, "session:prompt", json!([&host, "again"])).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }), "first turn must run");
+    let events = collect_event_until(&mut phone, &host, "turn_end", events).await;
+    let types: Vec<&str> = events
+        .iter()
+        .filter(|value| value["hostId"] == json!(&host))
+        .filter_map(|value| value["event"]["type"].as_str())
+        .collect();
+    assert!(types.contains(&"turn_start"), "looped turn must run: {types:?}");
+    assert!(types.contains(&"turn_end"), "looped turn must end: {types:?}");
+
+    // Петля обязана дойти до второй итерации: "again" содержит toolCall → tool_seen → spawn новой сессии.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    let mut twice = false;
+    while tokio::time::Instant::now() < deadline {
+        let log = std::fs::read_to_string(user.join("pi.log")).unwrap_or_default();
+        if log.lines().filter(|line| line.contains("\"message\":\"again\"")).count() >= 2 {
+            twice = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(twice, "loop must reach iteration 2 on a session created from the phone: {}", std::fs::read_to_string(user.join("pi.log")).unwrap_or_default());
+
+    drop_server(server).await;
+    clear_pi_env();
+    std::env::remove_var("PIWRIGHT_FAKE_LOG");
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&project).ok();
+    std::fs::remove_dir_all(&user).ok();
+}
+
+#[tokio::test]
 async fn phone_can_prompt_unshared_session() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let project = fresh_dir("bridge-unshared");
