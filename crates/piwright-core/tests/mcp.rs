@@ -802,7 +802,7 @@ async fn ssh_skills_list_and_toggle() {
 }
 
 #[tokio::test]
-async fn ssh_reveals_still_not_ported() {
+async fn ssh_reveals_reject_like_electron() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let user_data = fresh_dir("ssh-reveal-user");
     let agent = fresh_dir("ssh-reveal-agent");
@@ -814,9 +814,15 @@ async fn ssh_reveals_still_not_ported() {
 
     let project = ssh_project("/srv", "s1");
     let revealed = invoke(&mut socket, 1, "mcp:reveal", json!([project, "user"])).await;
-    assert_eq!(revealed, json!({"ok": false, "error": "SSH MCP is not ported"}));
-    let skills = invoke(&mut socket, 2, "skills:reveal", json!([project, "user"])).await;
-    assert_eq!(skills, json!({"ok": false, "error": "SSH MCP is not ported"}));
+    assert_eq!(
+        revealed,
+        json!({"ok": false, "error": "Cannot open a remote file in the editor"})
+    );
+    let skills = invoke(&mut socket, 2, "skills:reveal", json!([project, "project"])).await;
+    assert_eq!(
+        skills,
+        json!({"ok": false, "error": "Cannot open a remote folder in the explorer"})
+    );
 
     cleanup_ssh(&user_data, &agent);
     drop_server(server).await;

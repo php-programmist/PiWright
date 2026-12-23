@@ -19,7 +19,6 @@ use crate::shell::ShellHost;
 use crate::win_spawn::hide_console;
 use crate::window_state;
 
-pub(crate) const SSH_NOT_PORTED: &str = "SSH MCP is not ported";
 pub(crate) const MCP_RESOLVE_ERROR: &str = "Cannot resolve mcp.json path";
 pub(crate) const AGENT_RESOLVE_ERROR: &str = "Cannot resolve agent directory";
 pub(crate) const SHELL_UNAVAILABLE: &str = "shell is not available";
@@ -436,7 +435,7 @@ async fn reveal(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
     if project.kind == "ssh" {
-        return fail(id, SSH_NOT_PORTED, json!({}));
+        return fail(id, "Cannot open a remote file in the editor", json!({}));
     }
     let scope = match scope_of(args) {
         Some(scope) => scope,

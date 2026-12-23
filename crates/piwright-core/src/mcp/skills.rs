@@ -13,7 +13,7 @@ use crate::settings;
 
 use super::{
     agent_dir_of, join_posix, read_object, shell_host, ssh_agent_dir, ssh_open, ssh_read_json, ssh_read_object,
-    ssh_server_id, ssh_write_json, strip_wsl_unc, AGENT_RESOLVE_ERROR, SHELL_UNAVAILABLE, SSH_NOT_PORTED,
+    ssh_server_id, ssh_write_json, strip_wsl_unc, AGENT_RESOLVE_ERROR, SHELL_UNAVAILABLE,
 };
 
 pub async fn list(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
@@ -330,7 +330,7 @@ pub async fn reveal(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
     if project.kind == "ssh" {
-        return fail(id, SSH_NOT_PORTED, json!({}));
+        return fail(id, "Cannot open a remote folder in the explorer", json!({}));
     }
     let source = match args.get(1).and_then(Value::as_str) {
         Some(source) => source,
