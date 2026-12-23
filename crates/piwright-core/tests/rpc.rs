@@ -1548,3 +1548,84 @@ fn port_busy_reports_busy_free_zero_and_overflow() {
     assert!(piwright_core::remote::port_busy(0));
     assert!(piwright_core::remote::port_busy(70000));
 }
+
+#[tokio::test]
+async fn db_connection_save_sanitizes_and_never_stores_secrets() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("db-save");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let dirty = json!({
+        "id": "c1", "host": " h.example ", "user": "u", "database": "app",
+        "port": 70000, "kind": "oracle", "authType": "bogus", "name": "",
+        "password": "leak-pass", "sshPassword": "leak-ssh", "sshKeyPassphrase": "leak-kp", "extra": { "x": 1 },
+        "ssh": { "host": "bastion", "user": "t", "port": 2222, "auth": "key", "keyPath": "  " },
+        "selectedSchemas": ["a", "", 42]
+    });
+    let result = invoke_args(&mut socket, 1, "db:connection-save", json!(["native\u{0}d:/db-proj", dirty, { "password": "s3cr3t-uniq" }])).await;
+    assert_eq!(result["value"]["ok"], json!(true), "{result:?}");
+    let connections = result["value"]["connections"].as_array().expect("connections");
+    assert_eq!(connections.len(), 1);
+    let conn = &connections[0];
+    assert_eq!(conn["host"], json!("h.example"));
+    assert_eq!(conn["port"], json!(65535));
+    assert_eq!(conn["kind"], json!("postgres"));
+    assert_eq!(conn["authType"], json!("password"));
+    assert_eq!(conn["name"], json!("app"));
+    for field in ["password", "sshPassword", "sshKeyPassphrase", "extra"] {
+        assert!(conn.get(field).is_none(), "settings entry must not carry {field}");
+    }
+    assert_eq!(conn["ssh"]["host"], json!("bastion"));
+    assert!(conn["ssh"].get("keyPath").is_none());
+    assert_eq!(conn["selectedSchemas"], json!(["a"]));
+    let settings_text = std::fs::read_to_string(dir.join("settings.json")).expect("settings");
+    for secret in ["leak-pass", "leak-ssh", "leak-kp", "s3cr3t-uniq"] {
+        assert!(!settings_text.contains(secret), "settings.json leaked {secret}");
+    }
+    let secrets_text = std::fs::read_to_string(dir.join("db-secrets.json")).expect("secrets file");
+    assert!(!secrets_text.contains("s3cr3t-uniq"), "db-secrets.json must store ciphertext");
+    let again = invoke_args(&mut socket, 2, "db:connection-save", json!(["native\u{0}d:/db-proj", { "id": "c1", "host": "second.example", "user": "u", "database": "app" }])).await;
+    let connections = again["value"]["connections"].as_array().expect("connections");
+    assert_eq!(connections.len(), 1, "same id must replace, not append");
+    assert_eq!(connections[0]["host"], json!("second.example"));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn db_connection_save_rejects_invalid_and_caps_at_twenty() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("db-save-guard");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let invalid = [
+        (1u64, json!([]), "Invalid request"),
+        (2, json!(["", { "id": "c1", "host": "h", "user": "u", "database": "d" }]), "Invalid connection"),
+        (3, json!(["k", { "host": "h", "user": "u", "database": "d" }]), "Invalid connection"),
+        (4, json!(["k", { "id": "bad id!", "host": "h", "user": "u", "database": "d" }]), "Invalid connection"),
+        (5, json!(["k", { "id": "c1", "host": "", "user": "u", "database": "d" }]), "Invalid connection"),
+        (6, json!(["k", { "id": "c1", "host": "h", "user": "u" }]), "Invalid connection"),
+    ];
+    for (id, args, want) in invalid {
+        let result = invoke_args(&mut socket, id, "db:connection-save", args).await;
+        assert_eq!(result["value"]["ok"], json!(false), "case {id}: {result:?}");
+        assert_eq!(result["value"]["error"], json!(want), "case {id}");
+    }
+    for index in 0..21u32 {
+        let entry = json!({ "id": format!("c{index}"), "host": "h", "user": "u", "database": "d" });
+        let result = invoke_args(&mut socket, 100 + u64::from(index), "db:connection-save", json!(["k", entry])).await;
+        assert_eq!(result["value"]["ok"], json!(true), "case {index}");
+    }
+    let listed = invoke_args(&mut socket, 200, "db:connections-list", json!(["k"])).await;
+    let connections = listed["value"]["connections"].as_array().expect("connections");
+    assert_eq!(connections.len(), 20, "DB_CONNECTIONS_MAX must cap the list");
+    assert!(connections.iter().all(|item| item["id"] != json!("c20")), "the 21st must not be stored");
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -286,12 +286,14 @@ pub fn telegram_token() -> Option<String> {
 }
 
 #[cfg(test)]
+pub(crate) static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
     use std::sync::OnceLock;
 
-    static ENV_MUTEX: Mutex<()> = Mutex::new(());
     static CAPTURE: OnceLock<Capture> = OnceLock::new();
     static LINES: OnceLock<std::sync::Arc<Mutex<Vec<String>>>> = OnceLock::new();
 

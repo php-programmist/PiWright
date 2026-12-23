@@ -296,6 +296,102 @@ fn connections_list(id: u64, project_key: Option<&Value>) -> ServerFrame {
     value(id, json!({ "ok": true, "error": null, "connections": connections }))
 }
 
+const DB_CONNECTIONS_MAX: usize = 20;
+
+fn ssh_string(value: Option<&Value>, max: usize) -> String {
+    match value {
+        Some(Value::String(text)) => text.trim().chars().take(max).collect(),
+        _ => String::new(),
+    }
+}
+
+fn valid_ssh_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.chars().count() <= 64
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn clamp_port(raw: Option<&Value>, default: u16) -> u16 {
+    let port = match raw.and_then(Value::as_f64) {
+        Some(value) if value.is_finite() => value.round(),
+        _ => return default,
+    };
+    port.clamp(1.0, 65535.0) as u16
+}
+
+fn sanitize_tunnel(value: &Value) -> Option<Value> {
+    let raw = value.as_object()?;
+    let host = ssh_string(raw.get("host"), 253);
+    let user = ssh_string(raw.get("user"), 64);
+    let server_id = ssh_string(raw.get("serverId"), 64);
+    if (host.is_empty() || user.is_empty()) && !valid_ssh_id(&server_id) {
+        return None;
+    }
+    let auth = match raw.get("auth").and_then(Value::as_str) {
+        Some("key") | Some("agent") => raw.get("auth").and_then(Value::as_str).unwrap_or("password"),
+        _ => "password",
+    };
+    let mut tunnel = Map::new();
+    tunnel.insert("host".to_string(), json!(host));
+    tunnel.insert("port".to_string(), json!(clamp_port(raw.get("port"), 22)));
+    tunnel.insert("user".to_string(), json!(user));
+    tunnel.insert("auth".to_string(), json!(auth));
+    let key_path = ssh_string(raw.get("keyPath"), 500);
+    if !key_path.is_empty() {
+        tunnel.insert("keyPath".to_string(), json!(key_path));
+    }
+    if valid_ssh_id(&server_id) {
+        tunnel.insert("serverId".to_string(), json!(server_id));
+    }
+    Some(Value::Object(tunnel))
+}
+
+fn sanitize_connection(entry: &Value) -> Option<Value> {
+    let raw = entry.as_object()?;
+    let id = ssh_string(raw.get("id"), 64);
+    if !valid_ssh_id(&id) {
+        return None;
+    }
+    let host = ssh_string(raw.get("host"), 253);
+    let user = ssh_string(raw.get("user"), 64);
+    let database = ssh_string(raw.get("database"), 64);
+    if host.is_empty() || user.is_empty() || database.is_empty() {
+        return None;
+    }
+    let kind = match raw.get("kind").and_then(Value::as_str) {
+        Some("mysql") => "mysql",
+        _ => "postgres",
+    };
+    let auth_type = match raw.get("authType").and_then(Value::as_str) {
+        Some("none") => "none",
+        _ => "password",
+    };
+    let name = ssh_string(raw.get("name"), 60);
+    let mut out = Map::new();
+    out.insert("id".to_string(), json!(id));
+    out.insert("name".to_string(), json!(if name.is_empty() { database.clone() } else { name }));
+    out.insert("kind".to_string(), json!(kind));
+    out.insert("host".to_string(), json!(host));
+    out.insert("port".to_string(), json!(clamp_port(raw.get("port"), 5432)));
+    out.insert("database".to_string(), json!(database));
+    out.insert("user".to_string(), json!(user));
+    out.insert("authType".to_string(), json!(auth_type));
+    if let Some(ssh) = raw.get("ssh").filter(|value| !value.is_null()).and_then(sanitize_tunnel) {
+        out.insert("ssh".to_string(), ssh);
+    }
+    if let Some(selected) = raw.get("selectedSchemas").and_then(Value::as_array) {
+        let schemas: Vec<Value> = selected
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|schema| !schema.is_empty() && schema.chars().count() <= 64)
+            .take(50)
+            .map(|schema| json!(schema))
+            .collect();
+        out.insert("selectedSchemas".to_string(), Value::Array(schemas));
+    }
+    Some(Value::Object(out))
+}
+
 async fn connection_save(id: u64, args: &[Value]) -> ServerFrame {
     let (Some(key), Some(entry)) = (args.first().and_then(Value::as_str), args.get(1)) else {
         return value(id, json!({ "ok": false, "error": "Invalid request", "connections": [] }));
@@ -303,19 +399,23 @@ async fn connection_save(id: u64, args: &[Value]) -> ServerFrame {
     if key.is_empty() || entry.get("id").and_then(Value::as_str).is_none() {
         return value(id, json!({ "ok": false, "error": "Invalid connection", "connections": [] }));
     }
+    let Some(sanitized) = sanitize_connection(entry) else {
+        return value(id, json!({ "ok": false, "error": "Invalid connection", "connections": [] }));
+    };
     let settings = settings::get();
     let mut map = settings.get("projectDbConnections").and_then(Value::as_object).cloned().unwrap_or_default();
     let mut list = map.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
-    let entry_id = entry.get("id").and_then(Value::as_str).unwrap_or("");
-    list.retain(|item| item.get("id").and_then(Value::as_str) != Some(entry_id));
-    list.push(entry.clone());
+    let entry_id = sanitized.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+    list.retain(|item| item.get("id").and_then(Value::as_str) != Some(entry_id.as_str()));
+    list.push(sanitized);
+    list.truncate(DB_CONNECTIONS_MAX);
     map.insert(key.to_string(), Value::Array(list));
     let saved = match settings::set(&json!({ "projectDbConnections": map })) {
         Ok(saved) => saved,
         Err(error) => return value(id, json!({ "ok": false, "error": error, "connections": [] })),
     };
     if let Some(secrets) = args.get(2).and_then(Value::as_object) {
-        if let Err(error) = set_db_secrets(entry_id, secrets) {
+        if let Err(error) = set_db_secrets(&entry_id, secrets) {
             return value(id, json!({ "ok": false, "error": error, "connections": [] }));
         }
     }
@@ -549,20 +649,38 @@ async fn open_endpoint(entry: &Value, draft: Option<&Map<String, Value>>, db_hos
     let plan = connect_plan(true, db_host, db_port, addr.port());
     let dst_host = plan.forward_host.clone().unwrap_or_default();
     let dst_port = plan.forward_port.unwrap_or(db_port);
+    let handle = std::sync::Arc::new(handle);
+    spawn_tunnel_forwarder(listener, move |src_port| {
+        let handle = handle.clone();
+        let dst_host = dst_host.clone();
+        async move {
+            let channel = handle
+                .channel_open_direct_tcpip(dst_host, u32::from(dst_port), "127.0.0.1", u32::from(src_port))
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok(channel.into_stream())
+        }
+    })
+    .await;
+    Ok((plan.driver_host, plan.driver_port, Some(addr)))
+}
+
+async fn spawn_tunnel_forwarder<S, F, Fut>(listener: TcpListener, mut connect: F)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    F: FnMut(u16) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<S, String>> + Send,
+{
     tokio::spawn(async move {
         loop {
             let Ok((mut sock, peer)) = listener.accept().await else { break };
-            let Ok(channel) = handle.channel_open_direct_tcpip(dst_host.clone(), u32::from(dst_port), "127.0.0.1", u32::from(peer.port())).await else {
-                break;
-            };
-            let mut remote = channel.into_stream();
+            let Ok(mut remote) = connect(peer.port()).await else { break };
             tokio::spawn(async move {
                 let _ = tokio::io::copy_bidirectional(&mut sock, &mut remote).await;
                 let _ = sock.shutdown().await;
             });
         }
     });
-    Ok((plan.driver_host, plan.driver_port, Some(addr)))
 }
 
 fn ssh_auth(ssh: &Value, draft: Option<&Map<String, Value>>, connection_id: &str) -> Result<(SshServer, Auth), String> {
@@ -953,6 +1071,7 @@ fn not_ported(id: u64) -> ServerFrame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncReadExt;
 
     #[test]
     fn ssh_tunnel_target_is_the_db_host_and_driver_uses_loopback() {
@@ -1073,5 +1192,276 @@ mod tests {
         assert_eq!(pg_cell(Some("")), Value::String(String::new()));
         assert_eq!(mysql_text(Some(mysql_async::Value::NULL)), None);
         assert_eq!(mysql_text(Some(mysql_async::Value::Bytes(b"".to_vec()))), Some(String::new()));
+    }
+
+    use crate::secrets::ENV_MUTEX;
+
+    fn temp_user_data(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("pwr-db-{tag}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    fn patch(pairs: &[(&str, Value)]) -> Map<String, Value> {
+        pairs.iter().map(|(field, value)| (field.to_string(), value.clone())).collect()
+    }
+
+    #[test]
+    fn secrets_missing_file_yields_empty() {
+        let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = temp_user_data("secrets-missing");
+        std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+        assert!(read_secrets().is_empty());
+        assert_eq!(db_secret("c1", "password"), None);
+        std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn secrets_set_get_roundtrip_stores_ciphertext_at_rest() {
+        let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = temp_user_data("secrets-roundtrip");
+        std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+        set_db_secrets("c1", &patch(&[("password", json!("db-pass-uniq")), ("sshPassword", json!("ssh-pass-uniq"))])).expect("set");
+        assert_eq!(db_secret("c1", "password").as_deref(), Some("db-pass-uniq"));
+        assert_eq!(db_secret("c1", "sshPassword").as_deref(), Some("ssh-pass-uniq"));
+        assert_eq!(db_secret("c1", "sshKeyPassphrase"), None);
+        let raw = std::fs::read_to_string(secrets_path()).expect("secrets file");
+        assert!(!raw.contains("db-pass-uniq"), "plaintext must not hit the disk");
+        assert!(!raw.contains("ssh-pass-uniq"));
+        std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn secrets_null_removes_field_keeps_others_and_drops_empty_record() {
+        let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = temp_user_data("secrets-patch");
+        std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+        set_db_secrets("c1", &patch(&[("password", json!("p1")), ("sshPassword", json!("s1"))])).expect("set");
+        set_db_secrets("c1", &patch(&[("password", Value::Null), ("sshKeyPassphrase", json!("k1"))])).expect("patch");
+        assert_eq!(db_secret("c1", "password"), None);
+        assert_eq!(db_secret("c1", "sshPassword").as_deref(), Some("s1"));
+        assert_eq!(db_secret("c1", "sshKeyPassphrase").as_deref(), Some("k1"));
+        set_db_secrets("c1", &patch(&[("sshPassword", Value::Null), ("sshKeyPassphrase", Value::Null)])).expect("clear");
+        assert!(read_secrets().is_empty(), "empty record must be removed");
+        let raw = std::fs::read_to_string(secrets_path()).expect("secrets file");
+        assert!(!raw.contains("c1"), "{raw}");
+        std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn secrets_delete_persists_removal() {
+        let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = temp_user_data("secrets-delete");
+        std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+        set_db_secrets("c1", &patch(&[("password", json!("p1"))])).expect("set");
+        set_db_secrets("c2", &patch(&[("password", json!("p2"))])).expect("set");
+        delete_db_secrets("c1").expect("delete");
+        assert_eq!(db_secret("c1", "password"), None);
+        assert_eq!(db_secret("c2", "password").as_deref(), Some("p2"));
+        let raw = std::fs::read_to_string(secrets_path()).expect("secrets file");
+        assert!(!raw.contains("\"c1\""), "removal must be persisted: {raw}");
+        std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn secrets_corrupt_file_falls_back_to_empty_and_is_kept() {
+        let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = temp_user_data("secrets-corrupt");
+        std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+        std::fs::write(secrets_path(), "{ not json").expect("write corrupt");
+        assert!(read_secrets().is_empty());
+        assert_eq!(db_secret("c1", "password"), None);
+        assert!(secrets_path().exists(), "corrupt file must not be deleted");
+        std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn secrets_undecryptable_or_non_string_yields_none() {
+        let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = temp_user_data("secrets-undecryptable");
+        std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+        std::fs::write(
+            secrets_path(),
+            json!({ "connections": { "c1": { "password": "!!!not-a-blob", "sshPassword": 42 } } }).to_string(),
+        )
+        .expect("write");
+        assert_eq!(db_secret("c1", "password"), None);
+        assert_eq!(db_secret("c1", "sshPassword"), None);
+        std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn sanitize_rejects_garbage_and_invalid_fields() {
+        assert!(sanitize_connection(&json!("text")).is_none());
+        assert!(sanitize_connection(&json!([1])).is_none());
+        assert!(sanitize_connection(&json!({ "id": "bad id!", "host": "h", "user": "u", "database": "d" })).is_none());
+        assert!(sanitize_connection(&json!({ "id": "c1", "host": "  ", "user": "u", "database": "d" })).is_none());
+        assert!(sanitize_connection(&json!({ "id": "c1", "host": "h", "user": "", "database": "d" })).is_none());
+        assert!(sanitize_connection(&json!({ "id": "c1", "host": "h", "user": "u" })).is_none());
+    }
+
+    #[test]
+    fn sanitize_applies_defaults_and_whitelists() {
+        let entry = sanitize_connection(&json!({ "id": "c1", "host": "h", "user": "u", "database": "dbase" })).expect("valid");
+        assert_eq!(entry["port"], json!(5432));
+        assert_eq!(entry["kind"], json!("postgres"));
+        assert_eq!(entry["authType"], json!("password"));
+        assert_eq!(entry["name"], json!("dbase"), "name falls back to database");
+        let entry = sanitize_connection(&json!({ "id": "c1", "host": "h", "user": "u", "database": "d", "kind": "oracle", "authType": "bogus" })).expect("valid");
+        assert_eq!(entry["kind"], json!("postgres"));
+        assert_eq!(entry["authType"], json!("password"));
+        let entry = sanitize_connection(&json!({ "id": "c1", "host": "h", "user": "u", "database": "d", "kind": "mysql", "authType": "none" })).expect("valid");
+        assert_eq!(entry["kind"], json!("mysql"));
+        assert_eq!(entry["authType"], json!("none"));
+    }
+
+    #[test]
+    fn sanitize_clamps_port_and_trims_truncates_strings() {
+        let entry = sanitize_connection(&json!({ "id": "c1", "host": "h", "user": "u", "database": "d", "port": 0 })).expect("valid");
+        assert_eq!(entry["port"], json!(1));
+        let entry = sanitize_connection(&json!({ "id": "c1", "host": "h", "user": "u", "database": "d", "port": 70000 })).expect("valid");
+        assert_eq!(entry["port"], json!(65535));
+        let entry = sanitize_connection(&json!({ "id": "c1", "host": "h", "user": "u", "database": "d", "port": 5432.6 })).expect("valid");
+        assert_eq!(entry["port"], json!(5433));
+        let entry = sanitize_connection(&json!({ "id": "c1", "host": " h.example ", "user": "u", "database": "d" })).expect("valid");
+        assert_eq!(entry["host"], json!("h.example"), "host is trimmed");
+        let long_host = "h".repeat(300);
+        let entry = sanitize_connection(&json!({ "id": "c1", "host": long_host, "user": "u", "database": "d" })).expect("valid");
+        assert_eq!(entry["host"].as_str().expect("host").chars().count(), 253);
+    }
+
+    #[test]
+    fn sanitize_strips_secrets_and_junk_fields() {
+        let dirty = json!({
+            "id": "c1", "host": "h", "user": "u", "database": "d",
+            "password": "leak-pass", "sshPassword": "leak-ssh", "sshKeyPassphrase": "leak-kp", "extra": { "a": 1 }
+        });
+        let entry = sanitize_connection(&dirty).expect("valid");
+        let object = entry.as_object().expect("object");
+        for field in ["password", "sshPassword", "sshKeyPassphrase", "extra"] {
+            assert!(!object.contains_key(field), "settings must never store {field}");
+        }
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(keys, ["authType", "database", "host", "id", "kind", "name", "port", "user"]);
+    }
+
+    #[test]
+    fn sanitize_tunnel_rules() {
+        let entry = sanitize_connection(&json!({ "id": "c1", "host": "h", "user": "u", "database": "d", "ssh": { "host": "bastion", "user": "t", "port": 2222, "auth": "key", "keyPath": "  " } })).expect("valid");
+        let ssh = &entry["ssh"];
+        assert_eq!(ssh["host"], json!("bastion"));
+        assert_eq!(ssh["port"], json!(2222));
+        assert_eq!(ssh["auth"], json!("key"));
+        assert!(ssh.get("keyPath").is_none(), "empty keyPath is dropped");
+        assert!(ssh.get("serverId").is_none());
+        let entry = sanitize_connection(&json!({ "id": "c1", "host": "h", "user": "u", "database": "d", "ssh": { "host": "", "user": "", "serverId": "srv-1" } })).expect("valid");
+        assert_eq!(entry["ssh"]["serverId"], json!("srv-1"), "serverId alone keeps the tunnel");
+        assert_eq!(entry["ssh"]["port"], json!(22), "default tunnel port");
+        assert_eq!(entry["ssh"]["auth"], json!("password"), "bad auth falls back");
+        let entry = sanitize_connection(&json!({ "id": "c1", "host": "h", "user": "u", "database": "d", "ssh": { "host": "", "user": "t" } })).expect("valid");
+        assert!(entry.get("ssh").is_none(), "hostless tunnel without serverId is dropped");
+        let entry = sanitize_connection(&json!({ "id": "c1", "host": "h", "user": "u", "database": "d", "ssh": { "host": "b", "user": "t", "serverId": "bad id!" } })).expect("valid");
+        assert!(entry["ssh"].get("serverId").is_none(), "invalid serverId is dropped");
+    }
+
+    #[test]
+    fn sanitize_selected_schemas() {
+        let entry = sanitize_connection(&json!({ "id": "c1", "host": "h", "user": "u", "database": "d", "selectedSchemas": ["a", "", 42, "b"] })).expect("valid");
+        assert_eq!(entry["selectedSchemas"], json!(["a", "b"]));
+        let entry = sanitize_connection(&json!({ "id": "c1", "host": "h", "user": "u", "database": "d", "selectedSchemas": [] })).expect("valid");
+        assert_eq!(entry["selectedSchemas"], json!([]), "empty list means none, kept as []");
+        let entry = sanitize_connection(&json!({ "id": "c1", "host": "h", "user": "u", "database": "d" })).expect("valid");
+        assert!(entry.get("selectedSchemas").is_none(), "missing means all");
+        let many: Vec<String> = (0..60).map(|index| format!("s{index}")).collect();
+        let entry = sanitize_connection(&json!({ "id": "c1", "host": "h", "user": "u", "database": "d", "selectedSchemas": many })).expect("valid");
+        assert_eq!(entry["selectedSchemas"].as_array().expect("schemas").len(), 50);
+        let too_long = "x".repeat(65);
+        let entry = sanitize_connection(&json!({ "id": "c1", "host": "h", "user": "u", "database": "d", "selectedSchemas": [too_long, "ok"] })).expect("valid");
+        assert_eq!(entry["selectedSchemas"], json!(["ok"]));
+    }
+
+    fn echo_pair() -> (tokio::io::DuplexStream, tokio::io::DuplexStream) {
+        tokio::io::duplex(4096)
+    }
+
+    fn spawn_echo(mut remote: tokio::io::DuplexStream) {
+        tokio::spawn(async move {
+            let mut buffer = [0u8; 1024];
+            loop {
+                match remote.read(&mut buffer).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(size) => {
+                        if remote.write_all(&buffer[..size]).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn tunnel_forwarder_bridges_client_to_channel() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let (client_side, remote_side) = echo_pair();
+        spawn_echo(remote_side);
+        let mut slot = Some(client_side);
+        let connect = move |_src_port: u16| {
+            let taken = slot.take();
+            async move { taken.ok_or_else(|| "slot used".to_string()) }
+        };
+        spawn_tunnel_forwarder(listener, connect).await;
+        let mut client = tokio::net::TcpStream::connect(addr).await.expect("client");
+        client.write_all(b"ping-payload").await.expect("write");
+        let mut received = [0u8; 12];
+        client.read_exact(&mut received).await.expect("read");
+        assert_eq!(&received, b"ping-payload");
+    }
+
+    #[tokio::test]
+    async fn tunnel_forwarder_closes_client_when_channel_open_fails() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let connect = |_src_port: u16| async move { Err::<tokio::io::DuplexStream, String>("channel refused".to_string()) };
+        spawn_tunnel_forwarder(listener, connect).await;
+        let mut client = tokio::net::TcpStream::connect(addr).await.expect("client");
+        let mut buffer = [0u8; 1];
+        let read = tokio::time::timeout(Duration::from_secs(3), client.read(&mut buffer)).await.expect("no hang");
+        assert_eq!(read.expect("read"), 0, "failed channel open must close the client socket");
+    }
+
+    #[tokio::test]
+    async fn tunnel_forwarder_handles_many_connections_with_source_port() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let ports: std::sync::Arc<std::sync::Mutex<Vec<u16>>> = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ports_hook = ports.clone();
+        let connect = move |src_port: u16| {
+            ports_hook.lock().expect("ports").push(src_port);
+            let (client_side, remote_side) = echo_pair();
+            spawn_echo(remote_side);
+            async move { Ok(client_side) }
+        };
+        spawn_tunnel_forwarder(listener, connect).await;
+        for index in 0..2u8 {
+            let mut client = tokio::net::TcpStream::connect(addr).await.expect("client");
+            let payload = format!("hello-{index}-pad!");
+            client.write_all(payload.as_bytes()).await.expect("write");
+            let mut received = vec![0u8; payload.len()];
+            client.read_exact(&mut received).await.expect("read");
+            assert_eq!(received.as_slice(), payload.as_bytes());
+        }
+        let observed = ports.lock().expect("ports").clone();
+        assert_eq!(observed.len(), 2, "connector must run per accepted client");
+        assert!(observed.iter().all(|port| *port > 0), "source port must be passed: {observed:?}");
     }
 }
