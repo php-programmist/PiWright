@@ -1,6 +1,7 @@
 #![allow(clippy::await_holding_lock)]
 
 use futures_util::{SinkExt, StreamExt};
+use piwright_core::pi::ndjson::{parse_inbound, Inbound};
 use piwright_core::shell::{run_save_dialog, ShellHost};
 use piwright_core::RpcServer;
 use serde_json::{json, Value};
@@ -1379,4 +1380,171 @@ async fn fs_list_dir_trailing_separators_and_dot() {
     std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
     std::fs::remove_dir_all(&dir).ok();
     std::fs::remove_dir_all(&user).ok();
+}
+
+#[test]
+fn parse_inbound_reads_successful_response_with_data() {
+    let line = json!({ "type": "response", "id": 7, "command": "get_messages", "success": true, "data": { "messages": [1, 2] } }).to_string();
+    let Inbound::Response(response) = parse_inbound(&line).expect("response") else {
+        panic!("expected response kind");
+    };
+    assert_eq!(response["id"], json!(7));
+    assert_eq!(response["command"], json!("get_messages"));
+    assert_eq!(response["success"], json!(true));
+    assert_eq!(response["data"]["messages"], json!([1, 2]));
+    assert!(response.get("error").is_none_or(Value::is_null));
+}
+
+#[test]
+fn parse_inbound_reads_failed_response_with_string_error() {
+    let line = json!({ "type": "response", "id": 3, "command": "prompt", "success": false, "error": "boom" }).to_string();
+    let Inbound::Response(response) = parse_inbound(&line).expect("response") else {
+        panic!("expected response kind");
+    };
+    assert_eq!(response["success"], json!(false));
+    assert_eq!(response["error"], json!("boom"));
+}
+
+#[test]
+fn parse_inbound_rejects_garbage_non_objects_and_missing_type() {
+    for line in ["not json", "[1,2]", "{\"id\":\"1\"}", "42", "null"] {
+        assert!(parse_inbound(line).is_none(), "must reject {line:?}");
+    }
+}
+
+#[test]
+fn parse_inbound_reads_extension_ui_request() {
+    let line = json!({ "type": "extension_ui_request", "id": "d1", "method": "confirm", "title": "Confirm?" }).to_string();
+    let Inbound::ExtensionUiRequest { id, method, payload } = parse_inbound(&line).expect("ui request") else {
+        panic!("expected extension ui request kind");
+    };
+    assert_eq!(id, "d1");
+    assert_eq!(method, "confirm");
+    assert_eq!(payload["title"], json!("Confirm?"));
+}
+
+#[test]
+fn parse_inbound_rejects_extension_ui_request_without_id_or_method() {
+    assert!(parse_inbound(json!({ "type": "extension_ui_request", "id": "d1" }).to_string().as_str()).is_none());
+    assert!(parse_inbound(json!({ "type": "extension_ui_request", "method": "confirm" }).to_string().as_str()).is_none());
+    assert!(parse_inbound(json!({ "type": "extension_ui_request", "id": 5, "method": "confirm" }).to_string().as_str()).is_none());
+}
+
+#[test]
+fn parse_inbound_treats_any_other_type_as_event() {
+    let line = json!({ "type": "agent_start", "foo": 1 }).to_string();
+    let Inbound::Event { kind, payload } = parse_inbound(&line).expect("event") else {
+        panic!("expected event kind");
+    };
+    assert_eq!(kind, "agent_start");
+    assert_eq!(payload["foo"], json!(1));
+}
+
+#[test]
+fn parse_inbound_survives_line_separators_inside_json_strings() {
+    let line = json!({ "type": "event_like", "text": "first\nsecond" }).to_string();
+    assert!(!line.contains('\n'), "json escape keeps one physical line");
+    let Inbound::Event { payload, .. } = parse_inbound(&line).expect("event") else {
+        panic!("expected event kind");
+    };
+    assert_eq!(payload["text"], json!("first\nsecond"));
+}
+
+#[tokio::test]
+async fn emit_fans_out_to_every_subscriber() {
+    let server = RpcServer::start().expect("start");
+    let mut sockets = Vec::new();
+    for _ in 0..3 {
+        let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+        next_frame(&mut socket).await;
+        sockets.push(socket);
+    }
+    let payload = json!({ "hostId": "h1", "event": { "type": "agent_start", "nested": [1, 2, 3] } });
+    server.emit("pi:event", payload.clone());
+    for socket in sockets.iter_mut() {
+        let event = next_frame(socket).await;
+        assert_eq!(event["t"], "event");
+        assert_eq!(event["channel"], "pi:event");
+        assert_eq!(event["value"], payload);
+    }
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn dead_subscriber_does_not_block_the_broadcaster() {
+    let server = RpcServer::start().expect("start");
+    let mut first = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut first).await;
+    let mut dead = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut dead).await;
+    let mut third = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut third).await;
+    drop(dead);
+    server.emit("tick", json!("first"));
+    for socket in [&mut first, &mut third] {
+        let event = next_frame(socket).await;
+        assert_eq!(event["channel"], "tick");
+        assert_eq!(event["value"], json!("first"));
+    }
+    server.emit("tick", json!("second"));
+    for socket in [&mut first, &mut third] {
+        let event = next_frame(socket).await;
+        assert_eq!(event["value"], json!("second"));
+    }
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn lagged_subscriber_keeps_receiving_after_overflow() {
+    let server = RpcServer::start().expect("start");
+    let mut slow = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut slow).await;
+    let filler = json!("x".repeat(4096));
+    for index in 0..300 {
+        server.emit("flood", json!({ "index": index, "filler": filler }));
+    }
+    server.emit("tick-final", json!("done"));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut saw_events = 0usize;
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_frame(&mut slow))
+            .await
+            .expect("lagged socket must stay alive");
+        if frame["t"] != "event" {
+            continue;
+        }
+        if frame["channel"] == "tick-final" {
+            assert_eq!(frame["value"], json!("done"));
+            assert!(saw_events > 0, "some flood events must still arrive");
+            break;
+        }
+        saw_events += 1;
+    }
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn invoke_passes_args_to_the_handler() {
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let holder = std::net::TcpListener::bind(("0.0.0.0", 0)).expect("occupy");
+    let busy_port = holder.local_addr().expect("addr").port();
+    let busy = invoke_args(&mut socket, 1, "remote:check-port", json!([busy_port])).await;
+    assert_eq!(busy["value"], json!({ "busy": true }));
+    drop(holder);
+    let free = invoke_args(&mut socket, 2, "remote:check-port", json!([busy_port])).await;
+    assert_eq!(free["value"], json!({ "busy": false }));
+    drop_server(server).await;
+}
+
+#[test]
+fn port_busy_reports_busy_free_zero_and_overflow() {
+    let holder = std::net::TcpListener::bind(("0.0.0.0", 0)).expect("occupy");
+    let port = holder.local_addr().expect("addr").port() as u64;
+    assert!(piwright_core::remote::port_busy(port));
+    drop(holder);
+    assert!(!piwright_core::remote::port_busy(port));
+    assert!(piwright_core::remote::port_busy(0));
+    assert!(piwright_core::remote::port_busy(70000));
 }

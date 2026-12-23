@@ -76,6 +76,38 @@ impl PiIo for ChildIo {
     }
 }
 
+pub enum Inbound {
+    Response(Value),
+    ExtensionUiRequest { id: String, method: String, payload: Value },
+    Event { kind: String, payload: Value },
+}
+
+pub fn parse_inbound(line: &str) -> Option<Inbound> {
+    let Ok(value) = serde_json::from_str::<Value>(line) else {
+        return None;
+    };
+    let Value::Object(object) = &value else {
+        return None;
+    };
+    let kind = object.get("type").and_then(Value::as_str)?;
+    if kind == "response" {
+        return Some(Inbound::Response(value));
+    }
+    if kind == "extension_ui_request" {
+        let id = object.get("id").and_then(Value::as_str)?;
+        let method = object.get("method").and_then(Value::as_str)?;
+        return Some(Inbound::ExtensionUiRequest {
+            id: id.to_string(),
+            method: method.to_string(),
+            payload: value,
+        });
+    }
+    Some(Inbound::Event {
+        kind: kind.to_string(),
+        payload: value,
+    })
+}
+
 pub struct NdjsonClient<T: PiIo> {
     io: T,
 }
@@ -106,12 +138,9 @@ impl<T: PiIo> NdjsonClient<T> {
             let Some(next) = next else {
                 return Err("pi stream closed before response".to_string());
             };
-            let Ok(response) = serde_json::from_str::<Value>(&next) else {
+            let Some(Inbound::Response(response)) = parse_inbound(&next) else {
                 continue;
             };
-            if response.get("type").and_then(Value::as_str) != Some("response") {
-                continue;
-            }
             if response.get("id").and_then(Value::as_u64) != Some(id) {
                 continue;
             }

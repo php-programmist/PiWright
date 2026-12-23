@@ -549,3 +549,291 @@ async fn share_session_sets_flag_persists_and_restores() {
     std::fs::remove_dir_all(&project).ok();
     std::fs::remove_dir_all(&user).ok();
 }
+
+async fn wait_remote(socket: &mut Socket, attempts: u32, want: impl Fn(&Value) -> bool) -> Value {
+    let mut status = Value::Null;
+    for id in 0..attempts {
+        status = invoke(socket, u64::from(id) + 100, "remote:status", json!([])).await["value"].clone();
+        if want(&status) {
+            return status;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    status
+}
+
+#[tokio::test]
+async fn remote_retries_busy_port_and_binds_after_release() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("retry-bind");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let port = free_port();
+    let holder = std::net::TcpListener::bind(("0.0.0.0", port)).expect("occupy");
+    std::fs::write(
+        dir.join("settings.json"),
+        serde_json::to_string(&json!({ "notifications": notifications(true, port, "123456", "") })).unwrap(),
+    )
+    .unwrap();
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(server.client_url()).await.expect("rpc").0;
+    next_frame(&mut socket).await;
+    let failed = wait_remote(&mut socket, 50, |v| v["error"].as_str().is_some_and(|error| !error.is_empty())).await;
+    assert_eq!(failed["running"], json!(false));
+    assert!(failed["error"].as_str().is_some_and(|error| !error.is_empty()), "{failed:?}");
+    drop(holder);
+    let bound = wait_remote(&mut socket, 150, |v| v["running"] == json!(true)).await;
+    assert_eq!(bound["running"], json!(true), "backoff retry must bind after the port frees");
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn remote_retry_now_binds_immediately_after_port_free() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("retry-now");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let port = free_port();
+    let holder = std::net::TcpListener::bind(("0.0.0.0", port)).expect("occupy");
+    std::fs::write(
+        dir.join("settings.json"),
+        serde_json::to_string(&json!({ "notifications": notifications(true, port, "123456", "") })).unwrap(),
+    )
+    .unwrap();
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(server.client_url()).await.expect("rpc").0;
+    next_frame(&mut socket).await;
+    let failed = wait_remote(&mut socket, 50, |v| v["error"].as_str().is_some_and(|error| !error.is_empty())).await;
+    assert!(failed["error"].as_str().is_some_and(|error| !error.is_empty()), "{failed:?}");
+    drop(holder);
+    invoke(&mut socket, 90, "remote:retry", json!([])).await;
+    let bound = wait_remote(&mut socket, 15, |v| v["running"] == json!(true)).await;
+    assert_eq!(bound["running"], json!(true), "remote:retry must attempt immediately");
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn remote_disable_kills_server_and_retries() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("retry-disable");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let port = free_port();
+    let holder = std::net::TcpListener::bind(("0.0.0.0", port)).expect("occupy");
+    std::fs::write(
+        dir.join("settings.json"),
+        serde_json::to_string(&json!({ "notifications": notifications(true, port, "123456", "") })).unwrap(),
+    )
+    .unwrap();
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(server.client_url()).await.expect("rpc").0;
+    next_frame(&mut socket).await;
+    let failed = wait_remote(&mut socket, 50, |v| v["error"].as_str().is_some_and(|error| !error.is_empty())).await;
+    assert!(failed["error"].as_str().is_some_and(|error| !error.is_empty()), "{failed:?}");
+    invoke(
+        &mut socket,
+        91,
+        "settings:set",
+        json!([json!({ "notifications": notifications(false, port, "123456", "") })]),
+    )
+    .await;
+    let stopped = wait_remote(&mut socket, 50, |v| v["running"] == json!(false) && v["error"].is_null()).await;
+    assert!(stopped["error"].is_null(), "{stopped:?}");
+    drop(holder);
+    invoke(&mut socket, 92, "remote:retry", json!([])).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    let still_off = invoke(&mut socket, 93, "remote:status", json!([])).await["value"].clone();
+    assert_eq!(still_off["running"], json!(false), "disabled remote must not resurrect");
+    assert!(std::net::TcpListener::bind(("0.0.0.0", port)).is_ok(), "port must stay free");
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn remote_retry_when_disabled_binds_nothing() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("retry-off");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let port = free_port();
+    std::fs::write(
+        dir.join("settings.json"),
+        serde_json::to_string(&json!({ "notifications": notifications(false, port, "", "") })).unwrap(),
+    )
+    .unwrap();
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(server.client_url()).await.expect("rpc").0;
+    next_frame(&mut socket).await;
+    invoke(&mut socket, 1, "remote:retry", json!([])).await;
+    let status = invoke(&mut socket, 2, "remote:status", json!([])).await["value"].clone();
+    assert_eq!(status["running"], json!(false));
+    assert!(std::net::TcpListener::bind(("0.0.0.0", port)).is_ok());
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+async fn invoke_collect_events(socket: &mut Socket, id: u64, channel: &str, args: Value) -> (Value, Vec<Value>) {
+    let frame = json!({ "t": "invoke", "id": id, "channel": channel, "args": args });
+    socket.send(Message::text(frame.to_string())).await.expect("send");
+    socket.flush().await.expect("flush");
+    let mut events = Vec::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_frame(socket))
+            .await
+            .expect("result timeout");
+        if frame["t"] == json!("result") && frame["id"] == json!(id) {
+            return (frame, events);
+        }
+        if frame["t"].as_str() == Some("event") && frame["channel"].as_str() == Some("pi:event") {
+            events.push(frame["value"].clone());
+        }
+    }
+}
+
+async fn phone_socket(port: u16, pin: &str) -> Socket {
+    let login = http(
+        port,
+        &format!(
+            "POST /login HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 10\r\nConnection: close\r\n\r\npin={pin}"
+        ),
+    );
+    let token = cookie_token(&login).expect("phone cookie");
+    let mut request = format!("ws://127.0.0.1:{port}/rpc").into_client_request().unwrap();
+    request.headers_mut().insert("Cookie", format!("pi_remote={token}").parse().unwrap());
+    request
+        .headers_mut()
+        .insert("Origin", format!("http://127.0.0.1:{port}").parse().unwrap());
+    let mut phone = connect_async(request).await.expect("phone ws").0;
+    let hello = next_frame(&mut phone).await;
+    assert_eq!(hello["t"], json!("hello"));
+    phone
+}
+
+async fn collect_event_until(socket: &mut Socket, host: &str, want: &str, mut events: Vec<Value>) -> Vec<Value> {
+    if events
+        .iter()
+        .any(|value| value["hostId"] == json!(host) && value["event"]["type"] == json!(want))
+    {
+        return events;
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_frame(socket))
+            .await
+            .unwrap_or_else(|_| panic!("{want} timeout"));
+        if frame["t"].as_str() == Some("event")
+            && frame["channel"].as_str() == Some("pi:event")
+            && frame["value"]["hostId"] == json!(host)
+        {
+            if frame["value"]["event"]["type"] == json!(want) {
+                events.push(frame["value"].clone());
+                return events;
+            }
+            events.push(frame["value"].clone());
+        }
+    }
+}
+
+#[tokio::test]
+async fn phone_sees_shared_session_and_prompts_it() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let project = fresh_dir("bridge-proj");
+    let user = fresh_dir("bridge-user");
+    let session_file = project.join("fake.jsonl");
+    std::fs::write(&session_file, "").unwrap();
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    set_pi_env(&session_file.to_string_lossy());
+    let port = free_port();
+    std::fs::write(
+        user.join("settings.json"),
+        serde_json::to_string(&json!({ "notifications": notifications(true, port, "123456", "") })).unwrap(),
+    )
+    .unwrap();
+    let server = RpcServer::start().expect("start");
+    let mut rpc = connect_async(server.client_url()).await.expect("rpc").0;
+    next_frame(&mut rpc).await;
+    let running = wait_remote(&mut rpc, 50, |v| v["running"] == json!(true)).await;
+    assert_eq!(running["running"], json!(true));
+
+    let created = invoke_result(&mut rpc, 1, "sessions:new", json!([{ "kind": "native", "dir": project }])).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut rpc, &host).await;
+    let shared = invoke_result_with_statuses(&mut rpc, 2, "remote:share-session", json!([&host, true])).await.0;
+    assert_eq!(shared["value"], json!({ "ok": true, "error": null }));
+
+    let mut phone = phone_socket(port, "123456").await;
+    let listed = invoke(&mut phone, 10, "sessions:list", json!([])).await;
+    let active = listed["value"]["active"].as_array().expect("active").clone();
+    let entry = active
+        .iter()
+        .find(|item| item["hostId"] == json!(&host))
+        .expect("shared session visible to the phone");
+    assert_eq!(entry["shared"], json!(true));
+    assert_eq!(entry["state"], json!("ready"));
+    assert_eq!(entry["project"]["dir"], json!(project.to_string_lossy()));
+
+    let (result, events) = invoke_collect_events(&mut phone, 11, "session:prompt", json!([&host, "go"])).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    let events = collect_event_until(&mut phone, &host, "turn_end", events).await;
+    let types: Vec<&str> = events
+        .iter()
+        .filter(|value| value["hostId"] == json!(&host))
+        .filter_map(|value| value["event"]["type"].as_str())
+        .collect();
+    assert!(types.contains(&"turn_start"), "phone must receive turn_start: {types:?}");
+    assert!(types.contains(&"assistant_delta"), "phone must receive assistant_delta: {types:?}");
+    assert!(types.contains(&"turn_end"), "phone must receive turn_end: {types:?}");
+
+    drop_server(server).await;
+    clear_pi_env();
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&project).ok();
+    std::fs::remove_dir_all(&user).ok();
+}
+
+#[tokio::test]
+async fn phone_can_prompt_unshared_session() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let project = fresh_dir("bridge-unshared");
+    let user = fresh_dir("bridge-unshared-user");
+    let session_file = project.join("fake.jsonl");
+    std::fs::write(&session_file, "").unwrap();
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    set_pi_env(&session_file.to_string_lossy());
+    let port = free_port();
+    std::fs::write(
+        user.join("settings.json"),
+        serde_json::to_string(&json!({ "notifications": notifications(true, port, "123456", "") })).unwrap(),
+    )
+    .unwrap();
+    let server = RpcServer::start().expect("start");
+    let mut rpc = connect_async(server.client_url()).await.expect("rpc").0;
+    next_frame(&mut rpc).await;
+    let running = wait_remote(&mut rpc, 50, |v| v["running"] == json!(true)).await;
+    assert_eq!(running["running"], json!(true));
+
+    let created = invoke_result(&mut rpc, 1, "sessions:new", json!([{ "kind": "native", "dir": project }])).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut rpc, &host).await;
+
+    let mut phone = phone_socket(port, "123456").await;
+    let listed = invoke(&mut phone, 10, "sessions:list", json!([])).await;
+    let active = listed["value"]["active"].as_array().expect("active").clone();
+    let entry = active
+        .iter()
+        .find(|item| item["hostId"] == json!(&host))
+        .expect("architecture: phone sees every session, share is a flag only");
+    assert_eq!(entry["shared"], json!(false));
+
+    let (result, _events) = invoke_collect_events(&mut phone, 11, "session:prompt", json!([&host, "go"])).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }), "no share gate on the phone rpc path");
+
+    drop_server(server).await;
+    clear_pi_env();
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&project).ok();
+    std::fs::remove_dir_all(&user).ok();
+}

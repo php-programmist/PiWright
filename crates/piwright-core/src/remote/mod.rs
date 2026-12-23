@@ -167,7 +167,7 @@ async fn run(
                     backoff = Duration::from_secs(1);
                 } else if snap.lock().expect("remote snap").error.is_some() && remote_prefs().0 {
                     retry = true;
-                    backoff = (backoff * 2).min(Duration::from_secs(30));
+                    backoff = next_backoff(backoff);
                 } else {
                     retry = false;
                 }
@@ -181,6 +181,10 @@ async fn accept_next(listener: &mut Option<TcpListener>) -> std::io::Result<(Tcp
         Some(listener) => listener.accept().await,
         None => std::future::pending().await,
     }
+}
+
+fn next_backoff(prev: Duration) -> Duration {
+    (prev * 2).min(Duration::from_secs(30))
 }
 
 async fn wait_retry(retry: bool, backoff: Duration) {
@@ -712,5 +716,58 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{header, next_backoff, parse_request};
+    use std::time::Duration;
+
+    #[test]
+    fn parse_request_extracts_method_path_headers_and_upgrade() {
+        let request = parse_request("GET /rpc?x=1 HTTP/1.1\r\nUpgrade: websocket\r\nContent-Length: 5\r\n\r\n").expect("request");
+        assert_eq!(request.method, "GET");
+        assert_eq!(request.path, "/rpc");
+        assert_eq!(request.content_length, 5);
+        assert!(request.upgrade);
+        assert_eq!(header(&request.headers, "upgrade"), Some("websocket"));
+    }
+
+    #[test]
+    fn parse_request_lowercases_and_trims_header_names() {
+        let request = parse_request("POST /pin HTTP/1.1\r\n  Content-Type : application/json \r\n\r\n").expect("request");
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.path, "/pin");
+        assert!(!request.upgrade);
+        assert_eq!(header(&request.headers, "content-type"), Some("application/json"));
+    }
+
+    #[test]
+    fn parse_request_skips_lines_without_colon_and_defaults() {
+        let request = parse_request("GET / HTTP/1.1\r\ngarbage line\r\n\r\n").expect("request");
+        assert_eq!(request.path, "/");
+        assert_eq!(request.content_length, 0);
+        assert!(request.headers.is_empty());
+    }
+
+    #[test]
+    fn parse_request_rejects_garbage() {
+        assert!(parse_request("").is_none());
+        assert!(parse_request("nonsense").is_none());
+    }
+
+    #[test]
+    fn next_backoff_doubles_and_caps_at_30s() {
+        let mut backoff = Duration::from_secs(1);
+        let mut steps = Vec::new();
+        for _ in 0..7 {
+            backoff = next_backoff(backoff);
+            steps.push(backoff);
+        }
+        assert_eq!(
+            steps,
+            [2, 4, 8, 16, 30, 30, 30].map(Duration::from_secs)
+        );
     }
 }
