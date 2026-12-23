@@ -1464,4 +1464,197 @@ mod tests {
         assert_eq!(observed.len(), 2, "connector must run per accepted client");
         assert!(observed.iter().all(|port| *port > 0), "source port must be passed: {observed:?}");
     }
+
+    // Мини russh-сервер: password/publickey auth + direct-tcpip к локальному echo-таргету.
+    struct MiniSsh {
+        password: String,
+        authorized: Option<russh::keys::PublicKey>,
+    }
+
+    impl russh::server::Handler for MiniSsh {
+        type Error = russh::Error;
+
+        async fn auth_password(&mut self, _user: &str, password: &str) -> Result<russh::server::Auth, Self::Error> {
+            if !self.password.is_empty() && password == self.password {
+                Ok(russh::server::Auth::Accept)
+            } else {
+                Ok(russh::server::Auth::reject())
+            }
+        }
+
+        async fn auth_publickey(
+            &mut self,
+            _user: &str,
+            key: russh::server::VerifiedPublicKey<'_>,
+        ) -> Result<russh::server::Auth, Self::Error> {
+            match &self.authorized {
+                Some(expected) if key.public_key == expected => Ok(russh::server::Auth::Accept),
+                _ => Ok(russh::server::Auth::reject()),
+            }
+        }
+
+        async fn channel_open_direct_tcpip(
+            &mut self,
+            channel: russh::Channel<russh::server::Msg>,
+            host_to_connect: &str,
+            port_to_connect: u32,
+            _originator_address: &str,
+            _originator_port: u32,
+            reply: russh::server::ChannelOpenHandle,
+            _session: &mut russh::server::Session,
+        ) -> Result<(), Self::Error> {
+            match tokio::net::TcpStream::connect((host_to_connect, port_to_connect as u16)).await {
+                Ok(mut target) => {
+                    reply.accept().await;
+                    tokio::spawn(async move {
+                        let mut remote = channel.into_stream();
+                        let _ = tokio::io::copy_bidirectional(&mut target, &mut remote).await;
+                    });
+                }
+                Err(_) => reply.reject(russh::ChannelOpenFailure::ConnectFailed).await,
+            }
+            Ok(())
+        }
+    }
+
+    async fn spawn_echo_target() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("echo bind");
+        let port = listener.local_addr().expect("echo addr").port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((sock, _)) = listener.accept().await else { return };
+                tokio::spawn(async move {
+                    let mut a = sock;
+                    let (mut r, mut w) = tokio::io::split(&mut a);
+                    let _ = tokio::io::copy(&mut r, &mut w).await;
+                });
+            }
+        });
+        port
+    }
+
+    struct CounterRng(std::sync::atomic::AtomicU64);
+
+    impl russh::keys::ssh_key::rand_core::TryRng for CounterRng {
+        type Error = std::convert::Infallible;
+        fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+            Ok(self.try_next_u64()? as u32)
+        }
+        fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+            Ok(self.0.fetch_add(0x9E3779B97F4A7C15, std::sync::atomic::Ordering::Relaxed))
+        }
+        fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+            for chunk in dst.chunks_mut(8) {
+                chunk.copy_from_slice(&self.try_next_u64()?.to_le_bytes()[..chunk.len()]);
+            }
+            Ok(())
+        }
+    }
+
+    impl russh::keys::ssh_key::rand_core::TryCryptoRng for CounterRng {}
+
+    fn random_ed25519() -> russh::keys::PrivateKey {
+        let mut rng = CounterRng(std::sync::atomic::AtomicU64::new(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos() as u64,
+        ));
+        russh::keys::PrivateKey::random(&mut rng, russh::keys::Algorithm::Ed25519).expect("random key")
+    }
+
+    async fn spawn_mini_ssh(password: String, authorized: Option<russh::keys::PublicKey>) -> u16 {
+        let host_key = random_ed25519();
+        let config = std::sync::Arc::new(russh::server::Config {
+            server_id: russh::SshId::Standard("SSH-2.0-piwright-test".into()),
+            methods: russh::MethodSet::server_supported(),
+            keys: vec![host_key],
+            ..Default::default()
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("ssh bind");
+        let port = listener.local_addr().expect("ssh addr").port();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else { return };
+                let config = config.clone();
+                let handler = MiniSsh { password: password.clone(), authorized: authorized.clone() };
+                tokio::spawn(async move {
+                    let _ = russh::server::run_stream(config, stream, handler).await;
+                });
+            }
+        });
+        port
+    }
+
+    async fn tunnel_roundtrip(host: &str, port: u16) {
+        let mut client = tokio::net::TcpStream::connect((host, port)).await.expect("tunnel connect");
+        client.write_all(b"tunnel-ping!").await.expect("write");
+        let mut received = [0u8; 12];
+        client.read_exact(&mut received).await.expect("read");
+        assert_eq!(&received, b"tunnel-ping!");
+    }
+
+    #[tokio::test]
+    async fn tunnel_e2e_draft_password_overrides_stale_secret() {
+        let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = temp_user_data("tunnel-draft");
+        std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+        let target = spawn_echo_target().await;
+        let ssh_port = spawn_mini_ssh("right-pass".to_string(), None).await;
+        let entry = json!({
+            "id": "c-tun",
+            "ssh": { "host": "127.0.0.1", "port": ssh_port, "user": "dbuser", "auth": "password" }
+        });
+        set_db_secrets("c-tun", &patch(&[("sshPassword", json!("stale-pass"))])).expect("set");
+        let draft = patch(&[("sshPassword", json!("right-pass"))]);
+        let opened = tokio::time::timeout(Duration::from_secs(20), open_endpoint(&entry, Some(&draft), "127.0.0.1", target))
+            .await
+            .expect("no hang")
+            .expect("draft password must authenticate");
+        tunnel_roundtrip(&opened.0, opened.1).await;
+
+        let error = tokio::time::timeout(Duration::from_secs(20), open_endpoint(&entry, None, "127.0.0.1", target))
+            .await
+            .expect("no hang")
+            .expect_err("stale stored password must fail");
+        assert!(error.contains("authentication") || error.contains("rejected"), "clear auth error expected: {error}");
+        std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn tunnel_e2e_key_auth_accepts_authorized_key() {
+        let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = temp_user_data("tunnel-key");
+        std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+        let client_key = random_ed25519();
+        let intruder_key = random_ed25519();
+        let key_path = dir.join("id_ed25519");
+        let intruder_path = dir.join("id_intruder");
+        std::fs::write(&key_path, client_key.to_openssh(russh::keys::ssh_key::LineEnding::LF).expect("openssh").as_bytes()).expect("write key");
+        std::fs::write(&intruder_path, intruder_key.to_openssh(russh::keys::ssh_key::LineEnding::LF).expect("openssh").as_bytes()).expect("write intruder key");
+        let target = spawn_echo_target().await;
+        let ssh_port = spawn_mini_ssh(String::new(), Some(client_key.public_key().clone())).await;
+        let entry = json!({
+            "id": "c-key",
+            "ssh": { "host": "127.0.0.1", "port": ssh_port, "user": "dbuser", "auth": "key", "keyPath": key_path.to_string_lossy() }
+        });
+        let opened = tokio::time::timeout(Duration::from_secs(20), open_endpoint(&entry, None, "127.0.0.1", target))
+            .await
+            .expect("no hang")
+            .expect("authorized key must authenticate");
+        tunnel_roundtrip(&opened.0, opened.1).await;
+
+        let bad_entry = json!({
+            "id": "c-bad",
+            "ssh": { "host": "127.0.0.1", "port": ssh_port, "user": "dbuser", "auth": "key", "keyPath": intruder_path.to_string_lossy() }
+        });
+        let error = tokio::time::timeout(Duration::from_secs(20), open_endpoint(&bad_entry, None, "127.0.0.1", target))
+            .await
+            .expect("no hang")
+            .expect_err("unauthorized key must fail");
+        assert!(error.contains("authentication") || error.contains("rejected"), "clear auth error expected: {error}");
+        std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
