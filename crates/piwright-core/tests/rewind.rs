@@ -174,6 +174,12 @@ async fn rewind(socket: &mut Socket, id: u64, host: &str, text: &str, occurrence
     result["value"].clone()
 }
 
+async fn edit_prompt(socket: &mut Socket, id: u64, host: &str, text: &str, occurrence: u64, new_text: &str, events: usize) -> Value {
+    send_invoke_args(socket, id, "session:edit-prompt", json!([host, text, occurrence, new_text])).await;
+    let (result, _) = collect(socket, id, events).await;
+    result["value"].clone()
+}
+
 #[tokio::test]
 async fn prompt_captures_checkpoint_slot_zero() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
@@ -192,6 +198,122 @@ async fn prompt_captures_checkpoint_slot_zero() {
     let entry = &slots["0"];
     assert_eq!(entry["sha"].as_str().expect("sha").len(), 40);
     assert!(entry["ts"].is_number());
+    drop_server(server).await;
+    clear_pi_env();
+    std::fs::remove_dir_all(&repo).ok();
+    std::fs::remove_dir_all(&ckpt).ok();
+}
+
+#[tokio::test]
+async fn edit_prompt_forks_at_match_and_resends_new_text() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let repo = fresh_dir("edit");
+    init_repo(&repo);
+    commit_init(&repo);
+    let ckpt = fresh_dir("edit-ckpt");
+    set_pi_env(&repo.join("fake.jsonl"), &ckpt);
+    let forked = repo.join("forked.jsonl");
+    std::env::set_var("PIWRIGHT_FAKE_FORKED_SESSION", &forked);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_session(&mut socket, &repo).await;
+    assert_eq!(prompt(&mut socket, 2, &host, "go", 4).await["ok"], json!(true));
+    // Новый текст "go" даёт тот же ход: 4 события — промпт реально отправлен после форка.
+    let value = edit_prompt(&mut socket, 3, &host, "go", 0, "go", 4).await;
+    assert_eq!(value, json!({ "ok": true, "error": null }));
+    send_invoke_args(&mut socket, 4, "sessions:list", json!([])).await;
+    let (listed, _) = collect(&mut socket, 4, 0).await;
+    let active = listed["value"]["active"].as_array().expect("active");
+    assert_eq!(active[0]["sessionFile"], json!(forked.to_string_lossy()), "forked state must apply");
+    drop_server(server).await;
+    clear_pi_env();
+    std::fs::remove_dir_all(&repo).ok();
+    std::fs::remove_dir_all(&ckpt).ok();
+}
+
+#[tokio::test]
+async fn edit_prompt_guards_not_found_busy_and_bad_args() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let repo = fresh_dir("edit-guards");
+    init_repo(&repo);
+    commit_init(&repo);
+    let ckpt = fresh_dir("edit-guards-ckpt");
+    set_pi_env(&repo.join("fake.jsonl"), &ckpt);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_session(&mut socket, &repo).await;
+    assert_eq!(prompt(&mut socket, 2, &host, "go", 4).await["ok"], json!(true));
+    let value = edit_prompt(&mut socket, 3, &host, "nope", 0, "x", 0).await;
+    assert_eq!(value, json!({ "ok": false, "error": "Prompt not found in session history" }));
+    drop_server(server).await;
+    clear_pi_env();
+    std::fs::remove_dir_all(&repo).ok();
+    std::fs::remove_dir_all(&ckpt).ok();
+}
+
+#[tokio::test]
+async fn edit_prompt_busy_and_validation_errors() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let repo = fresh_dir("edit-busy");
+    init_repo(&repo);
+    commit_init(&repo);
+    let ckpt = fresh_dir("edit-busy-ckpt");
+    set_pi_env(&repo.join("fake.jsonl"), &ckpt);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_session(&mut socket, &repo).await;
+    assert_eq!(prompt(&mut socket, 2, &host, "hold", 1).await["ok"], json!(true));
+    let value = edit_prompt(&mut socket, 3, &host, "go", 0, "x", 0).await;
+    assert_eq!(value, json!({ "ok": false, "error": "Session is busy — wait for the current turn to finish" }));
+    drop_server(server).await;
+    clear_pi_env();
+    std::fs::remove_dir_all(&repo).ok();
+    std::fs::remove_dir_all(&ckpt).ok();
+}
+
+#[tokio::test]
+async fn edit_prompt_rejects_empty_text_and_bad_occurrence() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let repo = fresh_dir("edit-args");
+    init_repo(&repo);
+    commit_init(&repo);
+    let ckpt = fresh_dir("edit-args-ckpt");
+    set_pi_env(&repo.join("fake.jsonl"), &ckpt);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_session(&mut socket, &repo).await;
+    for (id, args, error) in [
+        (2, json!([host, "", 0, "x"]), "Message is empty"),
+        (3, json!([host, "go", 0, "  "]), "Message is empty"),
+        (4, json!([host, "go", "0", "x"]), "Invalid prompt occurrence"),
+        (5, json!([host, "go", -1, "x"]), "Invalid prompt occurrence"),
+    ] {
+        send_invoke_args(&mut socket, id, "session:edit-prompt", args).await;
+        let (result, _) = collect(&mut socket, id, 0).await;
+        assert_eq!(result["value"], json!({ "ok": false, "error": error }), "case {id}");
+    }
+    drop_server(server).await;
+    clear_pi_env();
+    std::fs::remove_dir_all(&repo).ok();
+    std::fs::remove_dir_all(&ckpt).ok();
+}
+
+#[tokio::test]
+async fn edit_prompt_fork_failure_reports_error() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let repo = fresh_dir("edit-forkfail");
+    init_repo(&repo);
+    commit_init(&repo);
+    let ckpt = fresh_dir("edit-forkfail-ckpt");
+    set_pi_env(&repo.join("fake.jsonl"), &ckpt);
+    std::env::set_var("PIWRIGHT_FAKE_FORK_FAIL", "1");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_session(&mut socket, &repo).await;
+    assert_eq!(prompt(&mut socket, 2, &host, "go", 4).await["ok"], json!(true));
+    let value = edit_prompt(&mut socket, 3, &host, "go", 0, "x", 0).await;
+    assert_eq!(value["ok"], json!(false));
+    assert!(value["error"].as_str().unwrap_or("").starts_with("fork failed:"), "{value}");
     drop_server(server).await;
     clear_pi_env();
     std::fs::remove_dir_all(&repo).ok();

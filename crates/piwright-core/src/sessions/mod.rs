@@ -427,12 +427,19 @@ impl SessionHub {
         {
             return Ok(json!({ "ok": false, "error": format!("Rewind was cancelled{note}"), "codeRestored": code_restored }));
         }
-        let response = match self.call(&entry, "get_state", None).await {
-            Ok(response) => response,
-            Err(error) => return Ok(json!({ "ok": false, "error": error, "codeRestored": Value::Null })),
-        };
+        if let Err(error) = self.apply_forked_state(&entry).await {
+            return Ok(json!({ "ok": false, "error": error, "codeRestored": Value::Null }));
+        }
+        entry.checkpoints.lock().expect("checkpoints lock").retain(|slot, _| *slot < target);
+        self.persist_checkpoints(&entry);
+        Ok(json!({ "ok": true, "error": Value::Null, "codeRestored": code_restored }))
+    }
+
+    /// applyForkedState: после fork обновить sessionFile/sessionId, слот промпта и статус.
+    async fn apply_forked_state(&self, entry: &Session) -> Result<(), String> {
+        let response = self.call(entry, "get_state", None).await?;
+        let data = response.get("data");
         {
-            let data = response.get("data");
             let mut meta = entry.meta.lock().expect("meta lock");
             if let Some(file) = data
                 .and_then(|data| data.get("sessionFile"))
@@ -449,11 +456,38 @@ impl SessionHub {
                 meta.session_id = Some(id.to_string());
             }
         }
-        self.sync_prompt_slot(&entry).await;
-        self.emit_status(&entry).await;
+        self.sync_prompt_slot(entry).await;
+        self.emit_status(entry).await;
+        Ok(())
+    }
+
+    /// Rewind-редактирование отправленного промпта: форк на entryId совпавшего user-сообщения
+    /// (история после него стирается), затем обычный prompt новым текстом (Electron editPrompt).
+    pub async fn edit_prompt(&self, host_id: &str, text: &str, occurrence: u64, new_text: &str) -> Result<Value, String> {
+        let entry = self.entry(host_id).await.ok_or_else(|| "Session not found".to_string())?;
+        if entry.streaming.load(Ordering::SeqCst) {
+            return Ok(json!({ "ok": false, "error": "Session is busy — wait for the current turn to finish" }));
+        }
+        let messages = self.fork_messages(&entry).await.unwrap_or_default();
+        let Some(target) = match_prompt_from_tail(&messages, text, occurrence) else {
+            return Ok(json!({ "ok": false, "error": "Prompt not found in session history" }));
+        };
+        let fork = match self.call(&entry, "fork", Some(&json!({ "entryId": messages[target].0 }))).await {
+            Ok(response) => response,
+            Err(error) => return Ok(json!({ "ok": false, "error": format!("fork failed: {error}") })),
+        };
+        if fork
+            .get("data")
+            .and_then(|data| data.get("cancelled"))
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            return Ok(json!({ "ok": false, "error": "Edit was cancelled" }));
+        }
+        self.apply_forked_state(&entry).await?;
         entry.checkpoints.lock().expect("checkpoints lock").retain(|slot, _| *slot < target);
         self.persist_checkpoints(&entry);
-        Ok(json!({ "ok": true, "error": Value::Null, "codeRestored": code_restored }))
+        self.prompt(host_id, new_text, &[], None).await
     }
 
     /// Авто-переименование первого промпта (Electron maybeGenerateTitle): одноразовый pi придумывает
