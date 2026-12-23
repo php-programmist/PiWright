@@ -1,5 +1,6 @@
 mod probe;
 mod skills;
+mod ssh_copy;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,10 +31,10 @@ pub async fn invoke(frame: &ClientFrame, shell: ShellSlot, hub: &FileHub) -> Ser
         "mcp:list" => list(id, args, hub).await,
         "mcp:save" => save(id, args, hub).await,
         "mcp:probe" => probe::probe(id, args, hub).await,
-        "mcp:reveal" => reveal(id, args, &shell).await,
+        "mcp:reveal" => reveal(id, args, &shell, hub).await,
         "skills:list" => skills::list(id, args, hub).await,
         "skills:toggle" => skills::toggle(id, args, hub).await,
-        "skills:reveal" => skills::reveal(id, args, &shell).await,
+        "skills:reveal" => skills::reveal(id, args, &shell, hub).await,
         _ => ServerFrame::Result {
             id,
             ok: false,
@@ -436,18 +437,18 @@ pub(crate) fn read_object(path: &Path) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-async fn reveal(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
+async fn reveal(id: u64, args: &[Value], shell: &ShellSlot, hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, "Cannot open a remote file in the editor", json!({}));
-    }
     let scope = match scope_of(args) {
         Some(scope) => scope,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
+    if project.kind == "ssh" {
+        return ssh_reveal(id, &project, scope, shell, hub).await;
+    }
     let file = match mcp_file(&project, scope).await {
         Some(file) => file,
         None => return fail(id, MCP_RESOLVE_ERROR, json!({})),
@@ -463,6 +464,50 @@ async fn reveal(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
     };
     match host.reveal(&file.to_string_lossy()) {
         Ok(()) => body(id, json!({"ok": true, "error": null})),
+        Err(error) => fail(id, &error, json!({})),
+    }
+}
+
+async fn ssh_reveal(id: u64, project: &Project, scope: Scope, shell: &ShellSlot, hub: &FileHub) -> ServerFrame {
+    let server_id = match ssh_server_id(project) {
+        Ok(server_id) => server_id,
+        Err(error) => return fail(id, &error, json!({})),
+    };
+    let remote = match ssh_mcp_file(project, scope).await {
+        Ok(remote) => remote,
+        Err(error) => return fail(id, &error, json!({})),
+    };
+    let mut fs = match ssh_open(hub, &server_id).await {
+        Ok(fs) => fs,
+        Err(error) => return fail(id, &error, json!({})),
+    };
+    if fs.metadata(&remote).await.is_err() {
+        if let Err(error) = ssh_write_json(&mut fs, &remote, &json!({"mcpServers": {}})).await {
+            return fail(id, &error, json!({}));
+        }
+    }
+    let local = match ssh_copy::copy_file(&mut *fs, &server_id, &remote).await {
+        Ok(local) => local,
+        Err(error) => return fail(id, &error, json!({})),
+    };
+    reveal_copy(id, shell, &local, &remote)
+}
+
+pub(crate) fn reveal_copy(id: u64, shell: &ShellSlot, local: &Path, remote: &str) -> ServerFrame {
+    let host = match shell_host(shell) {
+        Some(host) => host,
+        None => return fail(id, SHELL_UNAVAILABLE, json!({})),
+    };
+    match host.reveal(&local.to_string_lossy()) {
+        Ok(()) => body(
+            id,
+            json!({
+                "ok": true,
+                "error": null,
+                "localPath": local.to_string_lossy(),
+                "remotePath": remote
+            }),
+        ),
         Err(error) => fail(id, &error, json!({})),
     }
 }

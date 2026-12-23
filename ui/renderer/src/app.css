@@ -190,6 +190,7 @@ body {
 
 .panel-hint {
   color: var(--faint);
+  overflow-wrap: anywhere;
   padding: 6px 10px;
 }
 

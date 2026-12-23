@@ -12,6 +12,7 @@ export function SkillsView({ tab, onClose }: { tab: ProjectTab; onClose: () => v
   const [skills, setSkills] = useState<SkillEntry[]>([])
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
+  const [revealNote, setRevealNote] = useState<string | null>(null)
 
   const reload = async (p: typeof project): Promise<void> => {
     if (p === null) return
@@ -45,6 +46,20 @@ export function SkillsView({ tab, onClose }: { tab: ProjectTab; onClose: () => v
     await reload(project)
   }
 
+  const reveal = async (source: 'user' | 'project'): Promise<void> => {
+    if (project === null) return
+    const res = await window.piwright.skillsReveal(project, source)
+    if (!res.ok) {
+      setRevealNote(res.error)
+      return
+    }
+    setRevealNote(
+      res.localPath
+        ? t('Read-only copy of {remote} → {local}', { remote: res.remotePath ?? '', local: res.localPath })
+        : null
+    )
+  }
+
   if (project === null) {
     return (
       <main className="center-view">
@@ -64,12 +79,12 @@ export function SkillsView({ tab, onClose }: { tab: ProjectTab; onClose: () => v
         <h2>{t('Skills')}</h2>
         <span className="spacer" />
         {canReveal && (
-          <button className="ghost" onClick={() => void window.piwright.skillsReveal(project, 'user')}>
+          <button className="ghost" onClick={() => void reveal('user')}>
             {t('Open user folder')}
           </button>
         )}
         {canReveal && (
-          <button className="ghost" onClick={() => void window.piwright.skillsReveal(project, 'project')}>
+          <button className="ghost" onClick={() => void reveal('project')}>
             {t('Open project folder')}
           </button>
         )}
@@ -81,6 +96,7 @@ export function SkillsView({ tab, onClose }: { tab: ProjectTab; onClose: () => v
         )}
       </div>
       {error !== null && <div className="settings-error">{error}</div>}
+      {revealNote !== null && <div className="panel-hint">{revealNote}</div>}
       {skills.length === 0 ? (
         <div className="panel-hint">{t('No skills found.')}</div>
       ) : (

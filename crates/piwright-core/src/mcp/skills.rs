@@ -12,8 +12,9 @@ use crate::rpc::frames::ServerFrame;
 use crate::settings;
 
 use super::{
-    agent_dir_of, join_posix, read_object, shell_host, ssh_agent_dir, ssh_open, ssh_read_json, ssh_read_object,
-    ssh_server_id, ssh_write_json, strip_wsl_unc, AGENT_RESOLVE_ERROR, SHELL_UNAVAILABLE,
+    agent_dir_of, join_posix, read_object, reveal_copy, shell_host, ssh_agent_dir, ssh_copy, ssh_open,
+    ssh_read_json, ssh_read_object, ssh_server_id, ssh_write_json, strip_wsl_unc, AGENT_RESOLVE_ERROR,
+    SHELL_UNAVAILABLE,
 };
 
 pub async fn list(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
@@ -324,18 +325,18 @@ async fn ssh_toggle(id: u64, project: &Project, path: &str, enabled: bool, hub: 
     }
 }
 
-pub async fn reveal(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
+pub async fn reveal(id: u64, args: &[Value], shell: &ShellSlot, hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    if project.kind == "ssh" {
-        return fail(id, "Cannot open a remote folder in the explorer", json!({}));
-    }
     let source = match args.get(1).and_then(Value::as_str) {
         Some(source) => source,
         None => return fail(id, "Invalid source", json!({})),
     };
+    if project.kind == "ssh" {
+        return ssh_reveal(id, &project, source, shell, hub).await;
+    }
     let dir = match source {
         "user" => match agent_dir_of(&project).await {
             Some(agent_dir) => agent_dir.join("skills"),
@@ -355,4 +356,32 @@ pub async fn reveal(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
         Ok(()) => body(id, json!({"ok": true, "error": null})),
         Err(error) => fail(id, &error, json!({})),
     }
+}
+
+async fn ssh_reveal(id: u64, project: &Project, source: &str, shell: &ShellSlot, hub: &FileHub) -> ServerFrame {
+    let server_id = match ssh_server_id(project) {
+        Ok(server_id) => server_id,
+        Err(error) => return fail(id, &error, json!({})),
+    };
+    let remote = match source {
+        "user" => match ssh_agent_dir(project).await {
+            Ok(Some(agent)) => format!("{agent}/skills"),
+            Ok(None) => return fail(id, AGENT_RESOLVE_ERROR, json!({})),
+            Err(error) => return fail(id, &error, json!({})),
+        },
+        "project" => join_posix(&project.dir, ".pi/skills"),
+        _ => return fail(id, "Invalid source", json!({})),
+    };
+    let mut fs = match ssh_open(hub, &server_id).await {
+        Ok(fs) => fs,
+        Err(error) => return fail(id, &error, json!({})),
+    };
+    if let Err(error) = fs.mkdir_p(&remote).await {
+        return fail(id, &error, json!({}));
+    }
+    let local = match ssh_copy::copy_dir(&mut *fs, &server_id, &remote).await {
+        Ok(local) => local,
+        Err(error) => return fail(id, &error, json!({})),
+    };
+    reveal_copy(id, shell, &local, &remote)
 }

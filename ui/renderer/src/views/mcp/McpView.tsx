@@ -135,6 +135,7 @@ export function McpView({ tab, onClose }: { tab: ProjectTab; onClose: () => void
   const [importText, setImportText] = useState('')
   const [importError, setImportError] = useState<string | null>(null)
   const [probes, setProbes] = useState<Record<string, ProbeState>>({})
+  const [revealNote, setRevealNote] = useState<string | null>(null)
 
   const reload = async (p: typeof project, s: McpScope): Promise<void> => {
     if (p === null) return
@@ -249,6 +250,20 @@ export function McpView({ tab, onClose }: { tab: ProjectTab; onClose: () => void
     }))
   }
 
+  const reveal = async (): Promise<void> => {
+    if (project === null) return
+    const res = await window.piwright.mcpReveal(project, scope)
+    if (!res.ok) {
+      setRevealNote(res.error)
+      return
+    }
+    setRevealNote(
+      res.localPath
+        ? t('Read-only copy of {remote} → {local}', { remote: res.remotePath ?? '', local: res.localPath })
+        : null
+    )
+  }
+
   if (project === null) {
     return (
       <main className="center-view">
@@ -268,7 +283,7 @@ export function McpView({ tab, onClose }: { tab: ProjectTab; onClose: () => void
         <h2>{t('MCP servers')}</h2>
         <span className="spacer" />
         {canReveal && (
-          <button className="ghost" onClick={() => void window.piwright.mcpReveal(project, scope)}>
+          <button className="ghost" onClick={() => void reveal()}>
             {t('Open file')}
           </button>
         )}
@@ -289,6 +304,7 @@ export function McpView({ tab, onClose }: { tab: ProjectTab; onClose: () => void
       <div className="panel-hint">
         {file.length > 0 ? (exists ? file : t('{file} (not created yet)', { file })) : (loadError ?? '')} — {t('applied to new chats; busy chats pick it up after a restart of the session.')}
       </div>
+      {revealNote !== null && <div className="panel-hint">{revealNote}</div>}
       {importOpen && (
         <section className="center-form">
           <h3>{t('Import JSON with mcpServers')}</h3>

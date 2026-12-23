@@ -892,6 +892,7 @@ const RU: Record<string, string> = {
   'No servers found in JSON': 'В JSON не найдено серверов',
   'applied to new chats; busy chats pick it up after a restart of the session.':
     'применяется к новым чатам; занятые чаты подхватят после перезапуска сессии.',
+  'Read-only copy of {remote} → {local}': 'Копия только для чтения: {remote} → {local}',
 
   // Навыки
   'Open user folder': 'Открыть папку юзера',

@@ -801,29 +801,123 @@ async fn ssh_skills_list_and_toggle() {
     drop_server(server).await;
 }
 
+struct FakeShell {
+    revealed: Arc<Mutex<Vec<String>>>,
+}
+
+impl piwright_core::shell::ShellHost for FakeShell {
+    fn choose_directory(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn choose_open_file(&self) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn save_file(&self, _default_name: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn open_external(&self, _url: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn reveal(&self, path: &str) -> Result<(), String> {
+        self.revealed.lock().expect("revealed").push(format!("reveal:{path}"));
+        Ok(())
+    }
+}
+
+fn clear_readonly(path: &std::path::Path) {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if metadata.permissions().readonly() {
+        let mut permissions = metadata.permissions();
+        permissions.set_readonly(false);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
+    if metadata.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                clear_readonly(&entry.path());
+            }
+        }
+    }
+}
+
 #[tokio::test]
-async fn ssh_reveals_reject_like_electron() {
+async fn ssh_reveals_download_readonly_copy() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let user_data = fresh_dir("ssh-reveal-user");
     let agent = fresh_dir("ssh-reveal-agent");
     std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user_data);
     std::env::set_var("PIWRIGHT_RUST_AGENT_HOME", &agent);
+    set_ssh_exec_override(Some(home_hook()));
+    let tree = mem_tree();
+    seed_dir(&tree, "/srv/.pi");
+    seed_dir(&tree, "/srv/.pi/skills");
+    seed_dir(&tree, "/srv/.pi/skills/gamma");
+    seed_dir(&tree, "/home/pi/.pi/agent");
+    seed_dir(&tree, "/home/pi/.pi/agent/skills");
+    seed_dir(&tree, "/home/pi/.pi/agent/skills/alpha");
+    seed_file(&tree, "/srv/.pi/mcp.json", r#"{"mcpServers":{"one":{"command":"cmd-a"}}}"#);
+    seed_file(&tree, "/srv/.pi/skills/gamma/SKILL.md", "---\nname: gamma\ndescription: gamma desc\n---\nbody");
+    seed_file(&tree, "/home/pi/.pi/agent/skills/alpha/SKILL.md", "---\nname: alpha\ndescription: alpha desc\n---\nbody");
     let server = RpcServer::start().expect("start");
+    server.set_files_remote_opener(mem_opener(tree.clone()));
+    let shell = Arc::new(FakeShell { revealed: Arc::new(Mutex::new(Vec::new())) });
+    server.set_shell(shell.clone());
     let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
     next_frame(&mut socket).await;
 
     let project = ssh_project("/srv", "s1");
-    let revealed = invoke(&mut socket, 1, "mcp:reveal", json!([project, "user"])).await;
+    let revealed = invoke(&mut socket, 1, "mcp:reveal", json!([project, "project"])).await;
+    assert_eq!(revealed["ok"], json!(true));
+    assert_eq!(revealed["error"], json!(Value::Null));
+    assert_eq!(revealed["remotePath"], json!("/srv/.pi/mcp.json"));
+    let local = user_data.join("ssh-reveal").join("s1").join("srv").join(".pi").join("mcp.json");
+    let local_text = local.to_string_lossy().to_string();
+    assert_eq!(revealed["localPath"], json!(local_text));
     assert_eq!(
-        revealed,
-        json!({"ok": false, "error": "Cannot open a remote file in the editor"})
+        std::fs::read_to_string(&local).expect("local copy"),
+        r#"{"mcpServers":{"one":{"command":"cmd-a"}}}"#
     );
-    let skills = invoke(&mut socket, 2, "skills:reveal", json!([project, "project"])).await;
+    assert!(std::fs::metadata(&local).expect("meta").permissions().readonly());
     assert_eq!(
-        skills,
-        json!({"ok": false, "error": "Cannot open a remote folder in the explorer"})
+        shell.revealed.lock().expect("revealed").as_slice(),
+        &[format!("reveal:{local_text}")]
     );
 
+    let again = invoke(&mut socket, 4, "mcp:reveal", json!([project, "project"])).await;
+    assert_eq!(again["ok"], json!(true));
+    assert_eq!(
+        std::fs::read_to_string(&local).expect("local copy"),
+        r#"{"mcpServers":{"one":{"command":"cmd-a"}}}"#
+    );
+
+    let skills = invoke(&mut socket, 2, "skills:reveal", json!([project, "project"])).await;
+    assert_eq!(skills["ok"], json!(true));
+    let skills_local = user_data.join("ssh-reveal").join("s1").join("srv").join(".pi").join("skills");
+    assert_eq!(skills["localPath"], json!(skills_local.to_string_lossy().to_string()));
+    let gamma = skills_local.join("gamma").join("SKILL.md");
+    assert!(std::fs::metadata(&gamma).expect("gamma").permissions().readonly());
+
+    let user_skills = invoke(&mut socket, 3, "skills:reveal", json!([project, "user"])).await;
+    assert_eq!(user_skills["ok"], json!(true));
+    let user_local = user_data
+        .join("ssh-reveal")
+        .join("s1")
+        .join("home")
+        .join("pi")
+        .join(".pi")
+        .join("agent")
+        .join("skills");
+    assert_eq!(user_skills["localPath"], json!(user_local.to_string_lossy().to_string()));
+    let alpha = user_local.join("alpha").join("SKILL.md");
+    assert!(std::fs::metadata(&alpha).expect("alpha").permissions().readonly());
+
+    clear_readonly(&user_data.join("ssh-reveal"));
     cleanup_ssh(&user_data, &agent);
     drop_server(server).await;
 }

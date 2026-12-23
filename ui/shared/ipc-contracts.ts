@@ -1276,6 +1276,8 @@ export interface McpListResult {
 export interface McpOpResult {
   ok: boolean
   error: string | null
+  localPath?: string
+  remotePath?: string
 }
 
 /** Живая проверка MCP-сервера: initialize + tools/list. */
