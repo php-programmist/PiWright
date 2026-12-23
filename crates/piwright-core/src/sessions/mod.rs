@@ -81,6 +81,7 @@ struct Session {
     dialogs: Mutex<HashMap<String, Value>>,
     turn_error: Mutex<Option<String>>,
     turn_stats: Mutex<TurnStats>,
+    tool_calls: Mutex<HashMap<String, Value>>,
     speed_run: Mutex<Option<SpeedRun>>,
     state: AtomicU8,
     own_prompt: AtomicBool,
@@ -851,6 +852,7 @@ impl SessionHub {
             dialogs: Mutex::new(HashMap::new()),
             turn_error: Mutex::new(None),
             turn_stats: Mutex::new(TurnStats::fresh()),
+            tool_calls: Mutex::new(HashMap::new()),
             speed_run: Mutex::new(None),
             state: AtomicU8::new(STATE_STARTING),
             own_prompt: AtomicBool::new(false),
@@ -1442,13 +1444,12 @@ fn translate(
             if !nested && (name == "Agent" || name == "SubagentWorkflow") {
                 entry.subagent_tool_seen.store(true, Ordering::SeqCst);
             }
+            let call = json!({ "id": id, "name": name, "args": value.get("args").cloned().unwrap_or(json!({})), "parentToolCallId": value.get("parentToolCallId") });
+            entry.tool_calls.lock().expect("tool_calls lock").insert(id.to_string(), call.clone());
             emit_event(
                 events,
                 &entry.host_id,
-                json!({
-                    "type": "tool_start",
-                    "call": { "id": id, "name": name, "args": value.get("args").cloned().unwrap_or(json!({})), "parentToolCallId": value.get("parentToolCallId") }
-                }),
+                json!({ "type": "tool_start", "call": call }),
             );
             let _ = plan_tx.send(plan::Msg::Tool { host_id: entry.host_id.clone(), name: name.to_string(), nested });
         }
@@ -1463,12 +1464,18 @@ fn translate(
         "tool_execution_end" => {
             let Some(id) = value.get("toolCallId").and_then(Value::as_str) else { return };
             let name = value.get("toolName").and_then(Value::as_str).unwrap_or("tool");
+            let call = entry
+                .tool_calls
+                .lock()
+                .expect("tool_calls lock")
+                .remove(id)
+                .unwrap_or_else(|| json!({ "id": id, "name": name, "args": {}, "parentToolCallId": value.get("parentToolCallId") }));
             emit_event(
                 events,
                 &entry.host_id,
                 json!({
                     "type": "tool_end",
-                    "call": { "id": id, "name": name, "args": {}, "parentToolCallId": value.get("parentToolCallId") },
+                    "call": call,
                     "result": {
                         "text": content_text(value.get("result").and_then(|result| result.get("content"))),
                         "isError": value.get("isError").and_then(Value::as_bool).unwrap_or(false),

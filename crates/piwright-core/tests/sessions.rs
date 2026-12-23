@@ -358,6 +358,7 @@ async fn replay_edit_turn_fixture_translates_full_turn() {
     assert_eq!(starts, vec!["read", "edit"]);
     let ends: Vec<&Value> = bodies.iter().filter(|body| body["type"] == json!("tool_end")).collect();
     assert_eq!(ends.len(), 2);
+    assert_eq!(ends[0]["call"]["args"], json!({ "path": "a.txt" }), "tool_end must reuse tool_start args");
     assert_eq!(ends[0]["result"]["text"], json!("hello\nworld\n"));
     let patch = ends[1]["result"]["patch"].as_str().expect("edit patch");
     assert!(patch.contains("-world") && patch.contains("+there"), "patch: {patch}");
@@ -468,7 +469,7 @@ async fn replay_batches_stay_one_per_open() {
     }));
     assert_eq!(batch["events"][4], json!({
         "type": "tool_end",
-        "call": { "id": "r1", "name": "bash", "args": {}, "parentToolCallId": null },
+        "call": { "id": "r1", "name": "bash", "args": { "command": "ls" }, "parentToolCallId": null },
         "result": { "text": "listed", "isError": false, "patch": "--- a\n+++ b" }
     }));
     send_invoke_args(&mut socket, 3, "sessions:open", json!([{ "kind": "native", "dir": dir }, session_file.to_string_lossy(), null])).await;

@@ -23,6 +23,7 @@ const PATH_OUTSIDE: &str = "Path is outside the sessions directory";
 pub(crate) fn replay_session_events(messages: &[Value]) -> Vec<Value> {
     let mut batch: Vec<Value> = Vec::new();
     let mut turn = ReplayTurn::default();
+    let mut calls: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
     for message in messages {
         match message.get("role").and_then(Value::as_str) {
             Some("user") => {
@@ -86,10 +87,9 @@ pub(crate) fn replay_session_events(messages: &[Value]) -> Vec<Value> {
                             Some("toolCall") => {
                                 let Some(id) = block.get("id").and_then(Value::as_str) else { continue };
                                 let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
-                                batch.push(json!({
-                                    "type": "tool_start",
-                                    "call": { "id": id, "name": name, "args": block.get("arguments").cloned().unwrap_or(json!({})), "parentToolCallId": null }
-                                }));
+                                let call = json!({ "id": id, "name": name, "args": block.get("arguments").cloned().unwrap_or(json!({})), "parentToolCallId": null });
+                                calls.insert(id.to_string(), call.clone());
+                                batch.push(json!({ "type": "tool_start", "call": call }));
                             }
                             _ => {}
                         }
@@ -104,9 +104,10 @@ pub(crate) fn replay_session_events(messages: &[Value]) -> Vec<Value> {
                 }
                 let Some(id) = message.get("toolCallId").and_then(Value::as_str) else { continue };
                 let name = message.get("toolName").and_then(Value::as_str).unwrap_or("tool");
+                let call = calls.remove(id).unwrap_or_else(|| json!({ "id": id, "name": name, "args": {}, "parentToolCallId": null }));
                 batch.push(json!({
                     "type": "tool_end",
-                    "call": { "id": id, "name": name, "args": {}, "parentToolCallId": null },
+                    "call": call,
                     "result": {
                         "text": content_text(message.get("content")),
                         "isError": message.get("isError").and_then(Value::as_bool).unwrap_or(false),
@@ -278,6 +279,7 @@ mod tests {
             ["injected_user_message", "thought_delta", "assistant_delta", "tool_start", "tool_end"]
         );
         assert_eq!(events[4]["call"]["id"], json!("t1"));
+        assert_eq!(events[4]["call"]["args"], json!({ "path": "a" }), "tool_end must reuse tool_start args");
         assert_eq!(events[4]["result"]["text"], json!("data"));
     }
 
