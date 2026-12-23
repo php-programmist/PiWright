@@ -435,6 +435,60 @@ impl SessionHub {
         Ok(json!({ "ok": true, "error": Value::Null, "codeRestored": code_restored }))
     }
 
+    /// Форк ветки сессии (Electron createFork + branchAtStart): новый хост на файле родителя,
+    /// fork/clone даёт свой файл ветки; родитель не тронут.
+    pub async fn fork_session(self: &Arc<Self>, host_id: &str, user_text: Option<&str>, occurrence: u64) -> Result<Value, String> {
+        let parent = self.entry(host_id).await.ok_or_else(|| "Session not found".to_string())?;
+        if parent.streaming.load(Ordering::SeqCst) {
+            return Ok(json!({ "ok": false, "error": "Session is busy — wait for the current turn to finish" }));
+        }
+        let parent_file = parent
+            .meta
+            .lock()
+            .expect("meta lock")
+            .session_file
+            .clone()
+            .filter(|file| !file.is_empty());
+        let Some(parent_file) = parent_file else {
+            return Ok(json!({ "ok": false, "error": "Session file is not available for forking" }));
+        };
+        let parent_title = parent.meta.lock().expect("meta lock").title.clone();
+        let title = format!("(fork) {parent_title}");
+        let entry = self.register(parent.project.clone(), Some(&parent_file), Some(&title)).await?;
+        self.arm_startup(&entry, true);
+        self.wait_startup(&entry).await;
+        let branch = match user_text {
+            None => self
+                .call(&entry, "clone", Some(&json!({})))
+                .await
+                .map_err(|error| format!("clone failed: {error}")),
+            Some(text) => {
+                let messages = self.fork_messages(&entry).await.unwrap_or_default();
+                match match_prompt_from_tail(&messages, text, occurrence) {
+                    None => Err("Prompt not found in session history".to_string()),
+                    Some(target) => self
+                        .call(&entry, "fork", Some(&json!({ "entryId": messages[target].0 })))
+                        .await
+                        .map_err(|error| format!("fork failed: {error}")),
+                }
+            }
+        };
+        if let Err(error) = branch {
+            self.close(&entry.host_id).await.ok();
+            return Ok(json!({ "ok": false, "error": error }));
+        }
+        if let Err(error) = self.apply_forked_state(&entry).await {
+            self.close(&entry.host_id).await.ok();
+            return Ok(json!({ "ok": false, "error": error }));
+        }
+        // Имя ветки держит pi (Electron initialSessionName): handshake родителя перезаписал бы заголовок.
+        if let Err(error) = self.rename(&entry.host_id, &title).await {
+            self.close(&entry.host_id).await.ok();
+            return Ok(json!({ "ok": false, "error": error }));
+        }
+        Ok(json!({ "ok": true, "error": null, "hostId": entry.host_id }))
+    }
+
     /// applyForkedState: после fork обновить sessionFile/sessionId, слот промпта и статус.
     async fn apply_forked_state(&self, entry: &Session) -> Result<(), String> {
         let response = self.call(entry, "get_state", None).await?;

@@ -476,6 +476,7 @@ fn is_session_channel(channel: &str) -> bool {
             | "session:abort"
             | "session:rewind"
             | "session:edit-prompt"
+            | "session:fork"
             | "session:set-model"
             | "session:set-thinking"
             | "session:respond-dialog"
@@ -604,6 +605,21 @@ async fn local_session_frame(frame: &ClientFrame, hub: &Arc<SessionHub>) -> Serv
             };
             hub.await_ready(host_id).await;
             match hub.edit_prompt(host_id, text, occurrence, new_text).await {
+                Ok(value) => value_result(frame.id, value),
+                Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
+            }
+        }
+        "session:fork" => {
+            let host_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
+            let user_text = match frame.args.get(1) {
+                None | Some(Value::Null) => None,
+                Some(Value::String(text)) if !text.trim().is_empty() => Some(text.as_str()),
+                _ => return value_result(frame.id, json!({ "ok": false, "error": "Invalid fork point" })),
+            };
+            let Some(occurrence) = frame.args.get(2).and_then(Value::as_u64) else {
+                return value_result(frame.id, json!({ "ok": false, "error": "Invalid prompt occurrence" }));
+            };
+            match hub.fork_session(host_id, user_text, occurrence).await {
                 Ok(value) => value_result(frame.id, value),
                 Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
             }

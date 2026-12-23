@@ -180,6 +180,126 @@ async fn edit_prompt(socket: &mut Socket, id: u64, host: &str, text: &str, occur
     result["value"].clone()
 }
 
+async fn fork_session(socket: &mut Socket, id: u64, host: &str, user_text: Value, occurrence: Value) -> Value {
+    send_invoke_args(socket, id, "session:fork", json!([host, user_text, occurrence])).await;
+    let (result, _) = collect(socket, id, 0).await;
+    result["value"].clone()
+}
+
+#[tokio::test]
+async fn fork_session_branches_at_prompt_without_touching_parent() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let repo = fresh_dir("fork");
+    init_repo(&repo);
+    commit_init(&repo);
+    let ckpt = fresh_dir("fork-ckpt");
+    set_pi_env(&repo.join("fake.jsonl"), &ckpt);
+    let forked = repo.join("forked.jsonl");
+    std::env::set_var("PIWRIGHT_FAKE_FORKED_SESSION", &forked);
+    // Дочерний pi-resume видит промпт родителя: сидим fork_messages как после resume.
+    std::env::set_var("PIWRIGHT_FAKE_FORK_MESSAGES", "[{\"entryId\":\"e1\",\"text\":\"go\"}]");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let parent = open_session(&mut socket, &repo).await;
+    assert_eq!(prompt(&mut socket, 2, &parent, "go", 4).await["ok"], json!(true));
+    let value = fork_session(&mut socket, 3, &parent, json!("go"), json!(0)).await;
+    assert_eq!(value["ok"], json!(true), "{value}");
+    let child = value["hostId"].as_str().expect("hostId").to_string();
+    assert_ne!(child, parent);
+    send_invoke_args(&mut socket, 4, "sessions:list", json!([])).await;
+    let (listed, _) = collect(&mut socket, 4, 0).await;
+    let active = listed["value"]["active"].as_array().expect("active");
+    assert_eq!(active.len(), 2, "parent and fork branch coexist");
+    let child_entry = active.iter().find(|entry| entry["hostId"] == json!(child)).expect("child entry");
+    assert_eq!(child_entry["sessionFile"], json!(forked.to_string_lossy()), "branch has its own file");
+    let parent_entry = active.iter().find(|entry| entry["hostId"] == json!(parent)).expect("parent entry");
+    assert_eq!(parent_entry["sessionFile"], json!(repo.join("fake.jsonl").to_string_lossy()), "parent file untouched");
+    drop_server(server).await;
+    clear_pi_env();
+    std::fs::remove_dir_all(&repo).ok();
+    std::fs::remove_dir_all(&ckpt).ok();
+}
+
+#[tokio::test]
+async fn fork_session_clones_whole_session_without_user_text() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let repo = fresh_dir("fork-clone");
+    init_repo(&repo);
+    commit_init(&repo);
+    let ckpt = fresh_dir("fork-clone-ckpt");
+    set_pi_env(&repo.join("fake.jsonl"), &ckpt);
+    let forked = repo.join("forked.jsonl");
+    std::env::set_var("PIWRIGHT_FAKE_FORKED_SESSION", &forked);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let parent = open_session(&mut socket, &repo).await;
+    assert_eq!(prompt(&mut socket, 2, &parent, "go", 4).await["ok"], json!(true));
+    let value = fork_session(&mut socket, 3, &parent, Value::Null, json!(0)).await;
+    assert_eq!(value["ok"], json!(true), "{value}");
+    let child = value["hostId"].as_str().expect("hostId").to_string();
+    send_invoke_args(&mut socket, 4, "sessions:list", json!([])).await;
+    let (listed, _) = collect(&mut socket, 4, 0).await;
+    let active = listed["value"]["active"].as_array().expect("active");
+    let child_entry = active.iter().find(|entry| entry["hostId"] == json!(child)).expect("child entry");
+    assert_eq!(child_entry["sessionFile"], json!(forked.to_string_lossy()));
+    assert!(child_entry["title"].as_str().unwrap_or("").starts_with("(fork) "), "title: {:?}", child_entry["title"]);
+    drop_server(server).await;
+    clear_pi_env();
+    std::fs::remove_dir_all(&repo).ok();
+    std::fs::remove_dir_all(&ckpt).ok();
+}
+
+#[tokio::test]
+async fn fork_session_guards_missing_point_busy_and_bad_args() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let repo = fresh_dir("fork-guards");
+    init_repo(&repo);
+    commit_init(&repo);
+    let ckpt = fresh_dir("fork-guards-ckpt");
+    set_pi_env(&repo.join("fake.jsonl"), &ckpt);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let parent = open_session(&mut socket, &repo).await;
+    assert_eq!(prompt(&mut socket, 2, &parent, "go", 4).await["ok"], json!(true));
+    let value = fork_session(&mut socket, 3, &parent, json!("nope"), json!(0)).await;
+    assert_eq!(value, json!({ "ok": false, "error": "Prompt not found in session history" }));
+    for (id, args, error) in [
+        (4, json!([parent, "", 0]), "Invalid fork point"),
+        (5, json!([parent, "go", "0"]), "Invalid prompt occurrence"),
+        (6, json!([parent, "go", -1]), "Invalid prompt occurrence"),
+    ] {
+        send_invoke_args(&mut socket, id, "session:fork", args).await;
+        let (result, _) = collect(&mut socket, id, 0).await;
+        assert_eq!(result["value"], json!({ "ok": false, "error": error }), "case {id}");
+    }
+    let value = fork_session(&mut socket, 7, "ghost-host", Value::Null, json!(0)).await;
+    assert_eq!(value, json!({ "ok": false, "error": "Session not found" }));
+    drop_server(server).await;
+    clear_pi_env();
+    std::fs::remove_dir_all(&repo).ok();
+    std::fs::remove_dir_all(&ckpt).ok();
+}
+
+#[tokio::test]
+async fn fork_session_rejects_while_parent_streams() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let repo = fresh_dir("fork-busy");
+    init_repo(&repo);
+    commit_init(&repo);
+    let ckpt = fresh_dir("fork-busy-ckpt");
+    set_pi_env(&repo.join("fake.jsonl"), &ckpt);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let parent = open_session(&mut socket, &repo).await;
+    assert_eq!(prompt(&mut socket, 2, &parent, "hold", 1).await["ok"], json!(true));
+    let value = fork_session(&mut socket, 3, &parent, json!("go"), json!(0)).await;
+    assert_eq!(value, json!({ "ok": false, "error": "Session is busy — wait for the current turn to finish" }));
+    drop_server(server).await;
+    clear_pi_env();
+    std::fs::remove_dir_all(&repo).ok();
+    std::fs::remove_dir_all(&ckpt).ok();
+}
+
 #[tokio::test]
 async fn prompt_captures_checkpoint_slot_zero() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());

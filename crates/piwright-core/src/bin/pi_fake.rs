@@ -143,6 +143,10 @@ fn rpc_loop() {
                 }
             }
             "get_fork_messages" => respond(&id, command, json!({ "messages": fork_messages.clone() })),
+            "clone" => {
+                forked = true;
+                respond(&id, command, json!({}));
+            }
             "fork" => {
                 if std::env::var("PIWRIGHT_FAKE_FORK_FAIL").ok().as_deref() == Some("1") {
                     respond_err(&id, command, "nope");
