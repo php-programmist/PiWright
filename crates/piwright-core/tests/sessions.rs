@@ -121,6 +121,28 @@ async fn wait_ready_all(socket: &mut Socket, hosts: &[String]) {
     }
 }
 
+async fn wait_title(socket: &mut Socket, host: &str, title: &str, seen: &[Value]) {
+    if seen
+        .iter()
+        .any(|status| status["hostId"].as_str() == Some(host) && status["title"].as_str() == Some(title))
+    {
+        return;
+    }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_frame(socket))
+            .await
+            .expect("title timeout");
+        if frame["t"].as_str() == Some("event")
+            && frame["channel"].as_str() == Some("pi:status")
+            && frame["value"]["hostId"].as_str() == Some(host)
+            && frame["value"]["title"].as_str() == Some(title)
+        {
+            return;
+        }
+    }
+}
+
 async fn collect_frames(socket: &mut Socket, id: u64, min_events: usize, min_statuses: usize) -> (Value, Vec<Value>, Vec<Value>) {
     let mut events = Vec::new();
     let mut statuses = Vec::new();
@@ -1183,10 +1205,51 @@ async fn auto_session_rename_applies_generated_title() {
     send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "hello world foo bar", [], null])).await;
     let (result, _events, statuses) = collect_frames(&mut socket, 2, 0, 1).await;
     assert_eq!(result["value"], json!({ "ok": true, "error": null }));
-    assert_eq!(statuses[0]["title"], json!("Auto Title"));
+    wait_title(&mut socket, &host, "Auto Title", &statuses).await;
     let log = std::fs::read_to_string(user.join("pi.log")).expect("pi log");
     assert!(log.contains("set_session_name"), "rename must reach pi: {log}");
     drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
+    std::env::remove_var("PIWRIGHT_FAKE_NAME");
+    std::env::remove_var("PIWRIGHT_FAKE_LOG");
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&user).ok();
+    std::fs::remove_dir_all(&agent).ok();
+}
+
+#[tokio::test]
+async fn auto_session_rename_does_not_block_prompt() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("auto-rename-async");
+    let user = fresh_dir("auto-rename-async-user");
+    let agent = fresh_dir("auto-rename-async-agent");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    std::env::set_var("PIWRIGHT_RUST_AGENT_HOME", &agent);
+    std::env::set_var("PIWRIGHT_FAKE_NAME", "");
+    std::env::set_var("PIWRIGHT_FAKE_LOG", user.join("pi.log"));
+    std::fs::write(user.join("settings.json"), json!({ "autoSessionRename": true }).to_string()).expect("seed settings");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    std::env::set_var("PIWRIGHT_FAKE_STARTUP_MS", "1500");
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "hello world foo bar", [], null])).await;
+    let (result, events, _statuses) = collect_frames(&mut socket, 2, 0, 0).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    assert!(
+        !event_bodies(&events).iter().any(|body| body["type"] == json!("session_name")),
+        "rename must not land before the prompt result: {events:?}"
+    );
+    wait_title(&mut socket, &host, "Auto Title", &[]).await;
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_FAKE_STARTUP_MS");
     std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
     std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
     std::env::remove_var("PIWRIGHT_FAKE_NAME");
@@ -1224,7 +1287,7 @@ async fn title_spawn_loads_provider_extensions() {
     send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "hello world foo bar", [], null])).await;
     let (result, _events, statuses) = collect_frames(&mut socket, 2, 0, 1).await;
     assert_eq!(result["value"], json!({ "ok": true, "error": null }));
-    assert_eq!(statuses[0]["title"], json!("Auto Title"));
+    wait_title(&mut socket, &host, "Auto Title", &statuses).await;
     let argv = std::fs::read_to_string(user.join("pi-argv.log")).expect("argv log");
     let prov = agent.join("extensions").join("prov.ts").to_string_lossy().into_owned();
     assert!(argv.contains(&prov), "title spawn must load provider extension: {argv}");

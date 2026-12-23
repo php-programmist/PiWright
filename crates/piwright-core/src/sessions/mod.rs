@@ -340,7 +340,7 @@ impl SessionHub {
         };
         if command == "prompt" {
             entry.own_prompt.store(true, Ordering::SeqCst);
-            self.maybe_generate_title(&entry, text).await;
+            self.maybe_generate_title(&entry, text);
         }
         let mut fields = json!({ "message": text });
         if !images.is_empty() && entry.image_input.load(Ordering::SeqCst) {
@@ -592,7 +592,7 @@ impl SessionHub {
 
     /// Авто-переименование первого промпта (Electron maybeGenerateTitle): одноразовый pi придумывает
     /// имя 2-3 слова и ставит его через rename. Любая неудача — промпт уходит без названия.
-    async fn maybe_generate_title(&self, entry: &Arc<Session>, text: &str) {
+    fn maybe_generate_title(&self, entry: &Arc<Session>, text: &str) {
         if !settings::advanced_flag(&settings::get(), &entry.project, "autoSessionRename") {
             return;
         }
@@ -603,23 +603,28 @@ impl SessionHub {
         if !trigger {
             return;
         }
-        {
+        let model = {
             let mut meta = entry.meta.lock().expect("meta lock");
             meta.title_generated = true;
             meta.first_prompt_seen = true;
-        }
-        let model = entry.meta.lock().expect("meta lock").model.clone();
-        let project_args = [entry.project.clone()];
-        let project = project_of(&project_args)
-            .unwrap_or_else(|| crate::git::exec::Project { kind: "native".into(), dir: String::new(), server_id: None });
-        let extension_paths = provider_extensions::list_provider_extensions(&project).await;
-        let Some(title) = title::generate_title(entry, &entry.project, model.as_deref(), text, &extension_paths).await else {
-            return;
+            meta.model.clone()
         };
-        let apply = entry.meta.lock().expect("meta lock").session_name.is_none();
-        if apply {
-            let _ = self.rename(&entry.host_id, &title).await;
-        }
+        let entry = entry.clone();
+        let events = self.events.clone();
+        let text = text.to_string();
+        tokio::spawn(async move {
+            let project_args = [entry.project.clone()];
+            let project = project_of(&project_args)
+                .unwrap_or_else(|| crate::git::exec::Project { kind: "native".into(), dir: String::new(), server_id: None });
+            let extension_paths = provider_extensions::list_provider_extensions(&project).await;
+            let Some(title) = title::generate_title(&entry, &entry.project, model.as_deref(), &text, &extension_paths).await else {
+                return;
+            };
+            if entry.closed.load(Ordering::SeqCst) || entry.meta.lock().expect("meta lock").session_name.is_some() {
+                return;
+            }
+            let _ = rename_entry(&entry, &events, &title).await;
+        });
     }
 
     pub(super) fn mark_check(&self, host_id: &str) {
@@ -702,26 +707,7 @@ impl SessionHub {
     /// Переименование: заголовок в статусе + `set_session_name` у pi (имя пишет pi в файл сессии).
     pub async fn rename(&self, host_id: &str, name: &str) -> Result<Value, String> {
         let entry = self.entry(host_id).await.ok_or_else(|| "Session not found".to_string())?;
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            return Err("Session name is empty".to_string());
-        }
-        {
-            let mut meta = entry.meta.lock().expect("meta lock");
-            meta.title = trimmed.to_string();
-            meta.session_name = Some(trimmed.to_string());
-        }
-        emit_event(&self.events, &entry.host_id, json!({ "type": "session_name", "name": trimmed }));
-        self.call(&entry, "set_session_name", Some(&json!({ "name": trimmed }))).await?;
-        self.emit_status(&entry).await;
-        let (session_file, title) = {
-            let meta = entry.meta.lock().expect("meta lock");
-            (meta.session_file.clone(), meta.title.clone())
-        };
-        if let Some(session_file) = session_file {
-            tabs::sync_tab(&entry.project, &session_file, &title);
-        }
-        Ok(json!({ "ok": true, "error": null }))
+        rename_entry(&entry, &self.events, name).await
     }
 
     pub async fn set_thinking(&self, host_id: &str, level: &str) -> Result<(), String> {
@@ -1336,10 +1322,7 @@ impl SessionHub {
     }
 
     async fn emit_status(&self, entry: &Session) {
-        let _ = self.events.send(ServerFrame::Event {
-            channel: "pi:status".to_string(),
-            value: entry.status_json(),
-        });
+        push_status(&self.events, entry);
     }
 }
 
@@ -1982,6 +1965,29 @@ fn push_status(events: &broadcast::Sender<ServerFrame>, entry: &Session) {
         channel: "pi:status".to_string(),
         value: entry.status_json(),
     });
+}
+
+async fn rename_entry(entry: &Arc<Session>, events: &broadcast::Sender<ServerFrame>, name: &str) -> Result<Value, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Session name is empty".to_string());
+    }
+    {
+        let mut meta = entry.meta.lock().expect("meta lock");
+        meta.title = trimmed.to_string();
+        meta.session_name = Some(trimmed.to_string());
+    }
+    emit_event(events, &entry.host_id, json!({ "type": "session_name", "name": trimmed }));
+    pi_call(entry, "set_session_name", Some(&json!({ "name": trimmed }))).await?;
+    push_status(events, entry);
+    let (session_file, title) = {
+        let meta = entry.meta.lock().expect("meta lock");
+        (meta.session_file.clone(), meta.title.clone())
+    };
+    if let Some(session_file) = session_file {
+        tabs::sync_tab(&entry.project, &session_file, &title);
+    }
+    Ok(json!({ "ok": true, "error": null }))
 }
 
 async fn pi_call(entry: &Session, command: &str, args: Option<&Value>) -> Result<Value, String> {
