@@ -2234,9 +2234,32 @@ fn probe_wsl_pi(distro: &str) -> Option<String> {
     parse_wsl_pi_path(&String::from_utf8_lossy(&output.stdout))
 }
 
+fn split_args(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for ch in raw.chars() {
+        if ch == '"' {
+            quoted = !quoted;
+            continue;
+        }
+        if ch == ' ' && !quoted {
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
 fn pi_args(extension_paths: &[String]) -> Vec<String> {
     if let Ok(raw) = std::env::var("PIWRIGHT_PI_ARGS") {
-        let args: Vec<String> = raw.split_whitespace().map(str::to_string).collect();
+        let args = split_args(&raw);
         if !args.is_empty() {
             return args;
         }
@@ -2277,8 +2300,8 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_pi_model, filter_settings_pi_path, pi_args, status_dot, STATE_ERROR, STATE_IDLE,
-        STATE_READY, STATE_STREAMING, STATE_WAITING,
+        decode_pi_model, filter_settings_pi_path, pi_args, split_args, status_dot, STATE_ERROR,
+        STATE_IDLE, STATE_READY, STATE_STREAMING, STATE_WAITING,
     };
     use crate::pi::native::{resolve_local_pi, windows_pi_candidates};
     use serde_json::json;
@@ -2330,6 +2353,30 @@ mod tests {
         let overridden = pi_args(&["ext-a".to_string()]);
         std::env::remove_var("PIWRIGHT_PI_ARGS");
         assert_eq!(overridden, vec!["custom", "flag"]);
+    }
+
+    #[test]
+    fn split_args_splits_on_whitespace() {
+        assert_eq!(split_args("  --no-extensions   -e x "), vec!["--no-extensions", "-e", "x"]);
+    }
+
+    #[test]
+    fn split_args_keeps_double_quoted_parts_together() {
+        assert_eq!(split_args("-e \"C:\\Program Files\\ext\""), vec!["-e", "C:\\Program Files\\ext"]);
+    }
+
+    #[test]
+    fn split_args_empty_and_whitespace_only_give_empty_list() {
+        assert!(split_args("").is_empty());
+        assert!(split_args("   ").is_empty());
+    }
+
+    #[test]
+    fn pi_args_env_override_respects_quoted_paths() {
+        std::env::set_var("PIWRIGHT_PI_ARGS", "-e \"C:\\Program Files\\ext\"");
+        let overridden = pi_args(&[]);
+        std::env::remove_var("PIWRIGHT_PI_ARGS");
+        assert_eq!(overridden, vec!["-e", "C:\\Program Files\\ext"]);
     }
 
     #[test]

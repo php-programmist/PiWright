@@ -32,6 +32,27 @@ impl HttpStore {
         self.dir.join("http-envs.json")
     }
 
+    fn globals_path(&self) -> PathBuf {
+        self.dir.join("http-globals.json")
+    }
+
+    pub fn globals(&self, project: &str) -> (Map<String, Value>, Map<String, Value>) {
+        let stored = read_map(&self.globals_path()).get(project).cloned().unwrap_or(Value::Null);
+        let variables = stored.get("variables").and_then(Value::as_object).cloned().unwrap_or_default();
+        let headers = stored.get("headers").and_then(Value::as_object).cloned().unwrap_or_default();
+        (variables, headers)
+    }
+
+    fn set_globals(&self, project: &str, variables: &Map<String, Value>, headers: &Map<String, Value>) -> Result<(), String> {
+        let path = self.globals_path();
+        if is_production_path(&path) {
+            return Err("settings path is protected".to_string());
+        }
+        let mut map = read_map(&path);
+        map.insert(project.to_string(), json!({ "variables": variables, "headers": headers }));
+        settings::write_json_atomic(&path, &Value::Object(map), false).map_err(|error| error.to_string())
+    }
+
     pub fn history(&self, project: &str) -> Vec<Value> {
         read_map(&self.history_path()).get(project).and_then(Value::as_array).cloned().unwrap_or_default()
     }
@@ -192,10 +213,48 @@ async fn run(id: u64, args: &[Value], store: &HttpStore) -> ServerFrame {
         Err(error) => return value(id, run_error(&error)),
     };
     let mut vars = flat_vars(&env);
-    let mut script_error = None;
-    if let Some(code) = request.pre_script {
-        match run_script(&code, &vars).await {
-            Ok(next) => vars = next,
+    let env_object = env.as_object().cloned().unwrap_or_default();
+    let (mut globals, mut global_headers) = store.globals(&key);
+    for (name, value) in &globals {
+        vars.insert(name.clone(), value.clone());
+    }
+    let request_view = json!({
+        "method": request.method,
+        "url": request.url,
+        "headers": request.headers.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect::<Vec<Value>>(),
+        "body": request.body
+    });
+    let mut logs: Vec<Value> = Vec::new();
+    let mut tests: Vec<Value> = Vec::new();
+    let mut script_error: Option<String> = None;
+    if let Some(code) = request.pre_script.as_deref() {
+        let context = ScriptContext {
+            variables: vars.clone(),
+            env_vars: env_object.clone(),
+            globals: globals.clone(),
+            global_headers: global_headers.clone(),
+            request_vars: Map::new(),
+            response: None,
+            request: Some(request_view.clone()),
+        };
+        match run_script(code, &context).await {
+            Ok(outcome) => {
+                for (name, value) in outcome.variables {
+                    vars.insert(name, value);
+                }
+                for (name, value) in outcome.request_vars {
+                    vars.insert(name, value);
+                }
+                globals = outcome.globals;
+                global_headers = outcome.global_headers;
+                logs.extend(outcome.logs);
+                tests.extend(outcome.tests);
+                script_error = outcome.error.clone();
+                let _ = store.set_globals(&key, &globals, &global_headers);
+                if let Some(error) = outcome.error {
+                    return value(id, run_error(&error));
+                }
+            }
             Err(error) => return value(id, run_error(&error)),
         }
     }
@@ -251,18 +310,64 @@ async fn run(id: u64, args: &[Value], store: &HttpStore) -> ServerFrame {
     }
     let response = sender.send().await;
     let duration = started.elapsed().as_millis() as u64;
-    let (status, body, error) = match response {
+    let (status, body, error, response_headers, content_type) = match response {
         Ok(response) => {
             let status = response.status().as_u16();
+            let mut headers = Vec::new();
+            let mut content_type = None;
+            for (name, value) in response.headers() {
+                let value = value.to_str().unwrap_or("").to_string();
+                if name.as_str().eq_ignore_ascii_case("content-type") {
+                    content_type = Some(value.clone());
+                }
+                headers.push(json!({ "name": name.as_str().to_string(), "value": value }));
+            }
             let text = response.text().await.unwrap_or_default();
-            (Some(status), text, None)
+            (Some(status), text, None, headers, content_type)
         }
-        Err(error) => (None, String::new(), Some(error.to_string())),
+        Err(error) => (None, String::new(), Some(error.to_string()), Vec::new(), None),
     };
-    if let Some(code) = request.post_script {
-        if let Err(error) = run_script(&code, &vars).await {
-            script_error = Some(error);
+    if let Some(code) = request.post_script.as_deref() {
+        let body_view = serde_json::from_str::<Value>(&body).unwrap_or(Value::String(body.clone()));
+        let content_type_view = content_type.as_deref().map(|raw| {
+            let mut parts = raw.split(';');
+            let mime = parts.next().unwrap_or("").trim().to_string();
+            let charset = parts.filter_map(|part| part.trim().strip_prefix("charset=")).next().map(str::to_string);
+            json!({ "mimeType": mime, "charset": charset })
+        });
+        let response_view = json!({
+            "body": body_view,
+            "status": status,
+            "statusText": "",
+            "headers": response_headers,
+            "contentType": content_type_view.unwrap_or_else(|| json!({ "mimeType": null, "charset": null }))
+        });
+        let context = ScriptContext {
+            variables: vars.clone(),
+            env_vars: env_object.clone(),
+            globals: globals.clone(),
+            global_headers: global_headers.clone(),
+            request_vars: Map::new(),
+            response: Some(response_view),
+            request: Some(request_view.clone()),
+        };
+        match run_script(code, &context).await {
+            Ok(outcome) => {
+                for (name, value) in outcome.variables {
+                    vars.insert(name, value);
+                }
+                for (name, value) in outcome.request_vars {
+                    vars.insert(name, value);
+                }
+                globals = outcome.globals;
+                global_headers = outcome.global_headers;
+                logs.extend(outcome.logs);
+                tests.extend(outcome.tests);
+                script_error = outcome.error;
+            }
+            Err(error) => script_error = Some(error),
         }
+        let _ = store.set_globals(&key, &globals, &global_headers);
     }
     let truncated = body.len() > 16 * 1024;
     let stored = if truncated { body.chars().take(16 * 1024).collect() } else { body.clone() };
@@ -291,13 +396,13 @@ async fn run(id: u64, args: &[Value], store: &HttpStore) -> ServerFrame {
         "status": status,
         "statusText": "",
         "durationMs": duration,
-        "headers": [],
+        "headers": response_headers,
         "body": stored,
         "bodyTruncated": truncated,
-        "contentType": "",
+        "contentType": content_type.unwrap_or_default(),
         "requestBody": request.body,
-        "logs": [],
-        "tests": [],
+        "logs": logs,
+        "tests": tests,
         "scriptError": script_error,
         "unresolved": unresolved
     }))
@@ -517,8 +622,47 @@ fn substitute(text: &str, vars: &Map<String, Value>, tokens: &HashMap<String, St
     (out, unresolved)
 }
 
-async fn run_script(code: &str, vars: &serde_json::Map<String, Value>) -> Result<serde_json::Map<String, Value>, String> {
-    let payload = json!({ "code": code, "variables": vars });
+struct ScriptContext {
+    variables: Map<String, Value>,
+    env_vars: Map<String, Value>,
+    globals: Map<String, Value>,
+    global_headers: Map<String, Value>,
+    request_vars: Map<String, Value>,
+    response: Option<Value>,
+    request: Option<Value>,
+}
+
+struct ScriptOutcome {
+    variables: Map<String, Value>,
+    globals: Map<String, Value>,
+    global_headers: Map<String, Value>,
+    request_vars: Map<String, Value>,
+    logs: Vec<Value>,
+    tests: Vec<Value>,
+    #[allow(dead_code)]
+    exited: bool,
+    error: Option<String>,
+}
+
+fn object_field(parsed: &Value, field: &str) -> Map<String, Value> {
+    parsed.get(field).and_then(Value::as_object).cloned().unwrap_or_default()
+}
+
+fn array_field(parsed: &Value, field: &str) -> Vec<Value> {
+    parsed.get(field).and_then(Value::as_array).cloned().unwrap_or_default()
+}
+
+async fn run_script(code: &str, context: &ScriptContext) -> Result<ScriptOutcome, String> {
+    let payload = json!({
+        "code": code,
+        "variables": context.variables,
+        "envVars": context.env_vars,
+        "globals": context.globals,
+        "globalHeaders": context.global_headers,
+        "requestVars": context.request_vars,
+        "response": context.response,
+        "request": context.request
+    });
     let mut node_command = tokio::process::Command::new("node");
     hide_console(&mut node_command);
     let mut child = node_command
@@ -542,19 +686,130 @@ async fn run_script(code: &str, vars: &serde_json::Map<String, Value>) -> Result
         return Err(if err.trim().is_empty() { "HTTP script failed".to_string() } else { err.trim().to_string() });
     }
     let parsed: Value = serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
-    if let Some(error) = parsed.get("error").and_then(Value::as_str) {
-        return Err(error.to_string());
-    }
-    Ok(parsed.get("variables").and_then(Value::as_object).cloned().unwrap_or_default())
+    Ok(ScriptOutcome {
+        variables: object_field(&parsed, "variables"),
+        globals: object_field(&parsed, "globals"),
+        global_headers: object_field(&parsed, "globalHeaders"),
+        request_vars: object_field(&parsed, "requestVars"),
+        logs: array_field(&parsed, "logs"),
+        tests: array_field(&parsed, "tests"),
+        exited: parsed.get("exited").and_then(Value::as_bool).unwrap_or(false),
+        error: parsed.get("error").and_then(Value::as_str).map(str::to_string),
+    })
 }
 
 const NODE_RUNNER: &str = r#"
 const fs = require('fs');
+const nodeCrypto = require('crypto');
+const vm = require('vm');
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-const variables = new Map(Object.entries(input.variables || {}).map(([k,v]) => [k, String(v)]));
-const client = { variables: { get: (n) => variables.get(n), set: (n,v) => variables.set(n, String(v)) }, global: { set: (n,v) => variables.set(n, String(v)) }, setGlobalVariable: (n,v) => variables.set(n, String(v)), test() {}, log() {} };
-try { eval(input.code); const out = {}; for (const [k,v] of variables) out[k] = v; process.stdout.write(JSON.stringify({ variables: out })); }
-catch (error) { process.stdout.write(JSON.stringify({ error: String(error && error.message || error) })); process.exit(0); }
+const variables = new Map(Object.entries(input.variables || {}).map(([k, v]) => [k, String(v)]));
+const envVars = Object.fromEntries(Object.entries(input.envVars || {}).map(([k, v]) => [k, String(v)]));
+const globals = Object.assign({}, input.globals || {});
+const globalHeaders = Object.assign({}, input.globalHeaders || {});
+const requestVars = Object.assign({}, input.requestVars || {});
+class ScriptExit extends Error {}
+const logs = [];
+const tests = [];
+const scopeGet = (map, name) => { const value = map[name]; return value === undefined || value === null ? undefined : String(value); };
+const headerValue = (list, name) => { const lower = String(name).toLowerCase(); const found = (list || []).find((h) => String(h.name).toLowerCase() === lower); return found === undefined ? null : found.value; };
+const headerValues = (list, name) => { const lower = String(name).toLowerCase(); return (list || []).filter((h) => String(h.name).toLowerCase() === lower).map((h) => h.value); };
+const client = {
+  log: (...args) => { logs.push(args.map((a) => String(a)).join(' ')); },
+  assert: (condition, message) => { if (!condition) throw new Error(message || 'Assertion failed'); },
+  test: (name, fn) => { try { fn(); tests.push({ name, passed: true, error: null }); } catch (err) { tests.push({ name, passed: false, error: err instanceof Error ? err.message : String(err) }); } },
+  exit: () => { throw new ScriptExit('exit'); },
+  variables: {
+    environment: { get: (name) => scopeGet(envVars, name) },
+    global: { get: (name) => scopeGet(globals, name) },
+    file: { get: (name) => { const value = variables.get(name); return value === undefined ? undefined : value; } },
+    request: { get: (name) => scopeGet(requestVars, name) },
+    set: (name, value) => { variables.set(name, String(value)); }
+  },
+  global: {
+    set: (name, value) => { globals[name] = String(value); },
+    get: (name) => globals[name],
+    clear: (name) => { delete globals[name]; },
+    clearAll: () => { for (const key of Object.keys(globals)) delete globals[key]; },
+    isEmpty: () => Object.keys(globals).length === 0,
+    headers: {
+      set: (name, value) => { if (value === null) delete globalHeaders[name]; else globalHeaders[name] = String(value); },
+      clear: (name) => { delete globalHeaders[name]; }
+    }
+  }
+};
+const rawRequest = input.request === undefined ? null : input.request;
+const request = rawRequest === null ? null : {
+  method: rawRequest.method,
+  url: () => rawRequest.url || '',
+  headers: { valueOf: (name) => headerValue(rawRequest.headers, name) },
+  body: { tryGetSubstituted: () => (rawRequest.body === null || rawRequest.body === undefined ? '' : rawRequest.body) },
+  variables: { set: (name, value) => { requestVars[name] = String(value); variables.set(name, String(value)); }, get: (name) => scopeGet(requestVars, name) },
+  environment: { get: (name) => scopeGet(envVars, name) }
+};
+const rawResponse = input.response === undefined ? null : input.response;
+const response = rawResponse === null ? null : {
+  body: rawResponse.body,
+  status: rawResponse.status,
+  statusText: rawResponse.statusText,
+  headers: { valueOf: (name) => headerValue(rawResponse.headers, name), valuesOf: (name) => headerValues(rawResponse.headers, name) },
+  contentType: rawResponse.contentType
+};
+function digestStage(buffer) { return { toHex: () => buffer.toString('hex'), toBase64: () => buffer.toString('base64') }; }
+function updateStage(hash) { const stage = { updateWithText: (text) => { hash.update(text, 'utf8'); return stage; }, updateWithHex: (hex) => { hash.update(Buffer.from(hex, 'hex')); return stage; }, digest: () => digestStage(hash.digest()) }; return stage; }
+function withSecret(kind, algorithm) {
+  if (kind === 'hash') return updateStage(nodeCrypto.createHash(algorithm));
+  return {
+    withTextSecret: (secret) => updateStage(nodeCrypto.createHmac(algorithm, Buffer.from(secret, 'utf8'))),
+    withHexSecret: (hex) => updateStage(nodeCrypto.createHmac(algorithm, Buffer.from(hex, 'hex')))
+  };
+}
+const cryptoApi = {};
+const hmacApi = {};
+for (const algorithm of ['sha1', 'sha256', 'sha512', 'md5']) {
+  hmacApi[algorithm] = () => withSecret('hmac', algorithm);
+  cryptoApi[algorithm] = () => withSecret('hash', algorithm);
+}
+cryptoApi.hmac = hmacApi;
+const pick = (alphabet, length) => Array.from({ length }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join('');
+const sandbox = {
+  client,
+  request,
+  response,
+  crypto: cryptoApi,
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  setTimeout,
+  clearTimeout,
+  $uuid: nodeCrypto.randomUUID(),
+  $timestamp: String(Math.floor(Date.now() / 1000)),
+  $isoTimestamp: new Date().toISOString(),
+  $randomInt: String(Math.floor(Math.random() * 1001)),
+  $random: {
+    uuid: () => nodeCrypto.randomUUID(),
+    integer: (from, to) => Math.floor(from + Math.random() * (to - from + 1)),
+    float: (from, to) => from + Math.random() * (to - from),
+    alphabetic: (length) => pick('abcdefghijklmnopqrstuvwxyz', length),
+    alphanumeric: (length) => pick('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', length),
+    hexadecimal: (length) => pick('0123456789abcdef', length),
+    email: () => 'user' + Math.floor(Math.random() * 1000) + '@example.com'
+  },
+  $env: new Proxy({}, { get: (_target, name) => scopeGet(envVars, String(name)) })
+};
+(async () => {
+  let error = null;
+  let exited = false;
+  try {
+    const context = vm.createContext(sandbox);
+    const script = new vm.Script(`(async () => {\n${input.code}\n})()`, { filename: 'http-handler.js' });
+    const promise = script.runInContext(context, { timeout: 5000 });
+    await Promise.race([promise, new Promise((_resolve, reject) => { const timer = setTimeout(() => reject(new Error('Script timed out')), 25000); if (timer.unref) timer.unref(); })]);
+  } catch (err) {
+    if (err instanceof ScriptExit) { exited = true; } else { error = String((err && err.message) || err); }
+  }
+  const outVars = {};
+  for (const [k, v] of variables) outVars[k] = v;
+  process.stdout.write(JSON.stringify({ variables: outVars, globals, globalHeaders, requestVars, logs, tests, exited, error }));
+})();
 "#;
 
 fn method(name: &str) -> reqwest::Method {
@@ -709,6 +964,7 @@ mod tests {
                     let request_line = std::mem::take(&mut line);
                     let mut content_length = 0usize;
                     let mut auth_header = None;
+                    let mut x_id = None;
                     loop {
                         line.clear();
                         if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
@@ -721,6 +977,8 @@ mod tests {
                         if let Some((name, value)) = trimmed.split_once(':') {
                             if name.trim().eq_ignore_ascii_case("authorization") {
                                 auth_header = Some(value.trim().to_string());
+                            } else if name.trim().eq_ignore_ascii_case("x-id") {
+                                x_id = Some(value.trim().to_string());
                             } else if name.trim().eq_ignore_ascii_case("content-length") {
                                 content_length = value.trim().parse().unwrap_or(0);
                             }
@@ -755,6 +1013,9 @@ mod tests {
                     } else if path == "/echo" {
                         if let Some(header) = auth_header {
                             seen.lock().unwrap().push(header);
+                        }
+                        if let Some(value) = x_id {
+                            seen.lock().unwrap().push(value);
                         }
                         write_response(&mut writer_half, "ok").await;
                     } else {
@@ -811,6 +1072,148 @@ mod tests {
         let strings: Vec<String> = unresolved.iter().filter_map(Value::as_str).map(str::to_string).collect();
         assert!(strings.iter().any(|item| item == "OAuth2: auth config \"missing\" not found in environment"));
         assert!(strings.iter().any(|item| item == "$auth.token(\"missing\")"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn empty_ctx() -> ScriptContext {
+        ScriptContext {
+            variables: Map::new(),
+            env_vars: Map::new(),
+            globals: Map::new(),
+            global_headers: Map::new(),
+            request_vars: Map::new(),
+            response: None,
+            request: None,
+        }
+    }
+
+    fn response_ctx() -> ScriptContext {
+        ScriptContext {
+            response: Some(json!({
+                "body": json!({ "id": 7 }),
+                "status": 200,
+                "statusText": "",
+                "headers": [{ "name": "X-Tok", "value": "abc" }, { "name": "Set-Cookie", "value": "a=1" }, { "name": "Set-Cookie", "value": "b=2" }],
+                "contentType": { "mimeType": "application/json", "charset": null }
+            })),
+            ..empty_ctx()
+        }
+    }
+
+    fn string_vars(map: &Map<String, Value>) -> Vec<String> {
+        map.iter().map(|(key, value)| format!("{key}={}", value.as_str().unwrap_or(""))).collect()
+    }
+
+    #[tokio::test]
+    async fn script_global_set_response_access_and_logs() {
+        let outcome = run_script(
+            "client.global.set('id', response.body.id); client.log('status', response.status); client.test('tok', () => client.assert(response.headers.valueOf('x-tok') === 'abc', 'bad token'));",
+            &response_ctx(),
+        )
+        .await
+        .expect("run");
+        assert_eq!(outcome.error, None);
+        assert_eq!(string_vars(&outcome.globals), vec!["id=7".to_string()]);
+        assert_eq!(outcome.logs, vec![json!("status 200")]);
+        assert_eq!(outcome.tests[0], json!({ "name": "tok", "passed": true, "error": null }));
+        assert_eq!(outcome.tests.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn script_test_collects_pass_and_fail() {
+        let outcome = run_script(
+            "client.test('ok', () => client.assert(1 === 1)); client.test('bad', () => client.assert(false, 'nope'));",
+            &empty_ctx(),
+        )
+        .await
+        .expect("run");
+        assert_eq!(outcome.error, None);
+        assert_eq!(
+            outcome.tests,
+            vec![
+                json!({ "name": "ok", "passed": true, "error": null }),
+                json!({ "name": "bad", "passed": false, "error": "nope" })
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn script_pre_request_variables_and_views() {
+        let context = ScriptContext {
+            env_vars: Map::from_iter([("region".to_string(), json!("eu"))]),
+            request: Some(json!({ "method": "GET", "url": "http://x/y", "headers": [{ "name": "A", "value": "1" }], "body": null })),
+            ..empty_ctx()
+        };
+        let outcome = run_script(
+            "request.variables.set('sig', 'abc'); client.assert(request.environment.get('region') === 'eu'); client.assert(request.headers.valueOf('a') === '1'); client.assert(request.url() === 'http://x/y'); client.assert(request.variables.get('sig') === 'abc');",
+            &context,
+        )
+        .await
+        .expect("run");
+        assert_eq!(outcome.error, None, "tests: {:?}", outcome.tests);
+        assert_eq!(string_vars(&outcome.request_vars), vec!["sig=abc".to_string()]);
+        assert_eq!(string_vars(&outcome.variables), vec!["sig=abc".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn script_crypto_hmac_and_hash() {
+        let outcome = run_script(
+            "client.global.set('h', crypto.hmac.sha256().withTextSecret('key').updateWithText('msg').digest().toHex()); client.global.set('b', crypto.sha256().updateWithText('msg').digest().toBase64());",
+            &empty_ctx(),
+        )
+        .await
+        .expect("run");
+        assert_eq!(outcome.error, None);
+        assert_eq!(outcome.globals["h"], json!("2d93cbc1be167bcb1637a4a23cbff01a7878f0c50ee833954ea5221bb1b8c628"));
+        assert_eq!(outcome.globals["b"], json!("5GsyAWXuyR5jRPoQNA1bMggwTWytKdDVrtGEZtHZ2A4="));
+    }
+
+    #[tokio::test]
+    async fn script_dynamic_vars_and_sleep() {
+        let outcome = run_script(
+            "client.assert(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test($uuid)); client.assert(Number($randomInt) >= 0 && Number($randomInt) <= 1000); client.assert(Number($timestamp) > 1700000000); client.assert($random.integer(10, 12) >= 10 && $random.integer(10, 12) <= 12); client.assert(/^[a-z]{5}$/.test($random.alphabetic(5))); client.assert($env.region === 'eu'); await sleep(10); client.global.set('ok', '1');",
+            &ScriptContext { env_vars: Map::from_iter([("region".to_string(), json!("eu"))]), ..empty_ctx() },
+        )
+        .await
+        .expect("run");
+        assert_eq!(outcome.error, None);
+        assert_eq!(string_vars(&outcome.globals), vec!["ok=1".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn script_exit_stops_without_error() {
+        let outcome = run_script("client.global.set('before', '1'); client.exit(); client.global.set('after', '2');", &empty_ctx()).await.expect("run");
+        assert_eq!(outcome.error, None);
+        assert!(outcome.exited);
+        assert_eq!(string_vars(&outcome.globals), vec!["before=1".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn script_syntax_error_reported() {
+        let outcome = run_script("const ;", &empty_ctx()).await.expect("run");
+        assert!(outcome.error.is_some(), "syntax error must be reported");
+        assert!(!outcome.exited);
+    }
+
+    #[tokio::test]
+    async fn script_globals_persist_across_runs_and_feed_substitution() {
+        let dir = temp_project("script-chain");
+        let (port, seen) = spawn_token_server().await;
+        write_env(&dir, port, "pw");
+        let store = HttpStore::open(dir.clone());
+        let first_content = format!(
+            "GET http://127.0.0.1:{port}/echo\n{{%\n%}}\n\n{{%\nclient.global.set('obj_id', '7'); client.test('status', () => client.assert(response.status === 200, 'bad status'));\n%}}\n"
+        );
+        let first = run_request(&store, &dir, &first_content, 1).await;
+        assert_eq!(first["ok"], json!(true), "{first:?}");
+        assert_eq!(first["tests"], json!([{ "name": "status", "passed": true, "error": null }]));
+        assert_eq!(first["logs"], json!([]));
+        assert_eq!(first["body"], json!("ok"));
+        let second_content = format!("GET http://127.0.0.1:{port}/echo\nX-Id: {{{{obj_id}}}}\n");
+        let second = run_request(&store, &dir, &second_content, 2).await;
+        assert_eq!(second["ok"], json!(true), "{second:?}");
+        assert_eq!(second["unresolved"], json!([]));
+        assert!(seen.lock().unwrap().iter().any(|value| value == "7"), "chained header must arrive: {:?}", seen.lock().unwrap());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

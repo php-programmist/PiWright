@@ -162,7 +162,58 @@ impl<T: PiIo> NdjsonClient<T> {
 
 #[cfg(test)]
 mod tests {
-    use super::take_line;
+    use super::{parse_inbound, take_line, Inbound};
+    use serde_json::Value;
+
+    const EDIT_TURN_FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pi/edit-turn.jsonl");
+
+    fn fixture_lines() -> Vec<String> {
+        let text = std::fs::read_to_string(EDIT_TURN_FIXTURE).expect("fixture");
+        text.lines().filter(|line| !line.trim().is_empty()).map(str::to_string).collect()
+    }
+
+    #[test]
+    fn every_fixture_line_parses_to_an_inbound_message() {
+        let lines = fixture_lines();
+        assert!(lines.len() > 100, "fixture must be a real transcript, got {} lines", lines.len());
+        for line in &lines {
+            assert!(parse_inbound(line).is_some(), "line must parse: {line}");
+        }
+    }
+
+    #[test]
+    fn fixture_contains_the_documented_event_kinds() {
+        let kinds: Vec<String> = fixture_lines()
+            .iter()
+            .filter_map(|line| match parse_inbound(line) {
+                Some(Inbound::Event { kind, .. }) => Some(kind),
+                _ => None,
+            })
+            .collect();
+        for wanted in ["agent_start", "message_update", "agent_settled"] {
+            assert!(kinds.iter().any(|kind| kind == wanted), "missing event kind {wanted}");
+        }
+    }
+
+    #[test]
+    fn fixture_message_update_carries_text_deltas_for_the_assistant_reply() {
+        let mut reply = String::new();
+        for line in fixture_lines() {
+            let Some(Inbound::Event { kind, payload }) = parse_inbound(&line) else {
+                continue;
+            };
+            if kind != "message_update" {
+                continue;
+            }
+            let event = payload.get("assistantMessageEvent");
+            if event.and_then(|event| event.get("type")).and_then(Value::as_str) == Some("text_delta") {
+                if let Some(delta) = event.and_then(|event| event.get("delta")).and_then(Value::as_str) {
+                    reply.push_str(delta);
+                }
+            }
+        }
+        assert_eq!(reply, "done");
+    }
 
     #[test]
     fn lines_split_on_lf_only_with_cr_stripped() {

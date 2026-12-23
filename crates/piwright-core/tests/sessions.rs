@@ -169,6 +169,72 @@ fn set_pi_env(session_file: &str) {
     std::env::set_var("PIWRIGHT_FAKE_SESSION", session_file);
 }
 
+async fn live_smoke_backend(tag: &str, kind: &str) {
+    if std::env::var("PIWRIGHT_LIVE_SMOKE").as_deref() != Ok("1") {
+        return;
+    }
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    for name in ["PIWRIGHT_PI_BIN", "PIWRIGHT_PI_ARGS", "PIWRIGHT_FAKE_SESSION"] {
+        std::env::remove_var(name);
+    }
+    let dir = fresh_dir(tag);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": kind, "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    assert_eq!(created["ok"], json!(true), "live session must start: {created:?}");
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let _ = collect_events(&mut socket, 1).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "Reply with exactly one word: ping", [], null])).await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(150);
+    let mut text = String::new();
+    let mut saw_turn_end = false;
+    while !saw_turn_end {
+        let frame = tokio::time::timeout_at(deadline, next_frame(&mut socket))
+            .await
+            .expect("live turn timeout");
+        if frame["t"].as_str() == Some("event") && frame["channel"].as_str() == Some("pi:event") {
+            let body = &frame["value"]["event"];
+            if body["type"] == json!("assistant_delta") {
+                text.push_str(body["text"].as_str().unwrap_or(""));
+            }
+            if body["type"] == json!("turn_end") {
+                saw_turn_end = true;
+            }
+        }
+    }
+    assert!(!text.trim().is_empty(), "live pi must stream assistant text");
+    let listed = invoke_list(&mut socket, 3, &host).await;
+    assert!(matches!(listed["state"].as_str(), Some("ready") | Some("idle")), "session must be settled after the turn: {listed:?}");
+    drop_server(server).await;
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+async fn invoke_list(socket: &mut Socket, id: u64, host: &str) -> Value {
+    send_invoke_args(socket, id, "sessions:list", json!([])).await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_frame(socket)).await.expect("list timeout");
+        if frame["t"].as_str() == Some("result") && frame["id"].as_u64() == Some(id) {
+            let active = frame["value"]["active"].as_array().cloned().unwrap_or_default();
+            return active.into_iter().find(|entry| entry["hostId"].as_str() == Some(host)).unwrap_or(Value::Null);
+        }
+    }
+}
+
+#[tokio::test]
+async fn live_smoke_native() {
+    live_smoke_backend("live-native", "native").await;
+}
+
+#[tokio::test]
+async fn live_smoke_wsl() {
+    if !cfg!(windows) {
+        return;
+    }
+    live_smoke_backend("live-wsl", "wsl").await;
+}
+
 #[tokio::test]
 async fn prompt_go_streams_turn_and_deltas() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
@@ -198,6 +264,72 @@ async fn prompt_go_streams_turn_and_deltas() {
     std::env::remove_var("PIWRIGHT_PI_BIN");
     std::env::remove_var("PIWRIGHT_PI_ARGS");
     std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn replay_edit_turn_fixture_translates_full_turn() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("replay-edit");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_FAKE_REPLAY", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pi/edit-turn.jsonl"));
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    assert_eq!(created["ok"], json!(true));
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let _ = collect_events(&mut socket, 1).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "replay", [], null])).await;
+    let mut events: Vec<Value> = Vec::new();
+    let mut result: Option<Value> = None;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while result.is_none() || !events.iter().any(|value| value["event"]["type"] == json!("turn_result")) {
+        let frame = tokio::time::timeout_at(deadline, next_frame(&mut socket))
+            .await
+            .unwrap_or_else(|_| panic!("frame timeout; result={:?} count={} last={:?}", result.is_some(), events.len(), events.last()));
+        match frame["t"].as_str() {
+            Some("result") if frame["id"].as_u64() == Some(2) => result = Some(frame),
+            Some("event") if frame["channel"].as_str() == Some("pi:event") => events.push(frame["value"].clone()),
+            _ => {}
+        }
+    }
+    let result = result.expect("result");
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    let bodies = turn_bodies(&events);
+    let user = bodies.iter().find(|body| body["type"] == json!("user_message")).expect("user_message");
+    assert_eq!(user["text"], json!("Read a.txt, then use the edit tool to replace world with there in a.txt. Then reply done."));
+    let text: String = bodies
+        .iter()
+        .filter(|body| body["type"] == json!("assistant_delta"))
+        .map(|body| body["text"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(text, "done");
+    let thought: String = bodies
+        .iter()
+        .filter(|body| body["type"] == json!("thought_delta"))
+        .map(|body| body["text"].as_str().unwrap_or(""))
+        .collect();
+    assert!(thought.starts_with("The user wants me to"), "unexpected thinking: {thought}");
+    let starts: Vec<&str> = bodies
+        .iter()
+        .filter(|body| body["type"] == json!("tool_start"))
+        .map(|body| body["call"]["name"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(starts, vec!["read", "edit"]);
+    let ends: Vec<&Value> = bodies.iter().filter(|body| body["type"] == json!("tool_end")).collect();
+    assert_eq!(ends.len(), 2);
+    assert_eq!(ends[0]["result"]["text"], json!("hello\nworld\n"));
+    let patch = ends[1]["result"]["patch"].as_str().expect("edit patch");
+    assert!(patch.contains("-world") && patch.contains("+there"), "patch: {patch}");
+    let context = bodies.iter().rev().find(|body| body["type"] == json!("context_usage")).expect("context_usage");
+    assert_eq!(context["used"], json!(1895));
+    assert!(bodies.iter().any(|body| body["type"] == json!("turn_end")), "turn_end must arrive");
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::env::remove_var("PIWRIGHT_FAKE_REPLAY");
     std::fs::remove_dir_all(&dir).ok();
 }
 

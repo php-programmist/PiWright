@@ -276,6 +276,15 @@ fn rpc_loop() {
                             }
                         }));
                     }
+                    ("prompt", "replay") => {
+                        if let Ok(path) = std::env::var("PIWRIGHT_FAKE_REPLAY") {
+                            if let Ok(text) = std::fs::read_to_string(path) {
+                                for line in text.lines().filter(|line| !line.trim().is_empty()) {
+                                    println!("{line}");
+                                }
+                            }
+                        }
+                    }
                     ("prompt", "rename-me") => emit(&json!({ "type": "session_info_changed", "name": "Agent Named" })),
                     ("prompt", text) if text.starts_with("Invent a short title") => {
                         emit(&json!({
