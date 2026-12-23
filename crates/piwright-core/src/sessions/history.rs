@@ -1,7 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use serde_json::{json, Value};
@@ -30,6 +30,70 @@ pub(crate) fn list_project_history(project: &Value, limit: Option<usize>) -> Vec
         return Vec::new();
     };
     list_project_sessions(&root, cwd, limit)
+}
+
+pub(crate) async fn list_project_history_ssh(project: &Value, limit: Option<usize>, hub: &crate::files::FileHub) -> Vec<Value> {
+    if !is_project_entry(project) || project.get("kind").and_then(Value::as_str) != Some("ssh") {
+        return Vec::new();
+    }
+    let Some(server_id) = project
+        .get("serverId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    else {
+        return Vec::new();
+    };
+    let Ok(Some(agent)) = crate::mcp::ssh_agent_dir_of(project).await else {
+        return Vec::new();
+    };
+    let root = format!("{agent}/sessions");
+    let Ok(mut fs) = hub.remote_factory()(server_id.to_string()).await else {
+        return Vec::new();
+    };
+    let cwd = project.get("dir").and_then(Value::as_str).unwrap_or("");
+    let Ok(dirs) = fs.list(&root).await else {
+        return Vec::new();
+    };
+    let mut files: Vec<(String, i64)> = Vec::new();
+    for dir in dirs {
+        if !dir.is_dir || !is_project_session_dir(&dir.name, cwd) {
+            continue;
+        }
+        let dir_path = format!("{root}/{}", dir.name);
+        let Ok(entries) = fs.list(&dir_path).await else {
+            continue;
+        };
+        for entry in entries {
+            if entry.is_dir || !entry.name.ends_with(".jsonl") {
+                continue;
+            }
+            let path = format!("{dir_path}/{}", entry.name);
+            let mtime = match fs.metadata(&path).await {
+                Ok(meta) => meta
+                    .mtime
+                    .duration_since(UNIX_EPOCH)
+                    .map(|time| time.as_millis() as i64)
+                    .unwrap_or(0),
+                Err(_) => 0,
+            };
+            files.push((path, mtime));
+        }
+    }
+    files.sort_by_key(|file| std::cmp::Reverse(file.1));
+    let mut bodies: HashMap<String, String> = HashMap::new();
+    for (path, _) in &files {
+        if let Ok(bytes) = fs.read(path).await {
+            let bytes = &bytes[..bytes.len().min(SESSION_FILE_MAX_BYTES)];
+            bodies.insert(path.clone(), String::from_utf8_lossy(bytes).into_owned());
+        }
+    }
+    select_summaries(
+        &files,
+        limit,
+        |path, mtime| bodies.get(path).and_then(|body| summarize_body(body, path, mtime)),
+        |path| bodies.get(path).and_then(|body| header_from_text(body)),
+    )
 }
 
 pub(crate) fn parse_limit(value: Option<&Value>) -> Option<usize> {
@@ -62,7 +126,7 @@ fn list_project_sessions(root: &Path, project_cwd: &str, limit: Option<usize>) -
         Ok(dirs) => dirs,
         Err(_) => return Vec::new(),
     };
-    let mut files: Vec<(PathBuf, i64)> = Vec::new();
+    let mut files: Vec<(String, i64)> = Vec::new();
     for dir in dirs.flatten() {
         let dir_path = dir.path();
         if !dir.file_type().is_ok_and(|kind| kind.is_dir()) {
@@ -84,14 +148,28 @@ fn list_project_sessions(root: &Path, project_cwd: &str, limit: Option<usize>) -
                 continue;
             }
             let mtime = mtime_ms(&path);
-            files.push((path, mtime));
+            files.push((path.to_string_lossy().to_string(), mtime));
         }
     }
     files.sort_by_key(|file| std::cmp::Reverse(file.1));
+    select_summaries(
+        &files,
+        limit,
+        |path, mtime| summarize(Path::new(path), mtime),
+        |path| read_header(Path::new(path)),
+    )
+}
+
+fn select_summaries(
+    files: &[(String, i64)],
+    limit: Option<usize>,
+    mut summarize: impl FnMut(&str, i64) -> Option<SessionSummary>,
+    mut header: impl FnMut(&str) -> Option<Value>,
+) -> Vec<Value> {
     match limit {
         None => {
             let mut summaries: Vec<SessionSummary> = Vec::new();
-            for (path, mtime) in &files {
+            for (path, mtime) in files {
                 if let Some(summary) = summarize(path, *mtime) {
                     summaries.push(summary);
                 }
@@ -103,10 +181,10 @@ fn list_project_sessions(root: &Path, project_cwd: &str, limit: Option<usize>) -
             let mut kept: HashSet<String> = HashSet::new();
             let mut summaries: Vec<SessionSummary> = Vec::new();
             let mut children: Vec<SessionSummary> = Vec::new();
-            let mut unparsed: Vec<(PathBuf, i64)> = Vec::new();
-            for (path, mtime) in &files {
+            let mut unparsed: Vec<(&str, i64)> = Vec::new();
+            for (path, mtime) in files {
                 if kept.len() >= limit {
-                    unparsed.push((path.clone(), *mtime));
+                    unparsed.push((path.as_str(), *mtime));
                     continue;
                 }
                 let Some(summary) = summarize(path, *mtime) else {
@@ -120,7 +198,7 @@ fn list_project_sessions(root: &Path, project_cwd: &str, limit: Option<usize>) -
                 }
             }
             for (path, mtime) in &unparsed {
-                let Some(header) = read_header(path) else {
+                let Some(header) = header(path) else {
                     continue;
                 };
                 let Some(parent) = header.get("parentSession").and_then(Value::as_str) else {
@@ -170,27 +248,40 @@ pub(crate) fn is_project_session_dir(dir_name: &str, project_cwd: &str) -> bool 
     dir_name == own || dir_name.starts_with(&worktree_prefix)
 }
 
-fn summarize(path: &Path, mtime_ms: i64) -> Option<SessionSummary> {
+fn read_capped_text(path: &Path) -> Option<String> {
     let file = File::open(path).ok()?;
-    let mut lines = BufReader::new(file).lines();
-    let header_line = lines.next()?.ok()?;
-    let header = parse_object(&header_line)?;
+    let mut bytes = Vec::new();
+    file.take(SESSION_FILE_MAX_BYTES as u64).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn header_from_text(text: &str) -> Option<Value> {
+    let header = parse_object(text.lines().next()?)?;
+    (header.get("type").and_then(Value::as_str) == Some("session")).then_some(header)
+}
+
+fn summarize(path: &Path, mtime_ms: i64) -> Option<SessionSummary> {
+    summarize_body(&read_capped_text(path)?, &path.to_string_lossy(), mtime_ms)
+}
+
+fn summarize_body(body: &str, path: &str, mtime_ms: i64) -> Option<SessionSummary> {
+    let mut lines = body.lines();
+    let header = parse_object(lines.next()?)?;
     if header.get("type").and_then(Value::as_str) != Some("session") {
         return None;
     }
     let id = header.get("id").and_then(Value::as_str)?;
     let mut name: Option<String> = None;
     let mut first_user_text: Option<String> = None;
-    let mut consumed = 0usize;
-    while let Some(Ok(line)) = lines.next() {
+    for line in lines {
         if line.contains("\"type\":\"session_info\"") {
-            if let Some(candidate) = parse_object(&line).and_then(|record| record.get("name").and_then(Value::as_str).map(String::from)) {
+            if let Some(candidate) = parse_object(line).and_then(|record| record.get("name").and_then(Value::as_str).map(String::from)) {
                 if !candidate.trim().is_empty() {
                     name = Some(candidate);
                 }
             }
         } else if first_user_text.is_none() && line.contains("\"role\":\"user\"") {
-            if let Some(message) = parse_object(&line).and_then(|record| record.get("message").cloned()) {
+            if let Some(message) = parse_object(line).and_then(|record| record.get("message").cloned()) {
                 if message.is_object() && message.get("role").and_then(Value::as_str) == Some("user") {
                     let text = content_text(&message);
                     if !text.trim().is_empty() {
@@ -199,10 +290,6 @@ fn summarize(path: &Path, mtime_ms: i64) -> Option<SessionSummary> {
                 }
             }
         }
-        consumed += line.len();
-        if consumed >= SESSION_FILE_MAX_BYTES {
-            break;
-        }
     }
     let raw_title = name.or(first_user_text)?;
     Some(SessionSummary {
@@ -210,7 +297,7 @@ fn summarize(path: &Path, mtime_ms: i64) -> Option<SessionSummary> {
         title: clamp_title(&raw_title),
         last_activity_ms: mtime_ms,
         cwd: header.get("cwd").and_then(Value::as_str).unwrap_or("").to_string(),
-        path: path.to_string_lossy().to_string(),
+        path: path.to_string(),
         parent_session: header.get("parentSession").and_then(Value::as_str).map(String::from),
     })
 }
@@ -218,8 +305,7 @@ fn summarize(path: &Path, mtime_ms: i64) -> Option<SessionSummary> {
 fn read_header(path: &Path) -> Option<Value> {
     let file = File::open(path).ok()?;
     let mut lines = BufReader::new(file).lines();
-    let header = parse_object(&lines.next()?.ok()?)?;
-    (header.get("type").and_then(Value::as_str) == Some("session")).then_some(header)
+    header_from_text(&lines.next()?.ok()?)
 }
 
 fn parse_object(line: &str) -> Option<Value> {
@@ -264,6 +350,7 @@ fn mtime_ms(path: &Path) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn temp_file(tag: &str, body: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("pwr-history-{}-{}", tag, std::process::id()));

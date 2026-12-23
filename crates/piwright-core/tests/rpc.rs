@@ -1045,13 +1045,25 @@ async fn sessions_transcript_replays_closed_session() {
         (5, json!([])),
         (6, json!([project, 42])),
         (7, json!([project, ""])),
-        (8, json!([{"kind": "ssh", "dir": "/home/proj", "serverId": "srv"}, path.to_string_lossy()])),
         (9, json!([{"kind": "bogus", "dir": "D:\\Proj-A"}, path.to_string_lossy()])),
     ] {
         send_invoke_args(&mut socket, id, "sessions:transcript", args).await;
         let result = next_frame(&mut socket).await;
         assert_eq!(result["value"], json!({ "ok": false, "error": "Invalid request", "events": [] }), "case {id}");
     }
+    send_invoke_args(
+        &mut socket,
+        8,
+        "sessions:transcript",
+        json!([{"kind": "ssh", "dir": "/home/proj", "serverId": "srv"}, path.to_string_lossy()]),
+    )
+    .await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(
+        result["value"],
+        json!({ "ok": false, "error": "Sessions directory not found", "events": [] }),
+        "case 8"
+    );
 
     std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
     std::fs::remove_dir_all(&home).ok();
@@ -1590,13 +1602,25 @@ async fn sessions_delete_history_removes_file_and_guards_paths() {
         (5, json!([])),
         (6, json!([project, 42])),
         (7, json!([project, ""])),
-        (8, json!([{"kind": "ssh", "dir": "/home/proj", "serverId": "srv"}, mine.to_string_lossy()])),
         (9, json!([{"kind": "bogus", "dir": "D:\\Proj-A"}, mine.to_string_lossy()])),
     ] {
         send_invoke_args(&mut socket, id, "sessions:delete-history", args).await;
         let result = next_frame(&mut socket).await;
         assert_eq!(result["value"], json!({ "ok": false, "error": "Invalid request" }), "case {id}");
     }
+    send_invoke_args(
+        &mut socket,
+        8,
+        "sessions:delete-history",
+        json!([{"kind": "ssh", "dir": "/home/proj", "serverId": "srv"}, mine.to_string_lossy()]),
+    )
+    .await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(
+        result["value"],
+        json!({ "ok": false, "error": "Sessions directory not found" }),
+        "case 8"
+    );
 
     send_invoke_args(&mut socket, 10, "sessions:delete-history", json!([project, mine.to_string_lossy()])).await;
     let result = next_frame(&mut socket).await;

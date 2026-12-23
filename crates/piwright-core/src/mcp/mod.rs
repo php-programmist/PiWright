@@ -200,6 +200,13 @@ pub(crate) async fn ssh_agent_dir(project: &Project) -> Result<Option<String>, S
     Ok(ssh_home(project).await?.map(|home| format!("{home}/.pi/agent")))
 }
 
+pub(crate) async fn ssh_agent_dir_of(project: &Value) -> Result<Option<String>, String> {
+    let Some(project) = project_of(std::slice::from_ref(project)) else {
+        return Ok(None);
+    };
+    ssh_agent_dir(&project).await
+}
+
 async fn ssh_open(hub: &FileHub, server_id: &str) -> Result<Box<dyn RemoteFs>, String> {
     hub.remote_factory()(server_id.to_string()).await
 }

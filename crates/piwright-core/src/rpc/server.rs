@@ -79,8 +79,8 @@ impl RpcServer {
             version: env!("CARGO_PKG_VERSION"),
         };
         let shell: ShellSlot = std::sync::Arc::new(std::sync::RwLock::new(None));
-        let hub = Arc::new(SessionHub::new(events.clone()));
         let files = Arc::new(FileHub::new(events.clone()));
+        let hub = Arc::new(SessionHub::new(events.clone(), files.clone()));
         let terminal = Arc::new(TerminalHub::new(events.clone()));
         let update_info = crate::updates::consume_update_info(&user_data_dir(), env!("CARGO_PKG_VERSION"));
         let updates = Arc::new(crate::updates::Updates::new(update_info, events.clone(), &runtime));
@@ -369,19 +369,29 @@ async fn invoke_frame(
     if frame.channel == "sessions:history" {
         let project = frame.args.first().cloned().unwrap_or(Value::Null);
         let limit = history::parse_limit(frame.args.get(1));
+        if project.get("kind").and_then(Value::as_str) == Some("ssh") {
+            return value_result(
+                frame.id,
+                Value::Array(history::list_project_history_ssh(&project, limit, &files).await),
+            );
+        }
         return value_result(frame.id, Value::Array(history::list_project_history(&project, limit)));
     }
     if frame.channel == "sessions:transcript" {
-        // Офлайн-реплей закрытой сессии: только валидация пути + чтение .jsonl, хаб не нужен.
+        // Офлайн-реплей закрытой сессии: валидация пути + чтение .jsonl; ssh читает через SFTP.
         let invalid = value_result(frame.id, json!({ "ok": false, "error": "Invalid request", "events": [] }));
         let project = frame.args.first().cloned().unwrap_or(Value::Null);
-        // Сессии ssh/wsl в Rust-бэкенде нет — как в sessions:history, принимаем только native.
-        if !history::is_project_entry(&project) || project.get("kind").and_then(Value::as_str) != Some("native") {
+        if !history::is_project_entry(&project) {
             return invalid;
         }
         let Some(session_path) = frame.args.get(1).and_then(Value::as_str).filter(|path| !path.is_empty()) else {
             return invalid;
         };
+        match project.get("kind").and_then(Value::as_str) {
+            Some("ssh") => return value_result(frame.id, transcript::ssh_transcript(&project, session_path, &files).await),
+            Some("native") => {}
+            _ => return invalid,
+        }
         let cwd = project.get("dir").and_then(Value::as_str).unwrap_or("");
         let Some(root) = crate::stats::session_roots().into_iter().next() else {
             return value_result(frame.id, json!({ "ok": false, "error": "Sessions directory not found", "events": [] }));
@@ -397,12 +407,22 @@ async fn invoke_frame(
     if frame.channel == "sessions:delete-history" {
         let invalid = value_result(frame.id, json!({ "ok": false, "error": "Invalid request" }));
         let project = frame.args.first().cloned().unwrap_or(Value::Null);
-        if !history::is_project_entry(&project) || project.get("kind").and_then(Value::as_str) != Some("native") {
+        if !history::is_project_entry(&project) {
             return invalid;
         }
         let Some(session_path) = frame.args.get(1).and_then(Value::as_str).filter(|path| !path.is_empty()) else {
             return invalid;
         };
+        match project.get("kind").and_then(Value::as_str) {
+            Some("ssh") => {
+                if hub.is_session_file_active(session_path) {
+                    return value_result(frame.id, json!({ "ok": false, "error": "Session is active — close it first" }));
+                }
+                return value_result(frame.id, transcript::ssh_delete_session(&project, session_path, &files).await);
+            }
+            Some("native") => {}
+            _ => return invalid,
+        }
         let cwd = project.get("dir").and_then(Value::as_str).unwrap_or("");
         let Some(root) = crate::stats::session_roots().into_iter().next() else {
             return value_result(frame.id, json!({ "ok": false, "error": "Sessions directory not found" }));

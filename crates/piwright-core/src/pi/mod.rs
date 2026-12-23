@@ -6,8 +6,6 @@ pub mod shell;
 pub mod ssh;
 pub mod wsl;
 
-use ssh::{login_shell_command, remote_command};
-
 pub enum SpawnPath {
     Native {
         program: String,
@@ -34,9 +32,7 @@ impl SpawnPath {
         match self {
             SpawnPath::Ssh {
                 pi_path, args, cwd, ..
-            } => Some(login_shell_command(
-                remote_command(&shell::bash_command(pi_path, args), cwd.as_deref()).as_str(),
-            )),
+            } => Some(ssh::session_command(pi_path, args, cwd.as_deref())),
             SpawnPath::Native { .. } | SpawnPath::Wsl { .. } => None,
         }
     }

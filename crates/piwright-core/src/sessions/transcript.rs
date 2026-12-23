@@ -15,6 +15,7 @@ use super::{content_text, num_u64};
 /// Как SESSION_FILE_MAX_BYTES в Electron: дальше файла реплей не читает.
 const SESSION_FILE_MAX_BYTES: usize = 64 * 1024 * 1024;
 const PATH_OUTSIDE: &str = "Path is outside the sessions directory";
+const SESSIONS_DIR_NOT_FOUND: &str = "Sessions directory not found";
 
 /// Реплей сообщений `get_messages`/JSONL в список UiEvent-ов (чистая функция).
 /// Тот же свиток, что и в живом `replay()`: user → injected_user_message,
@@ -191,6 +192,10 @@ pub(crate) fn read_session_messages(path: &Path) -> Vec<Value> {
     let Ok(bytes) = fs::read(path) else {
         return Vec::new();
     };
+    messages_from_bytes(&bytes)
+}
+
+pub(crate) fn messages_from_bytes(bytes: &[u8]) -> Vec<Value> {
     let bytes = &bytes[..bytes.len().min(SESSION_FILE_MAX_BYTES)];
     let mut messages = Vec::new();
     for line in String::from_utf8_lossy(bytes).lines() {
@@ -244,6 +249,91 @@ fn normalize_path(path: &Path) -> PathBuf {
         normalized.push(component.as_os_str());
     }
     normalized
+}
+
+fn normalize_posix(path: &str) -> String {
+    let mut stack: Vec<&str> = Vec::new();
+    for segment in path.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                stack.pop();
+            }
+            part => stack.push(part),
+        }
+    }
+    format!("/{}", stack.join("/"))
+}
+
+fn check_session_path_remote(root: &str, project_cwd: &str, file_path: &str) -> Result<String, String> {
+    let normalized = normalize_posix(file_path);
+    let root = normalize_posix(root);
+    let Some(rest) = normalized.strip_prefix(&format!("{root}/")) else {
+        return Err(PATH_OUTSIDE.to_string());
+    };
+    if rest.is_empty() {
+        return Err(PATH_OUTSIDE.to_string());
+    }
+    let dir_name = normalized
+        .rsplit_once('/')
+        .and_then(|(parent, _)| parent.rsplit_once('/').map(|(_, dir)| dir))
+        .unwrap_or("");
+    if !history::is_project_session_dir(dir_name, project_cwd) {
+        return Err(PATH_OUTSIDE.to_string());
+    }
+    Ok(normalized)
+}
+
+async fn ssh_sessions_fs(
+    project: &Value,
+    hub: &crate::files::FileHub,
+) -> Result<(String, Box<dyn crate::files::RemoteFs>), String> {
+    let Some(server_id) = project
+        .get("serverId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    else {
+        return Err(SESSIONS_DIR_NOT_FOUND.to_string());
+    };
+    let Ok(Some(agent)) = crate::mcp::ssh_agent_dir_of(project).await else {
+        return Err(SESSIONS_DIR_NOT_FOUND.to_string());
+    };
+    let root = format!("{agent}/sessions");
+    let fs = hub.remote_factory()(server_id.to_string()).await?;
+    Ok((root, fs))
+}
+
+pub(crate) async fn ssh_transcript(project: &Value, session_path: &str, hub: &crate::files::FileHub) -> Value {
+    let (root, mut fs) = match ssh_sessions_fs(project, hub).await {
+        Ok(opened) => opened,
+        Err(error) => return json!({ "ok": false, "error": error, "events": [] }),
+    };
+    let cwd = project.get("dir").and_then(Value::as_str).unwrap_or("");
+    let checked = match check_session_path_remote(&root, cwd, session_path) {
+        Ok(checked) => checked,
+        Err(error) => return json!({ "ok": false, "error": error, "events": [] }),
+    };
+    match fs.read(&checked).await {
+        Ok(bytes) => json!({ "ok": true, "error": null, "events": replay_session_events(&messages_from_bytes(&bytes)) }),
+        Err(error) => json!({ "ok": false, "error": error, "events": [] }),
+    }
+}
+
+pub(crate) async fn ssh_delete_session(project: &Value, session_path: &str, hub: &crate::files::FileHub) -> Value {
+    let (root, mut fs) = match ssh_sessions_fs(project, hub).await {
+        Ok(opened) => opened,
+        Err(error) => return json!({ "ok": false, "error": error }),
+    };
+    let cwd = project.get("dir").and_then(Value::as_str).unwrap_or("");
+    let checked = match check_session_path_remote(&root, cwd, session_path) {
+        Ok(checked) => checked,
+        Err(error) => return json!({ "ok": false, "error": error }),
+    };
+    match fs.remove(&checked).await {
+        Ok(()) => json!({ "ok": true, "error": null }),
+        Err(error) => json!({ "ok": false, "error": error }),
+    }
 }
 
 #[cfg(test)]

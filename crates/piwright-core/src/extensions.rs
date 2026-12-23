@@ -124,6 +124,64 @@ fn install_extension(dir: &Path, extension: &BundledExtension) -> std::io::Resul
     std::fs::write(&marker, format!("{}\n", extension.version))
 }
 
+async fn install_extension_ssh(
+    fs: &mut Box<dyn crate::files::RemoteFs>,
+    dir: &str,
+    extension: &BundledExtension,
+) -> Result<(), String> {
+    let marker = format!("{dir}/.version");
+    if let Ok(current) = fs.read(&marker).await {
+        if String::from_utf8_lossy(&current).trim() == extension.version {
+            return Ok(());
+        }
+    }
+    fs.mkdir_p(dir).await?;
+    for (rel, text) in extension.files {
+        let target = format!("{dir}/{rel}");
+        if let Some(parent) = crate::deploy::parent_posix(&target) {
+            fs.mkdir_p(parent).await?;
+        }
+        fs.write(&target, text.as_bytes()).await?;
+    }
+    let version = format!("{}\n", extension.version);
+    fs.write(&marker, version.as_bytes()).await
+}
+
+pub(crate) async fn ensure_piwright_extensions_ssh(
+    project: &Value,
+    settings: &Value,
+    hub: &crate::files::FileHub,
+) -> Vec<String> {
+    let Some(server_id) = project
+        .get("serverId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    else {
+        return Vec::new();
+    };
+    let Ok(Some(agent_dir)) = crate::mcp::ssh_agent_dir_of(project).await else {
+        return Vec::new();
+    };
+    let mut fs = match hub.remote_factory()(server_id.to_string()).await {
+        Ok(fs) => fs,
+        Err(error) => {
+            log::warn!("bundled extension install failed: {error}");
+            return Vec::new();
+        }
+    };
+    let mut paths = Vec::new();
+    for extension in enabled_extensions(settings, project) {
+        let dir = format!("{agent_dir}/piwright/{}", extension.name);
+        if let Err(error) = install_extension_ssh(&mut fs, &dir, extension).await {
+            log::warn!("bundled extension install failed: {}: {error}", extension.name);
+            continue;
+        }
+        paths.push(dir);
+    }
+    paths
+}
+
 fn agent_root(kind: &str) -> Option<PathBuf> {
     match kind {
         "native" => crate::mcp::agent_dir(),

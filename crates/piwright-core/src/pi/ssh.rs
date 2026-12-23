@@ -11,6 +11,7 @@ use russh::keys::{load_secret_key, PrivateKeyWithHashAlg, PublicKeyOrCertificate
 use russh::{ChannelMsg, Error as RusshError};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 use crate::git::exec::ExecResult;
@@ -26,6 +27,13 @@ pub fn remote_command(command: &str, cwd: Option<&str>) -> String {
 
 pub fn login_shell_command(inner: &str) -> String {
     format!("bash -lic {}", shell_quote(inner))
+}
+
+pub fn session_command(pi_path: &str, args: &[String], cwd: Option<&str>) -> String {
+    login_shell_command(&remote_command(
+        &crate::pi::shell::bash_command(pi_path, args),
+        cwd,
+    ))
 }
 
 pub enum HostKeyState {
@@ -137,12 +145,14 @@ impl Handler for HostKeyHandler {
     }
 }
 
+#[derive(Clone)]
 pub struct SshServer {
     pub host: String,
     pub port: u16,
     pub user: String,
 }
 
+#[derive(Clone)]
 pub enum Auth {
     Password(String),
     Key {
@@ -270,6 +280,137 @@ pub async fn ssh_exec(
         out_tx,
         lines_rx,
     })
+}
+
+pub struct SshSession {
+    handle: Option<client::Handle<HostKeyHandler>>,
+    stream: tokio::io::DuplexStream,
+    kill_tx: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+pub struct SshSessionKill {
+    handle: Option<client::Handle<HostKeyHandler>>,
+    kill_tx: Option<tokio::sync::oneshot::Sender<()>>,
+}
+
+impl SshSessionKill {
+    pub fn kill(&mut self) {
+        if let Some(tx) = self.kill_tx.take() {
+            let _ = tx.send(());
+        }
+        self.handle = None;
+    }
+}
+
+impl SshSession {
+    pub fn local(
+        stream: tokio::io::DuplexStream,
+        kill_tx: tokio::sync::oneshot::Sender<()>,
+    ) -> Self {
+        Self {
+            handle: None,
+            stream,
+            kill_tx: Some(kill_tx),
+        }
+    }
+
+    pub fn split(
+        self,
+    ) -> (
+        tokio::io::ReadHalf<tokio::io::DuplexStream>,
+        tokio::io::WriteHalf<tokio::io::DuplexStream>,
+        SshSessionKill,
+    ) {
+        let (read, write) = tokio::io::split(self.stream);
+        (
+            read,
+            write,
+            SshSessionKill {
+                handle: self.handle,
+                kill_tx: self.kill_tx,
+            },
+        )
+    }
+}
+
+pub async fn ssh_session(
+    server: &SshServer,
+    auth: Auth,
+    known_hosts_path: &Path,
+    command: &str,
+) -> Result<SshSession, String> {
+    let handle = connect_and_auth(server, auth, known_hosts_path).await?;
+    let mut channel = handle
+        .channel_open_session()
+        .await
+        .map_err(|error| format!("ssh channel open failed: {error}"))?;
+    channel
+        .exec(false, command)
+        .await
+        .map_err(|error| format!("ssh exec failed: {error}"))?;
+    let (stream, bridge) = tokio::io::duplex(64 * 1024);
+    let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let (mut from_session, mut to_session) = tokio::io::split(bridge);
+        let mut chunk = vec![0u8; 32 * 1024];
+        loop {
+            tokio::select! {
+                _ = &mut kill_rx => {
+                    let _ = channel.signal(russh::Sig::KILL).await;
+                    let _ = channel.close().await;
+                    break;
+                }
+                read = from_session.read(&mut chunk) => {
+                    let Ok(read) = read else { break };
+                    if read == 0 {
+                        break;
+                    }
+                    if channel.data_bytes(chunk[..read].to_vec()).await.is_err() {
+                        break;
+                    }
+                }
+                message = channel.wait() => {
+                    match message {
+                        Some(ChannelMsg::Data { data }) => {
+                            if to_session.write_all(&data).await.is_err() {
+                                break;
+                            }
+                        }
+                        Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    });
+    Ok(SshSession {
+        handle: Some(handle),
+        stream,
+        kill_tx: Some(kill_tx),
+    })
+}
+
+pub type SshSessionHook = Arc<
+    dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<SshSession, String>> + Send>> + Send + Sync,
+>;
+
+static SSH_SESSION_OVERRIDE: OnceLock<Mutex<Option<SshSessionHook>>> = OnceLock::new();
+
+fn ssh_session_override_slot() -> &'static Mutex<Option<SshSessionHook>> {
+    SSH_SESSION_OVERRIDE.get_or_init(|| Mutex::new(None))
+}
+
+pub fn set_ssh_session_override(hook: Option<SshSessionHook>) {
+    *ssh_session_override_slot()
+        .lock()
+        .expect("ssh session override lock") = hook;
+}
+
+pub(crate) fn ssh_session_override() -> Option<SshSessionHook> {
+    ssh_session_override_slot()
+        .lock()
+        .expect("ssh session override lock")
+        .clone()
 }
 
 pub trait ProbeStdio: Send {

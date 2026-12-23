@@ -6,17 +6,20 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, Command};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use crate::extensions;
-use crate::git::exec::{project_of, wsl_cwd_for, wsl_distro};
+use crate::git::exec::{project_of, ssh_exec_override, ssh_parts, wsl_cwd_for, wsl_distro, SshExecRequest};
 use crate::gitlab;
 use crate::notify;
 use crate::provider_extensions;
 use crate::secrets;
 use crate::pi::native::{
     native_spawn_command, path_dirs_from_env, posix_pi_candidates, resolve_local_pi, windows_pi_candidates,
+};
+use crate::pi::ssh::{
+    login_shell_command, session_command, ssh_exec_buffered, ssh_session, ssh_session_override, SshSessionKill,
 };
 use crate::pi::wsl::{parse_wsl_pi_path, WSL_PI_PROBE_SCRIPT};
 use crate::pi::{native_plan, wsl_plan, SpawnPath};
@@ -60,9 +63,28 @@ const MODELS_REFRESH_COMMAND: &str = "piwright-refresh-models";
 const SPEED_EMIT_INTERVAL: Duration = Duration::from_millis(400);
 
 type Sessions = Arc<Mutex<HashMap<String, Arc<Session>>>>;
+type SessionWriter = Box<dyn tokio::io::AsyncWrite + Unpin + Send>;
+type SessionReader = Box<dyn tokio::io::AsyncRead + Unpin + Send>;
+
+enum SessionProc {
+    Child(Child),
+    Ssh(SshSessionKill),
+}
+
+impl SessionProc {
+    fn kill(&mut self) {
+        match self {
+            SessionProc::Child(child) => {
+                let _ = child.start_kill();
+            }
+            SessionProc::Ssh(kill) => kill.kill(),
+        }
+    }
+}
 
 pub struct SessionHub {
     events: broadcast::Sender<ServerFrame>,
+    files: Arc<crate::files::FileHub>,
     sessions: Sessions,
     plan_tx: mpsc::UnboundedSender<plan::Msg>,
     plan_rx: std::sync::Mutex<Option<mpsc::UnboundedReceiver<plan::Msg>>>,
@@ -73,7 +95,7 @@ pub struct SessionHub {
 struct Session {
     host_id: String,
     project: Value,
-    child: Mutex<Option<Child>>,
+    proc: Mutex<Option<SessionProc>>,
     outbound: mpsc::Sender<Value>,
     outbound_rx: Mutex<Option<mpsc::Receiver<Value>>>,
     next_id: AtomicU64,
@@ -163,10 +185,11 @@ struct SpeedRun {
 }
 
 impl SessionHub {
-    pub fn new(events: broadcast::Sender<ServerFrame>) -> Self {
+    pub fn new(events: broadcast::Sender<ServerFrame>, files: Arc<crate::files::FileHub>) -> Self {
         let (plan_tx, plan_rx) = mpsc::unbounded_channel();
         Self {
             events,
+            files,
             sessions: Arc::new(Mutex::new(HashMap::new())),
             plan_tx,
             plan_rx: std::sync::Mutex::new(Some(plan_rx)),
@@ -647,8 +670,8 @@ impl SessionHub {
         if let Some(session_file) = entry.meta.lock().expect("meta lock").session_file.clone() {
             tabs::drop_tab(&session_file);
         }
-        if let Some(mut child) = entry.child.lock().expect("child lock").take() {
-            let _ = child.start_kill();
+        if let Some(mut proc) = entry.proc.lock().expect("proc lock").take() {
+            proc.kill();
         }
         Ok(json!({ "ok": true, "error": null }))
     }
@@ -921,8 +944,8 @@ impl SessionHub {
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or("native");
-        if kind != "native" && kind != "wsl" {
-            return Err("SSH sessions are not ported".to_string());
+        if kind != "native" && kind != "wsl" && kind != "ssh" {
+            return Err("invalid project".to_string());
         }
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).expect("system RNG unavailable");
@@ -932,7 +955,7 @@ impl SessionHub {
         let entry = Arc::new(Session {
             host_id: host_id.clone(),
             project: project.clone(),
-            child: Mutex::new(None),
+            proc: Mutex::new(None),
             outbound: outbound_tx,
             outbound_rx: Mutex::new(Some(outbound_rx)),
             next_id: AtomicU64::new(0),
@@ -1031,7 +1054,10 @@ impl SessionHub {
             .and_then(Value::as_str)
             .unwrap_or("native");
         let settings = settings::get();
-        let extension_paths = extensions::ensure_piwright_extensions(&project, &settings);
+        let extension_paths = match kind {
+            "ssh" => extensions::ensure_piwright_extensions_ssh(&project, &settings, &self.files).await,
+            _ => extensions::ensure_piwright_extensions(&project, &settings),
+        };
         let mut args = pi_args(&extension_paths);
         let session_file = entry.meta.lock().expect("meta lock").session_file.clone();
         if let Some(session_file) = &session_file {
@@ -1039,26 +1065,48 @@ impl SessionHub {
             args.push(session_file.clone());
         }
         let merge_env = gitlab::agent_merge_env(&project);
-        let mut command = match kind {
-            "native" => native_command(dir, &args, &merge_env)?,
-            "wsl" => wsl_command(dir, &args, &merge_env)?,
-            _ => return Err("SSH sessions are not ported".to_string()),
+        let spawned: Result<(SessionProc, SessionWriter, SessionReader), String> = match kind {
+            "native" | "wsl" => {
+                let command = if kind == "native" {
+                    native_command(dir, &args, &merge_env)
+                } else {
+                    wsl_command(dir, &args, &merge_env)
+                };
+                command.and_then(|mut command| {
+                    let mut child = command.spawn().map_err(|error| error.to_string())?;
+                    let stdin = child.stdin.take().ok_or_else(|| "pi stdin is not a pipe".to_string())?;
+                    let stdout = child.stdout.take().ok_or_else(|| "pi stdout is not a pipe".to_string())?;
+                    Ok((
+                        SessionProc::Child(child),
+                        Box::new(stdin) as SessionWriter,
+                        Box::new(stdout) as SessionReader,
+                    ))
+                })
+            }
+            "ssh" => ssh_spawn(&project, &settings, &args).await,
+            _ => Err("invalid project".to_string()),
         };
-        let mut child = command.spawn().map_err(|error| error.to_string())?;
+        let (mut proc, writer, reader) = match spawned {
+            Ok(spawned) => spawned,
+            Err(error) => {
+                if !entry.closed.load(Ordering::SeqCst) {
+                    self.startup_failed(entry, &error).await;
+                }
+                return Err(error);
+            }
+        };
         if entry.closed.load(Ordering::SeqCst) {
-            let _ = child.start_kill();
+            proc.kill();
             return Err("session was closed".to_string());
         }
-        let stdin = child.stdin.take().ok_or_else(|| "pi stdin is not a pipe".to_string())?;
-        let stdout = child.stdout.take().ok_or_else(|| "pi stdout is not a pipe".to_string())?;
-        *entry.child.lock().expect("child lock") = Some(child);
+        *entry.proc.lock().expect("proc lock") = Some(proc);
         let Some(outbound_rx) = entry.outbound_rx.lock().expect("outbound rx lock").take() else {
             return Err("pi writer already attached".to_string());
         };
-        tokio::spawn(writer_task(stdin, outbound_rx));
+        tokio::spawn(writer_task(writer, outbound_rx));
         tokio::spawn(reader_task(
             entry.clone(),
-            stdout,
+            reader,
             self.events.clone(),
             self.sessions.clone(),
             self.plan_tx.clone(),
@@ -1102,8 +1150,8 @@ impl SessionHub {
         if let Err(error) = result {
             if entry.closed.load(Ordering::SeqCst) {
                 // close() уже убрал запись и убил ребёнка; статус не шлём — строку сняли клиеном.
-                if let Some(mut child) = entry.child.lock().expect("child lock").take() {
-                    let _ = child.start_kill();
+                if let Some(mut proc) = entry.proc.lock().expect("proc lock").take() {
+                    proc.kill();
                 }
                 return Err(error);
             }
@@ -1125,8 +1173,8 @@ impl SessionHub {
         entry.streaming.store(false, Ordering::SeqCst);
         self.sessions.lock().expect("sessions lock").remove(&entry.host_id);
         let _ = self.plan_tx.send(plan::Msg::HostGone(entry.host_id.clone()));
-        if let Some(mut child) = entry.child.lock().expect("child lock").take() {
-            let _ = child.start_kill();
+        if let Some(mut proc) = entry.proc.lock().expect("proc lock").take() {
+            proc.kill();
         }
         let _ = self.events.send(ServerFrame::Event {
             channel: "pi:event".to_string(),
@@ -1300,7 +1348,7 @@ impl Session {
     }
 }
 
-async fn writer_task(mut stdin: ChildStdin, mut rx: mpsc::Receiver<Value>) {
+async fn writer_task(mut stdin: SessionWriter, mut rx: mpsc::Receiver<Value>) {
     while let Some(frame) = rx.recv().await {
         let Ok(text) = serde_json::to_string(&frame) else {
             continue;
@@ -1319,7 +1367,7 @@ async fn writer_task(mut stdin: ChildStdin, mut rx: mpsc::Receiver<Value>) {
 
 async fn reader_task(
     entry: Arc<Session>,
-    stdout: ChildStdout,
+    stdout: SessionReader,
     events: broadcast::Sender<ServerFrame>,
     sessions: Sessions,
     plan_tx: mpsc::UnboundedSender<plan::Msg>,
@@ -2335,6 +2383,114 @@ fn probe_wsl_pi(distro: &str) -> Option<String> {
         return None;
     }
     parse_wsl_pi_path(&String::from_utf8_lossy(&output.stdout))
+}
+
+const SSH_PI_PROBE: &str = r#"command -v pi 2>/dev/null || { [ -x "$HOME/.local/bin/pi" ] && echo "$HOME/.local/bin/pi"; } || { [ -x "/usr/local/bin/pi" ] && echo "/usr/local/bin/pi"; } || { [ -x "/usr/bin/pi" ] && echo "/usr/bin/pi"; }"#;
+const SSH_PI_PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+const SSH_SERVER_MISSING: &str = "SSH server for this project is missing. Check settings.";
+
+fn ssh_server_id(project: &Value) -> Result<String, String> {
+    project
+        .get("serverId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| SSH_SERVER_MISSING.to_string())
+}
+
+fn ssh_server_name(settings: &Value, server_id: &str) -> String {
+    let entry = settings
+        .get("sshServers")
+        .and_then(Value::as_array)
+        .and_then(|servers| {
+            servers
+                .iter()
+                .find(|server| server.get("id").and_then(Value::as_str) == Some(server_id))
+        });
+    let Some(entry) = entry else {
+        return server_id.to_string();
+    };
+    entry
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .or_else(|| {
+            entry
+                .get("host")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|host| !host.is_empty())
+        })
+        .unwrap_or(server_id)
+        .to_string()
+}
+
+async fn resolve_ssh_pi(project: &Value, settings: &Value) -> Result<String, String> {
+    let server_id = ssh_server_id(project)?;
+    if let Some(path) = filter_settings_pi_path(
+        "ssh",
+        settings.get("piPathSsh").and_then(Value::as_str).unwrap_or(""),
+    ) {
+        return Ok(path);
+    }
+    let stdout = match ssh_exec_override() {
+        Some(hook) => {
+            hook(SshExecRequest {
+                cwd: String::new(),
+                argv: vec!["bash".to_string(), "-lic".to_string(), SSH_PI_PROBE.to_string()],
+                env: Vec::new(),
+                stdin: Vec::new(),
+            })
+            .await
+            .stdout
+        }
+        None => {
+            let probe = async {
+                let (server, auth, known_hosts) = ssh_parts(Some(&server_id))?;
+                ssh_exec_buffered(&server, auth, &known_hosts, &login_shell_command(SSH_PI_PROBE), &[]).await
+            };
+            match tokio::time::timeout(SSH_PI_PROBE_TIMEOUT, probe).await {
+                Ok(Ok(result)) => result.stdout,
+                _ => String::new(),
+            }
+        }
+    };
+    stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| line.contains("/pi"))
+        .map(str::to_string)
+        .ok_or_else(|| {
+            format!(
+                "Could not find the pi executable on \"{}\". Set it in settings.",
+                ssh_server_name(settings, &server_id)
+            )
+        })
+}
+
+async fn ssh_spawn(
+    project: &Value,
+    settings: &Value,
+    args: &[String],
+) -> Result<(SessionProc, SessionWriter, SessionReader), String> {
+    let server_id = ssh_server_id(project)?;
+    let pi_path = resolve_ssh_pi(project, settings).await?;
+    let dir = project
+        .get("dir")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "invalid project".to_string())?;
+    let command = session_command(&pi_path, args, Some(&dir.replace('\\', "/")));
+    let session = match ssh_session_override() {
+        Some(hook) => hook(command).await?,
+        None => {
+            let (server, auth, known_hosts) = ssh_parts(Some(&server_id))?;
+            ssh_session(&server, auth, &known_hosts, &command).await?
+        }
+    };
+    let (read, write, kill) = session.split();
+    Ok((SessionProc::Ssh(kill), Box::new(write), Box::new(read)))
 }
 
 fn split_args(raw: &str) -> Vec<String> {

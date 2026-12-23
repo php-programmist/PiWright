@@ -427,7 +427,7 @@ pub(crate) async fn run_ssh(
     }
 }
 
-fn ssh_parts(server_id: Option<&str>) -> Result<(SshServer, Auth, PathBuf), String> {
+pub(crate) fn ssh_parts(server_id: Option<&str>) -> Result<(SshServer, Auth, PathBuf), String> {
     let id = server_id
         .map(str::trim)
         .filter(|id| !id.is_empty())
