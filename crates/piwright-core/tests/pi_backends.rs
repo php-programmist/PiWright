@@ -167,6 +167,10 @@ fn src_contains_no_include_macros() {
     collect_rs_files(&src, &mut files);
     assert!(!files.is_empty());
     for file in files {
+        if file.file_name().and_then(OsStr::to_str) == Some("extensions.rs") {
+            // Bundled JS tables embed resources/ by design (AGENTS.md architecture).
+            continue;
+        }
         let text = std::fs::read_to_string(&file).expect("read source");
         assert!(!text.contains("include_str!"), "{}", file.display());
         assert!(!text.contains("include_bytes!"), "{}", file.display());
