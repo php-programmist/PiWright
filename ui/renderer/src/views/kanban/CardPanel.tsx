@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { KanbanBoard, KanbanCard, KanbanChecklistItem, KanbanCommitRef } from '../../../../shared/kanban'
+import type { KanbanBlockRef, KanbanBoard, KanbanCard, KanbanChecklistItem, KanbanCommitRef } from '../../../../shared/kanban'
 import { isStaleRevErrorText } from '../../../../shared/kanban'
 import type { KanbanMutationResult, ProjectEntry } from '../../../../shared/ipc-contracts'
 import { base64FromBytes } from '../../../../shared/attachments'
@@ -63,6 +63,55 @@ function CommitChip({ project, commit, at }: { project: ProjectEntry; commit: Ka
     <span className="board-chip commit" title={`${commit.message}${when}`} onClick={open}>
       {commit.hash.slice(0, 7)}
     </span>
+  )
+}
+
+function BlockRow({ item, board, onOpenCard, children }: {
+  item: KanbanBlockRef
+  board: KanbanBoard
+  onOpenCard?: (cardId: string) => void
+  children?: React.ReactNode
+}): React.JSX.Element {
+  const t = useT()
+  const project = item.project
+  const external = project !== undefined
+  const sameBoard = !external && item.boardId === undefined
+  const liveTitle = sameBoard ? board.cards.find((c) => c.id === item.cardId)?.title ?? item.title : item.title
+  const projectBase = external ? project.split(/[\\/]+/).filter(Boolean).pop() ?? project : ''
+  const openable = sameBoard && onOpenCard !== undefined
+  return (
+    <div className={external ? 'board-block-item external' : 'board-block-item'}>
+      {external && (
+        <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+          <path
+            d="M6.5 2.5H2.5v11h11v-4M9.5 1.5h5v5M14.5 1.5 7.5 8.5"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            fill="none"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      )}
+      <span
+        className={openable ? 'board-block-text clickable' : 'board-block-text'}
+        title={openable ? t('Open card') : undefined}
+        onClick={openable ? () => onOpenCard(item.cardId) : undefined}
+      >
+        {liveTitle}
+      </span>
+      {external && (
+        <span className="board-block-project" title={project}>
+          {projectBase}
+        </span>
+      )}
+      {!external && item.boardId !== undefined && (
+        <span className="board-block-project" title={t('Other board')}>
+          {item.boardId}
+        </span>
+      )}
+      {children}
+    </div>
   )
 }
 
@@ -519,54 +568,17 @@ export function CardPanel({
               {(card.blocks?.length ?? 0) > 0 && <span className="board-section-count">({card.blocks!.length})</span>}
             </span>
             <div className="board-blocks-list">
-              {card.blocks?.map((item) => {
-                const project = item.project
-                const external = project !== undefined
-                const sameBoard = !external && item.boardId === undefined
-                const liveTitle = sameBoard ? board.cards.find((c) => c.id === item.cardId)?.title ?? item.title : item.title
-                const projectBase = external ? project.split(/[\\/]+/).filter(Boolean).pop() ?? project : ''
-                const openable = sameBoard && onOpenCard !== undefined
-                return (
-                  <div key={item.id} className={external ? 'board-block-item external' : 'board-block-item'}>
-                    {external && (
-                      <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
-                        <path
-                          d="M6.5 2.5H2.5v11h11v-4M9.5 1.5h5v5M14.5 1.5 7.5 8.5"
-                          stroke="currentColor"
-                          strokeWidth="1.3"
-                          fill="none"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      </svg>
-                    )}
-                    <span
-                      className={openable ? 'board-block-text clickable' : 'board-block-text'}
-                      title={openable ? t('Open card') : undefined}
-                      onClick={openable ? () => onOpenCard(item.cardId) : undefined}
-                    >
-                      {liveTitle}
-                    </span>
-                    {external && (
-                      <span className="board-block-project" title={project}>
-                        {projectBase}
-                      </span>
-                    )}
-                    {!external && item.boardId !== undefined && (
-                      <span className="board-block-project" title={t('Other board')}>
-                        {item.boardId}
-                      </span>
-                    )}
-                    <button
-                      className="board-checklist-remove"
-                      title={t('Delete')}
-                      onClick={() => blocksOp('remove', { itemId: item.id })}
-                    >
-                      ×
-                    </button>
-                  </div>
-                )
-              })}
+              {card.blocks?.map((item) => (
+                <BlockRow key={item.id} item={item} board={board} onOpenCard={onOpenCard}>
+                  <button
+                    className="board-checklist-remove"
+                    title={t('Delete')}
+                    onClick={() => blocksOp('remove', { itemId: item.id })}
+                  >
+                    ×
+                  </button>
+                </BlockRow>
+              ))}
             </div>
             <input
               className="board-block-add"
@@ -582,6 +594,18 @@ export function CardPanel({
             />
             {blocksError !== null && <div className="board-blocks-error">{blocksError}</div>}
           </div>
+          {(card.blockedBy?.length ?? 0) > 0 && (
+            <div className="board-blocks-section">
+              <span className="board-section-label">
+                {t('Blocked by')} <span className="board-section-count">({card.blockedBy!.length})</span>
+              </span>
+              <div className="board-blocks-list">
+                {card.blockedBy!.map((item) => (
+                  <BlockRow key={item.id} item={item} board={board} onOpenCard={onOpenCard} />
+                ))}
+              </div>
+            </div>
+          )}
           {(card.qa?.length ?? 0) > 0 && (
             <div className="board-qa-section">
               <span className="board-section-label">{t('Q&A')}</span>

@@ -569,6 +569,7 @@ const RU: Record<string, string> = {
   'Checklist': 'Чеклист',
   'Add checklist item': 'Добавить пункт (Enter)',
   'Blocks': 'Блокирует',
+  'Blocked by': 'Блокируют',
   'Block a task by id or title': 'Заблокировать задачу по id или заголовку (Enter)',
   'Open card': 'Открыть карточку',
   'Other board': 'Другая доска',
