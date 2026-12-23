@@ -244,10 +244,11 @@ async fn pin_opens_same_ui_and_bad_pin_does_not() {
     let mut phone = connect_async(request).await.expect("phone ws").0;
     let hello = next_frame(&mut phone).await;
     assert_eq!(hello["t"], json!("hello"));
-    server.emit("pi:event", json!({ "hostId": "h1", "event": { "type": "turn_end" } }));
+    // Гейт шаринга: телефон получает pi:event только для расшаренных хостов, а session_unshared — только телефон.
+    server.emit("pi:event", json!({ "hostId": "h1", "event": { "type": "session_unshared" } }));
     let event = next_frame(&mut phone).await;
     assert_eq!(event["channel"], json!("pi:event"));
-    assert_eq!(event["value"]["event"]["type"], json!("turn_end"));
+    assert_eq!(event["value"]["event"]["type"], json!("session_unshared"));
     std::env::remove_var("PIWRIGHT_UI_DIST");
     std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
     std::fs::remove_dir_all(&dir).ok();
@@ -855,7 +856,7 @@ async fn phone_loop_on_brand_new_session_runs_first_turn() {
 }
 
 #[tokio::test]
-async fn phone_can_prompt_unshared_session() {
+async fn phone_cannot_see_or_prompt_unshared_session() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let project = fresh_dir("bridge-unshared");
     let user = fresh_dir("bridge-unshared-user");
@@ -880,20 +881,205 @@ async fn phone_can_prompt_unshared_session() {
     wait_ready(&mut rpc, &host).await;
 
     let mut phone = phone_socket(port, "123456").await;
-    let listed = invoke(&mut phone, 10, "sessions:list", json!([])).await;
+    let listed = invoke_result(&mut phone, 10, "sessions:list", json!([])).await;
     let active = listed["value"]["active"].as_array().expect("active").clone();
-    let entry = active
-        .iter()
-        .find(|item| item["hostId"] == json!(&host))
-        .expect("architecture: phone sees every session, share is a flag only");
-    assert_eq!(entry["shared"], json!(false));
+    assert!(
+        active.iter().all(|item| item["hostId"] != json!(&host)),
+        "unshared session must not be listed to the phone: {active:?}"
+    );
 
-    let (result, _events) = invoke_collect_events(&mut phone, 11, "session:prompt", json!([&host, "go"])).await;
-    assert_eq!(result["value"], json!({ "ok": true, "error": null }), "no share gate on the phone rpc path");
+    let denied = json!({ "ok": false, "error": "session is no longer shared" });
+    let prompt = invoke_result(&mut phone, 11, "session:prompt", json!([&host, "go"])).await;
+    assert_eq!(prompt["value"], denied);
+    let abort = invoke_result(&mut phone, 12, "session:abort", json!([&host])).await;
+    assert_eq!(abort["value"], denied);
+
+    let desktop = invoke_result(&mut rpc, 2, "sessions:list", json!([])).await;
+    let desktop_active = desktop["value"]["active"].as_array().expect("active").clone();
+    assert!(
+        desktop_active.iter().any(|item| item["hostId"] == json!(&host)),
+        "desktop must still see the unshared session: {desktop_active:?}"
+    );
 
     drop_server(server).await;
     clear_pi_env();
     std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
     std::fs::remove_dir_all(&project).ok();
+    std::fs::remove_dir_all(&user).ok();
+}
+
+#[tokio::test]
+async fn phone_unshare_removes_session_and_notifies_only_phone() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let project = fresh_dir("bridge-unshare");
+    let user = fresh_dir("bridge-unshare-user");
+    let session_file = project.join("fake.jsonl");
+    std::fs::write(&session_file, "").unwrap();
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    set_pi_env(&session_file.to_string_lossy());
+    let port = free_port();
+    std::fs::write(
+        user.join("settings.json"),
+        serde_json::to_string(&json!({ "notifications": notifications(true, port, "123456", "") })).unwrap(),
+    )
+    .unwrap();
+    let server = RpcServer::start().expect("start");
+    let mut rpc = connect_async(server.client_url()).await.expect("rpc").0;
+    next_frame(&mut rpc).await;
+    let running = wait_remote(&mut rpc, 50, |v| v["running"] == json!(true)).await;
+    assert_eq!(running["running"], json!(true));
+
+    let created = invoke_result(&mut rpc, 1, "sessions:new", json!([{ "kind": "native", "dir": project }])).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut rpc, &host).await;
+    let shared = invoke_result_with_statuses(&mut rpc, 2, "remote:share-session", json!([&host, true])).await.0;
+    assert_eq!(shared["value"], json!({ "ok": true, "error": null }));
+
+    let mut phone = phone_socket(port, "123456").await;
+    let listed = invoke_result(&mut phone, 10, "sessions:list", json!([])).await;
+    let active = listed["value"]["active"].as_array().expect("active").clone();
+    let entry = active
+        .iter()
+        .find(|item| item["hostId"] == json!(&host))
+        .expect("shared session visible to the phone");
+    assert_eq!(entry["shared"], json!(true));
+
+    // Все кадры десктопа до result собираем вручную: иначе утечка session_unshared спрячется в invoke_result_with_statuses.
+    let frame = json!({ "t": "invoke", "id": 3, "channel": "remote:share-session", "args": json!([&host, false]) });
+    rpc.send(Message::text(frame.to_string())).await.expect("send");
+    rpc.flush().await.expect("flush");
+    let mut desktop_frames = Vec::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_frame(&mut rpc))
+            .await
+            .expect("unshare result timeout");
+        if frame["t"] == json!("result") && frame["id"] == json!(3) {
+            assert_eq!(frame["value"], json!({ "ok": true, "error": null }));
+            break;
+        }
+        desktop_frames.push(frame);
+    }
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut notified = false;
+    while !notified {
+        tokio::select! {
+            frame = tokio::time::timeout_at(deadline, next_frame(&mut phone)) => {
+                let frame = frame.expect("session_unshared timeout");
+                if frame["t"].as_str() == Some("event")
+                    && frame["channel"].as_str() == Some("pi:event")
+                    && frame["value"]["hostId"] == json!(&host)
+                    && frame["value"]["event"]["type"] == json!("session_unshared")
+                {
+                    notified = true;
+                }
+            }
+            frame = tokio::time::timeout(tokio::time::Duration::from_millis(50), next_frame(&mut rpc)) => {
+                if let Ok(frame) = frame {
+                    desktop_frames.push(frame);
+                }
+            }
+        }
+    }
+    assert!(
+        desktop_frames
+            .iter()
+            .all(|frame| frame["value"]["event"]["type"] != json!("session_unshared")),
+        "desktop must not receive session_unshared: {desktop_frames:?}"
+    );
+
+    let listed = invoke_result(&mut phone, 11, "sessions:list", json!([])).await;
+    let active = listed["value"]["active"].as_array().expect("active").clone();
+    assert!(
+        active.iter().all(|item| item["hostId"] != json!(&host)),
+        "unshared session must vanish from the phone list: {active:?}"
+    );
+
+    drop_server(server).await;
+    clear_pi_env();
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&project).ok();
+    std::fs::remove_dir_all(&user).ok();
+}
+
+fn write_history_session(sessions: &std::path::Path, dir_name: &str, file_name: &str, body: &str) -> std::path::PathBuf {
+    let dir = sessions.join(dir_name);
+    std::fs::create_dir_all(&dir).expect("session dir");
+    let path = dir.join(file_name);
+    std::fs::write(&path, body).expect("session file");
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    path
+}
+
+#[tokio::test]
+async fn phone_history_and_transcript_gated_by_shared() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let home = fresh_dir("bridge-history-home");
+    let user = fresh_dir("bridge-history-user");
+    std::env::set_var("PIWRIGHT_RUST_AGENT_HOME", &home);
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    let sessions = home.join("sessions");
+    let dir_a = "--D--Proj-A--";
+    let body = [
+        json!({ "type": "session", "id": "s1", "cwd": "D:\\Proj-A" }),
+        json!({ "type": "message", "message": { "role": "user", "content": [{ "type": "text", "text": "hi" }], "timestamp": 1000 } }),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+    let shared_path = write_history_session(&sessions, dir_a, "shared.jsonl", &body);
+    let plain_path = write_history_session(&sessions, dir_a, "plain.jsonl", &body);
+    let port = free_port();
+    let shared_text = shared_path.to_string_lossy().into_owned();
+    let plain_text = plain_path.to_string_lossy().into_owned();
+    let mut toggles = serde_json::Map::new();
+    toggles.insert(shared_text.clone(), json!({ "telegram": false, "shared": true }));
+    let mut settings = json!({ "notifications": notifications(true, port, "123456", "") });
+    settings["sessionToggles"] = Value::Object(toggles);
+    std::fs::write(user.join("settings.json"), serde_json::to_string(&settings).unwrap()).unwrap();
+
+    let server = RpcServer::start().expect("start");
+    let mut rpc = connect_async(server.client_url()).await.expect("rpc").0;
+    next_frame(&mut rpc).await;
+    let running = wait_remote(&mut rpc, 50, |v| v["running"] == json!(true)).await;
+    assert_eq!(running["running"], json!(true));
+    let mut phone = phone_socket(port, "123456").await;
+
+    let project = json!({ "kind": "native", "dir": "D:\\Proj-A" });
+    let phone_history = invoke_result(&mut phone, 10, "sessions:history", json!([project])).await;
+    let phone_paths: Vec<&str> = phone_history["value"]
+        .as_array()
+        .expect("array")
+        .iter()
+        .filter_map(|item| item["path"].as_str())
+        .collect();
+    assert_eq!(phone_paths, [shared_text.as_str()], "{phone_history:?}");
+
+    let desktop_history = invoke_result(&mut rpc, 1, "sessions:history", json!([project])).await;
+    let desktop_paths: Vec<&str> = desktop_history["value"]
+        .as_array()
+        .expect("array")
+        .iter()
+        .filter_map(|item| item["path"].as_str())
+        .collect();
+    assert!(desktop_paths.contains(&shared_text.as_str()), "{desktop_paths:?}");
+    assert!(desktop_paths.contains(&plain_text.as_str()), "{desktop_paths:?}");
+    assert_eq!(desktop_paths.len(), 2, "{desktop_paths:?}");
+
+    let shared_transcript = invoke_result(&mut phone, 11, "sessions:transcript", json!([project, shared_text])).await;
+    assert_eq!(shared_transcript["value"]["ok"], json!(true), "{shared_transcript:?}");
+    let plain_transcript = invoke_result(&mut phone, 12, "sessions:transcript", json!([project, plain_text])).await;
+    assert_eq!(
+        plain_transcript["value"],
+        json!({ "ok": false, "error": "session is no longer shared", "events": [] })
+    );
+
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&home).ok();
     std::fs::remove_dir_all(&user).ok();
 }

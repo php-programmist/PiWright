@@ -427,6 +427,11 @@ export function App(): React.JSX.Element {
 
   useEffect(() => {
     const offEvent = window.piwright.onPiEvent((message) => {
+      if (message.event.type === 'session_unshared') {
+        useChatStore.getState().removeHost(message.hostId)
+        useSessionsStore.getState().forgetHost(message.hostId)
+        return
+      }
       applyEvent(message)
       const event = message.event
       if (event.type === 'turn_end' || event.type === 'dialog_open' || event.type === 'turn_error' || (event.type === 'notify' && event.isError)) {

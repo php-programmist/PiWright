@@ -201,3 +201,5 @@ export type UiEvent =
   | { type: 'handoff_created'; project: ProjectEntry }
   /** Агент открыл панель браузера (browser_open_panel, гейт browserAgentPanel в session-host). */
   | { type: 'browser_open_panel' }
+  /** Шаринг снят: телефонный сокет убирает строку сессии (десктопу не приходит). */
+  | { type: 'session_unshared' }

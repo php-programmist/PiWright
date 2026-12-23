@@ -196,6 +196,7 @@ async fn accept_loop(listener: TokioListener, conn: Arc<Conn>, secret: String, r
                     conn.terminal.clone(),
                     remote,
                     conn.updates.clone(),
+                    false,
                 )
                 .await;
             }
@@ -223,6 +224,7 @@ where
             conn.terminal.clone(),
             remote,
             conn.updates.clone(),
+            phone,
         )
         .await;
         if phone {
@@ -242,6 +244,7 @@ async fn handle_socket<S>(
     terminal: Arc<TerminalHub>,
     remote: Arc<RemoteHub>,
     updates: Arc<crate::updates::Updates>,
+    phone: bool,
 ) where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -275,7 +278,7 @@ async fn handle_socket<S>(
                                 let updates = updates.clone();
                                 let events_tx = events_tx.clone();
                                 tokio::spawn(async move {
-                                    let reply = invoke_frame(frame, shell, hub, files, &events_tx, remote, updates).await;
+                                    let reply = invoke_frame(frame, shell, hub, files, &events_tx, remote, updates, phone).await;
                                     let _ = replies.send(reply).await;
                                 });
                             }
@@ -294,6 +297,9 @@ async fn handle_socket<S>(
             event = events.recv() => {
                 match event {
                     Ok(frame) => {
+                        if !event_allowed(&frame, phone, &hub) {
+                            continue;
+                        }
                         if send_frame(&mut socket, &frame).await.is_err() {
                             break;
                         }
@@ -324,9 +330,10 @@ async fn invoke_frame(
     events_tx: &broadcast::Sender<ServerFrame>,
     remote: Arc<RemoteHub>,
     updates: Arc<crate::updates::Updates>,
+    phone: bool,
 ) -> ServerFrame {
     if is_session_channel(&frame.channel) {
-        return local_session_frame(&frame, &hub).await;
+        return local_session_frame(&frame, &hub, phone).await;
     }
     if frame.channel.starts_with("git:") || frame.channel.starts_with("worktree:") {
         return crate::git::invoke(&frame).await;
@@ -369,13 +376,22 @@ async fn invoke_frame(
     if frame.channel == "sessions:history" {
         let project = frame.args.first().cloned().unwrap_or(Value::Null);
         let limit = history::parse_limit(frame.args.get(1));
-        if project.get("kind").and_then(Value::as_str) == Some("ssh") {
-            return value_result(
-                frame.id,
-                Value::Array(history::list_project_history_ssh(&project, limit, &files).await),
-            );
+        let entries = if project.get("kind").and_then(Value::as_str) == Some("ssh") {
+            history::list_project_history_ssh(&project, limit, &files).await
+        } else {
+            history::list_project_history(&project, limit)
+        };
+        if !phone {
+            return value_result(frame.id, Value::Array(entries));
         }
-        return value_result(frame.id, Value::Array(history::list_project_history(&project, limit)));
+        let mut shared = Vec::new();
+        for entry in entries {
+            let path = entry.get("path").and_then(Value::as_str).unwrap_or("");
+            if hub.session_file_shared(path).await {
+                shared.push(entry);
+            }
+        }
+        return value_result(frame.id, Value::Array(shared));
     }
     if frame.channel == "sessions:transcript" {
         // Офлайн-реплей закрытой сессии: валидация пути + чтение .jsonl; ssh читает через SFTP.
@@ -387,6 +403,9 @@ async fn invoke_frame(
         let Some(session_path) = frame.args.get(1).and_then(Value::as_str).filter(|path| !path.is_empty()) else {
             return invalid;
         };
+        if phone && !hub.session_file_shared(session_path).await {
+            return value_result(frame.id, json!({ "ok": false, "error": "session is no longer shared", "events": [] }));
+        }
         match project.get("kind").and_then(Value::as_str) {
             Some("ssh") => return value_result(frame.id, transcript::ssh_transcript(&project, session_path, &files).await),
             Some("native") => {}
@@ -413,6 +432,9 @@ async fn invoke_frame(
         let Some(session_path) = frame.args.get(1).and_then(Value::as_str).filter(|path| !path.is_empty()) else {
             return invalid;
         };
+        if phone && !hub.session_file_shared(session_path).await {
+            return value_result(frame.id, json!({ "ok": false, "error": "session is no longer shared" }));
+        }
         match project.get("kind").and_then(Value::as_str) {
             Some("ssh") => {
                 if hub.is_session_file_active(session_path) {
@@ -506,12 +528,71 @@ fn is_session_channel(channel: &str) -> bool {
     )
 }
 
-async fn local_session_frame(frame: &ClientFrame, hub: &Arc<SessionHub>) -> ServerFrame {
+fn event_allowed(frame: &ServerFrame, phone: bool, hub: &SessionHub) -> bool {
+    let ServerFrame::Event { channel, value } = frame else {
+        return true;
+    };
+    if channel == "pi:event"
+        && value
+            .get("event")
+            .and_then(|event| event.get("type"))
+            .and_then(Value::as_str)
+            == Some("session_unshared")
+    {
+        return phone;
+    }
+    if channel == "pi:event" || channel == "pi:status" {
+        if !phone {
+            return true;
+        }
+        let host_id = value.get("hostId").and_then(Value::as_str);
+        return host_id.is_some_and(|id| hub.is_shared(id));
+    }
+    true
+}
+
+fn host_scoped_channel(channel: &str) -> bool {
+    matches!(
+        channel,
+        "sessions:close"
+            | "sessions:rename"
+            | "session:prompt"
+            | "session:commands"
+            | "session:context-breakdown"
+            | "loop:start"
+            | "loop:stop"
+            | "loop:resume"
+            | "loop:set-remaining"
+            | "loop:get"
+            | "session:abort"
+            | "session:rewind"
+            | "session:edit-prompt"
+            | "session:fork"
+            | "session:set-model"
+            | "session:set-thinking"
+            | "session:respond-dialog"
+            | "telegram:toggle-session"
+            | "remote:share-session"
+    )
+}
+
+async fn local_session_frame(frame: &ClientFrame, hub: &Arc<SessionHub>, phone: bool) -> ServerFrame {
+    if phone && host_scoped_channel(&frame.channel) {
+        let host_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
+        if !hub.is_shared(host_id) {
+            return value_result(frame.id, json!({ "ok": false, "error": "session is no longer shared" }));
+        }
+    }
     match frame.channel.as_str() {
         "sessions:new" => {
             let project = frame.args.first().cloned().unwrap_or(Value::Null);
             match hub.new_session(project).await {
-                Ok(host_id) => value_result(frame.id, json!({ "hostId": host_id })),
+                Ok(host_id) => {
+                    if phone {
+                        let _ = hub.set_shared(&host_id, true).await;
+                    }
+                    value_result(frame.id, json!({ "hostId": host_id }))
+                }
                 Err(error) => ServerFrame::Result {
                     id: frame.id,
                     ok: false,
@@ -525,20 +606,28 @@ async fn local_session_frame(frame: &ClientFrame, hub: &Arc<SessionHub>) -> Serv
             let session_file = frame.args.get(1).and_then(Value::as_str);
             let title = frame.args.get(2).and_then(Value::as_str);
             match session_file {
-                Some(session_file) => match hub.open_session(project, session_file, title).await {
-                    Ok(host_id) => {
-                        value_result(frame.id, json!({ "ok": true, "error": null, "hostId": host_id }))
+                Some(session_file) => {
+                    if phone && !hub.session_file_shared(session_file).await {
+                        return value_result(
+                            frame.id,
+                            json!({ "ok": false, "error": "session is no longer shared", "hostId": null }),
+                        );
                     }
-                    Err(error) => {
-                        value_result(frame.id, json!({ "ok": false, "error": error, "hostId": null }))
+                    match hub.open_session(project, session_file, title).await {
+                        Ok(host_id) => {
+                            value_result(frame.id, json!({ "ok": true, "error": null, "hostId": host_id }))
+                        }
+                        Err(error) => {
+                            value_result(frame.id, json!({ "ok": false, "error": error, "hostId": null }))
+                        }
                     }
-                },
+                }
                 None => {
                     value_result(frame.id, json!({ "ok": false, "error": "Invalid request", "hostId": null }))
                 }
             }
         }
-        "sessions:list" => value_result(frame.id, hub.list_sessions().await),
+        "sessions:list" => value_result(frame.id, hub.list_sessions(phone).await),
         "sessions:close" => {
             let host_id = frame.args.first().and_then(Value::as_str).unwrap_or("");
             match hub.close(host_id).await {

@@ -500,6 +500,8 @@ function reduceEvent(hostId: string, host: HostChat, event: UiEvent): HostChat {
       return host
     case 'browser_open_panel':
       return host
+    case 'session_unshared':
+      return host
   }
 }
 

@@ -293,10 +293,33 @@ impl SessionHub {
             .any(|entry| entry.meta.lock().expect("meta lock").session_file.as_deref() == Some(session_file))
     }
 
-    pub async fn list_sessions(&self) -> Value {
+    pub fn is_shared(&self, host_id: &str) -> bool {
+        self.sessions
+            .lock()
+            .expect("sessions lock")
+            .get(host_id)
+            .is_some_and(|entry| entry.shared.load(Ordering::SeqCst))
+    }
+
+    pub async fn session_file_shared(&self, session_file: &str) -> bool {
+        if let Some(entry) = self.find_by_file(session_file).await {
+            return entry.shared.load(Ordering::SeqCst);
+        }
+        settings::get()
+            .get("sessionToggles")
+            .and_then(|map| map.get(session_file))
+            .and_then(|toggle| toggle.get("shared"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    pub async fn list_sessions(&self, shared_only: bool) -> Value {
         let entries: Vec<Arc<Session>> = self.sessions.lock().expect("sessions lock").values().cloned().collect();
         let mut active = Vec::new();
         for entry in entries {
+            if shared_only && !entry.shared.load(Ordering::SeqCst) {
+                continue;
+            }
             active.push(entry.status_json());
         }
         json!({ "active": active })
@@ -807,6 +830,9 @@ impl SessionHub {
         let entry = self.entry(host_id).await.ok_or_else(|| "Session not found".to_string())?;
         entry.shared.store(enabled, Ordering::SeqCst);
         self.emit_status(&entry).await;
+        if !enabled {
+            emit_event(&self.events, &entry.host_id, json!({ "type": "session_unshared" }));
+        }
         Ok(())
     }
 
