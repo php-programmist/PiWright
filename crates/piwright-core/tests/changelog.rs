@@ -2,8 +2,8 @@
 
 use futures_util::{SinkExt, StreamExt};
 use piwright_core::changelog::{
-    fetch_changelog_with_bases, parse_github_repo, parse_releases_atom, sanitize_release_html, strip_commit_hashes,
-    strip_release_heading,
+    extract_section, fetch_changelog_with_bases, parse_github_repo, parse_releases_atom, release_notes,
+    sanitize_release_html, strip_commit_hashes, strip_release_heading,
 };
 use piwright_core::RpcServer;
 use serde_json::{json, Value};
@@ -430,4 +430,81 @@ async fn rpc_app_changelog_reports_non_github_feed() {
     std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
     std::fs::remove_dir_all(&dir).ok();
     drop_server(server).await;
+}
+
+// ---- extractSection (port of tests/release-notes.test.ts) ----
+
+fn sample_changelog() -> String {
+    [
+        "# Changelog",
+        "",
+        "## v0.6.0 (2026-12-01)",
+        "",
+        "- next feature",
+        "",
+        "## v0.5.0 (2026-11-26)",
+        "",
+        "- web mode",
+        "- background sessions",
+        "",
+        "text after list",
+        "",
+        "## v0.4.0 (2026-11-01)",
+        "",
+        "- older",
+    ]
+    .join("\n")
+}
+
+#[test]
+fn extract_section_returns_section_until_next_heading() {
+    let expected =
+        ["## v0.5.0 (2026-11-26)", "", "- web mode", "- background sessions", "", "text after list"].join("\n");
+    assert_eq!(extract_section(&sample_changelog(), "0.5.0").as_deref(), Some(expected.as_str()));
+}
+
+#[test]
+fn extract_section_handles_first_and_last_section() {
+    let changelog = sample_changelog();
+    assert_eq!(extract_section(&changelog, "0.6.0").as_deref(), Some("## v0.6.0 (2026-12-01)\n\n- next feature"));
+    assert_eq!(extract_section(&changelog, "0.4.0").as_deref(), Some("## v0.4.0 (2026-11-01)\n\n- older"));
+}
+
+#[test]
+fn extract_section_returns_none_for_missing_version() {
+    assert_eq!(extract_section(&sample_changelog(), "0.7.0"), None);
+}
+
+#[test]
+fn extract_section_matches_version_inside_heading_with_v_prefix() {
+    assert_eq!(extract_section("# Changelog\n\n## v1.2.3\n\n- only", "1.2.3").as_deref(), Some("## v1.2.3\n\n- only"));
+}
+
+// ---- releaseNotes ----
+
+#[test]
+fn release_notes_reads_version_from_package_json_and_extracts_section() {
+    let dir = fresh_dir("release-notes");
+    std::fs::write(dir.join("package.json"), json!({ "name": "piwright-server", "version": "0.5.0" }).to_string())
+        .expect("package.json");
+    std::fs::write(dir.join("CHANGELOG.md"), sample_changelog()).expect("CHANGELOG.md");
+    let expected =
+        ["## v0.5.0 (2026-11-26)", "", "- web mode", "- background sessions", "", "text after list"].join("\n");
+    assert_eq!(release_notes(&dir).as_deref(), Ok(expected.as_str()));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn release_notes_errors_when_section_or_files_missing() {
+    let dir = fresh_dir("release-notes-missing");
+    std::fs::write(dir.join("package.json"), json!({ "version": "0.7.0" }).to_string()).expect("package.json");
+    std::fs::write(dir.join("CHANGELOG.md"), sample_changelog()).expect("CHANGELOG.md");
+    let error = release_notes(&dir).expect_err("missing section must error");
+    assert_eq!(error, "CHANGELOG.md has no section for version 0.7.0");
+    std::fs::remove_dir_all(&dir).ok();
+
+    let empty = fresh_dir("release-notes-empty");
+    let error = release_notes(&empty).expect_err("missing package.json must error");
+    assert!(error.starts_with("read package.json:"), "unexpected error: {error}");
+    std::fs::remove_dir_all(&empty).ok();
 }

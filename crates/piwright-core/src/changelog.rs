@@ -92,6 +92,37 @@ pub fn strip_release_heading(md: &str) -> String {
     RELEASE_HEADING_RE.replace(md, "").trim().to_string()
 }
 
+fn is_h2_heading(line: &str) -> bool {
+    line.starts_with("##") && matches!(line[2..].chars().next(), Some(c) if c.is_whitespace())
+}
+
+/// Section = lines from the `## ` heading containing version to the next `## ` heading.
+pub fn extract_section(changelog: &str, version: &str) -> Option<String> {
+    let lines: Vec<&str> = changelog.lines().collect();
+    let start = lines.iter().position(|l| is_h2_heading(l) && l.contains(version))?;
+    let end = lines[start + 1..]
+        .iter()
+        .position(|l| is_h2_heading(l))
+        .map_or(lines.len(), |i| start + 1 + i);
+    Some(lines[start..end].join("\n").trim().to_string())
+}
+
+/// Release notes for the version in root_dir/package.json, from root_dir/CHANGELOG.md.
+/// Single source for GitHub Release bodies and the npm README, port of scripts/release-notes.cjs.
+pub fn release_notes(root_dir: &Path) -> Result<String, String> {
+    let pkg_raw = std::fs::read_to_string(root_dir.join("package.json"))
+        .map_err(|e| format!("read package.json: {e}"))?;
+    let pkg: Value = serde_json::from_str(&pkg_raw).map_err(|e| format!("parse package.json: {e}"))?;
+    let version = pkg
+        .get("version")
+        .and_then(Value::as_str)
+        .ok_or("package.json has no version string")?;
+    let changelog =
+        std::fs::read_to_string(root_dir.join("CHANGELOG.md")).map_err(|e| format!("read CHANGELOG.md: {e}"))?;
+    extract_section(&changelog, version)
+        .ok_or_else(|| format!("CHANGELOG.md has no section for version {version}"))
+}
+
 pub fn sanitize_release_html(html: &str) -> String {
     let s = HTML_H2_RE.replace(html, "");
     let s = HTML_COMMIT_LINK_RE.replace_all(&s, "");
