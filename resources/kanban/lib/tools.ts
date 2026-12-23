@@ -3,6 +3,8 @@
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { basename, extname, join, resolve } from 'node:path'
 import {
+  applyBlockedByAdd,
+  applyBlockedByRemove,
   applyBlocksAdd,
   applyBlocksRemove,
   applyCardComment,
@@ -292,6 +294,16 @@ function blocksSection(card: KanbanCard): string {
   return `\n\nBlocks (${items.length}) — tasks this card blocks; do not start them until this card is done:\n${lines.join('\n')}`
 }
 
+function blockedBySection(card: KanbanCard): string {
+  const items = card.blockedBy ?? []
+  if (items.length === 0) return ''
+  const lines = items.map((item) => {
+    const tag = item.project !== undefined ? ` [project ${basename(item.project)}]` : item.boardId !== undefined ? ` [board ${item.boardId}]` : ''
+    return `- ${item.title}${tag} (${item.cardId})`
+  })
+  return `\n\nBlocked by (${items.length}) — cards that block this one; do not start it until they are done:\n${lines.join('\n')}`
+}
+
 const PICK_SESSION_NAME_MAX = 120
 
 /** Same collapse/trim/120 as rename_session. Duplicated: the kanban extension is copied standalone and cannot import session-tools. */
@@ -378,13 +390,14 @@ export async function kanbanPickTask(
   const description = card.description.length > 0 ? `\n\nDescription:\n${card.description}` : ''
   const checklist = checklistSection(card)
   const blocks = blocksSection(card)
+  const blockedBy = blockedBySection(card)
   const comments = await commentsSection(ctx.root, card)
   const workflow = ctx.board.workflows.find((item) => item.columnId === column.id)
   const workflowText = workflow !== undefined ? `\n\nWorkflow for column "${column.name}":\n${workflow.text}` : ''
   return {
     text:
       `Picked card ${card.id} "${card.title}" (column "${column.name}").` +
-      ` The card is not moved — move it with kanban_move according to the workflow when appropriate.${sessionNote}${description}${checklist}${blocks}${comments.text}${workflowText}`,
+      ` The card is not moved — move it with kanban_move according to the workflow when appropriate.${sessionNote}${description}${checklist}${blocks}${blockedBy}${comments.text}${workflowText}`,
     details: {
       picked: true,
       cardId: card.id,
@@ -493,6 +506,8 @@ export async function kanbanGetCard(env: KanbanToolEnv, args: { board?: string; 
   if (checklist.length > 0) parts.push(checklist.trimStart())
   const blocks = blocksSection(card)
   if (blocks.length > 0) parts.push(blocks.trimStart())
+  const blockedBy = blockedBySection(card)
+  if (blockedBy.length > 0) parts.push(blockedBy.trimStart())
   if (card.comments.length > 0) {
     parts.push(`Comments (${card.comments.length}):\n${card.comments.map(renderComment).join('\n')}`)
   }
@@ -911,6 +926,24 @@ export async function kanbanBlocks(
       if (added.length === 0) {
         return { text: `No new blocks; all targets already blocked by card ${cardId}.`, details: { cardId, added: 0 } }
       }
+      for (const entry of added) {
+        if (entry.boardId === undefined && entry.project === undefined) continue
+        const targetRoot = entry.project !== undefined ? await resolveKanbanRoot(entry.project) : ctx.root
+        const targetDir = entry.project !== undefined ? boardsDir(targetRoot) : ctx.dir
+        const targetBoardId = entry.boardId ?? ctx.board.id
+        const reverse: KanbanBlockRef = {
+          id: entry.id,
+          cardId,
+          boardId: ctx.board.id,
+          title: card.title,
+          at: entry.at
+        }
+        if (!sameRootCompare(ctx.root, targetRoot)) reverse.project = ctx.root
+        await casMutate(createFsStore(targetDir), targetBoardId, (board) => ({
+          board: applyBlockedByAdd(board, entry.cardId, [reverse]),
+          value: true
+        }))
+      }
       return {
         text: `Added ${added.length} block(s) to card ${cardId}:\n${added.map((item) => `${item.title} (${item.id})`).join('\n')}`,
         details: { cardId, added: added.length }
@@ -918,10 +951,23 @@ export async function kanbanBlocks(
     }
     const itemId = args.itemId?.trim() ?? ''
     if (!isValidKanbanId(itemId, 'x')) return { text: `Invalid block id: ${args.itemId ?? ''} (expected x-xxxxxxxx)` }
+    const removed = (card.blocks ?? []).find((item) => item.id === itemId)
     await casMutate(createFsStore(ctx.dir), ctx.board.id, (board) => ({
       board: applyBlocksRemove(board, { cardId, itemId }),
       value: true
     }))
+    if (removed !== undefined && (removed.boardId !== undefined || removed.project !== undefined)) {
+      const targetRoot = removed.project !== undefined ? await resolveKanbanRoot(removed.project) : ctx.root
+      const targetDir = removed.project !== undefined ? boardsDir(targetRoot) : ctx.dir
+      const targetBoardId = removed.boardId ?? ctx.board.id
+      const targetBoard = await readBoard(targetDir, targetBoardId)
+      if (targetBoard !== null && targetBoard.cards.some((item) => item.id === removed.cardId)) {
+        await casMutate(createFsStore(targetDir), targetBoardId, (board) => ({
+          board: applyBlockedByRemove(board, removed.cardId, removed.id),
+          value: true
+        }))
+      }
+    }
     return { text: `Block ${itemId} removed from card ${cardId}.`, details: { cardId, itemId } }
   } catch (err) {
     return { text: errorText(err) }

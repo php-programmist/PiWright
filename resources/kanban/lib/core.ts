@@ -65,6 +65,7 @@ export interface KanbanCard {
   qa?: { id: string; question: string; answer: string; at: string }[]
   checklist?: { id: string; text: string; done: boolean }[]
   blocks?: KanbanBlockRef[]
+  blockedBy?: KanbanBlockRef[]
 }
 
 /** Воркфлоу доски: максимум один на колонку, имя воркфлоу — имя колонки. */
@@ -299,6 +300,18 @@ function cardBlocks(board: KanbanBoard, cardId: string, fn: (items: KanbanBlockR
   return withCard(board, next)
 }
 
+function cardBlockedBy(board: KanbanBoard, cardId: string, fn: (items: KanbanBlockRef[]) => KanbanBlockRef[]): KanbanBoard {
+  const card = board.cards.find((item) => item.id === cardId)
+  if (card === undefined) throw new Error(`Card not found: ${cardId}`)
+  const items = fn(card.blockedBy ?? [])
+  const next: KanbanCard = {
+    ...card,
+    blockedBy: items.length > 0 ? items : undefined,
+    updatedAt: new Date().toISOString()
+  }
+  return withCard(board, next)
+}
+
 export interface BlocksAddInput {
   cardId: string
   entries: KanbanBlockRef[]
@@ -307,9 +320,11 @@ export interface BlocksAddInput {
 /** Записи строят вызывающие (тул резолвит цели); здесь — self-block, дедуп (дубли молча
  *  пропускаются) и лимит. */
 export function applyBlocksAdd(board: KanbanBoard, input: BlocksAddInput): KanbanBoard {
-  return cardBlocks(board, input.cardId, (items) => {
+  const source = board.cards.find((card) => card.id === input.cardId)
+  if (source === undefined) throw new Error(`Card not found: ${input.cardId}`)
+  const additions: KanbanBlockRef[] = []
+  const next = cardBlocks(board, input.cardId, (items) => {
     const known = new Set(items.map(kanbanBlockKey))
-    const additions: KanbanBlockRef[] = []
     for (const entry of input.entries) {
       if (entry.project === undefined && entry.boardId === undefined && entry.cardId === input.cardId) {
         throw new Error('A card cannot block itself')
@@ -322,13 +337,49 @@ export function applyBlocksAdd(board: KanbanBoard, input: BlocksAddInput): Kanba
     if (items.length + additions.length > KANBAN_BLOCKS_MAX) throw new Error(`Blocks list is full (max ${KANBAN_BLOCKS_MAX})`)
     return [...items, ...additions]
   })
+  let result = next
+  for (const entry of additions) {
+    if (entry.project !== undefined || entry.boardId !== undefined) continue
+    result = applyBlockedByAdd(result, entry.cardId, [
+      { id: entry.id, cardId: input.cardId, title: source.title, at: entry.at }
+    ])
+  }
+  return result
 }
 
 export function applyBlocksRemove(board: KanbanBoard, input: { cardId: string; itemId: string }): KanbanBoard {
   if (!isValidKanbanId(input.itemId, 'x')) throw new Error(`Invalid block id: ${input.itemId}`)
-  return cardBlocks(board, input.cardId, (items) => {
-    if (!items.some((item) => item.id === input.itemId)) throw new Error(`Block not found: ${input.itemId}`)
+  let removed: KanbanBlockRef | undefined
+  const next = cardBlocks(board, input.cardId, (items) => {
+    removed = items.find((item) => item.id === input.itemId)
+    if (removed === undefined) throw new Error(`Block not found: ${input.itemId}`)
     return items.filter((item) => item.id !== input.itemId)
+  })
+  if (removed !== undefined && removed.project === undefined && removed.boardId === undefined) {
+    return applyBlockedByRemove(next, removed.cardId, removed.id)
+  }
+  return next
+}
+
+export function applyBlockedByAdd(board: KanbanBoard, cardId: string, entries: KanbanBlockRef[]): KanbanBoard {
+  return cardBlockedBy(board, cardId, (items) => {
+    const known = new Set(items.map(kanbanBlockKey))
+    const additions: KanbanBlockRef[] = []
+    for (const entry of entries) {
+      const key = kanbanBlockKey(entry)
+      if (known.has(key)) continue
+      known.add(key)
+      additions.push(entry)
+    }
+    return [...items, ...additions]
+  })
+}
+
+export function applyBlockedByRemove(board: KanbanBoard, cardId: string, itemId: string): KanbanBoard {
+  if (!isValidKanbanId(itemId, 'x')) throw new Error(`Invalid block id: ${itemId}`)
+  return cardBlockedBy(board, cardId, (items) => {
+    if (!items.some((item) => item.id === itemId)) throw new Error(`Block not found: ${itemId}`)
+    return items.filter((item) => item.id !== itemId)
   })
 }
 
@@ -402,7 +453,8 @@ function parseCard(raw: unknown, columnIds: Set<string>): KanbanCard | null {
     commits: parseCardCommits(record['commits']),
     qa: parseCardQa(record['qa']),
     checklist: parseCardChecklist(record['checklist']),
-    blocks: parseCardBlocks(record['blocks'])
+    blocks: parseCardBlocks(record['blocks']),
+    blockedBy: parseCardBlocks(record['blockedBy'])
   }
 }
 
