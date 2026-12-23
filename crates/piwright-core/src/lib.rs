@@ -8,6 +8,7 @@ pub mod db;
 pub mod deploy;
 pub(crate) mod extensions;
 pub mod files;
+pub mod host_dirs;
 pub mod notify;
 pub mod provider_extensions;
 pub mod git;

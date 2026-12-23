@@ -1266,3 +1266,117 @@ async fn app_update_status_dismissed_version_stays_idle() {
     std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+async fn invoke_args(socket: &mut Socket, id: u64, channel: &str, args: Value) -> Value {
+    send_invoke_args(socket, id, channel, args).await;
+    loop {
+        let frame = next_frame(socket).await;
+        if frame["t"] == json!("result") && frame["id"] == json!(id) {
+            return frame;
+        }
+    }
+}
+
+#[tokio::test]
+async fn fs_list_dir_returns_sorted_dirs_with_parent() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("fs-list");
+    std::fs::create_dir_all(dir.join("a-dir")).unwrap();
+    std::fs::create_dir_all(dir.join("b-dir")).unwrap();
+    std::fs::create_dir_all(dir.join("nested").join("deep")).unwrap();
+    std::fs::write(dir.join("file.txt"), b"x").unwrap();
+    std::fs::create_dir_all(dir.join("dir2")).unwrap();
+    std::fs::create_dir_all(dir.join("dir10")).unwrap();
+    let user = fresh_dir("fs-list-user");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let path = dir.to_string_lossy().into_owned();
+    let result = invoke_args(&mut socket, 1, "fs:list-dir", json!([path])).await;
+    let value = &result["value"];
+    assert_eq!(value["ok"], json!(true));
+    assert_eq!(value["error"], Value::Null);
+    assert_eq!(value["dirs"], json!(["a-dir", "b-dir", "dir2", "dir10", "nested"]));
+    assert_eq!(value["path"], json!(dir.to_string_lossy()));
+    assert_eq!(value["parent"], json!(dir.parent().unwrap().to_string_lossy()));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&user).ok();
+}
+
+#[tokio::test]
+async fn fs_list_dir_rejects_relative_and_missing() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let user = fresh_dir("fs-rel-user");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let relative = invoke_args(&mut socket, 1, "fs:list-dir", json!(["some/relative/path"])).await;
+    assert_eq!(relative["value"]["ok"], json!(false));
+    let error = relative["value"]["error"].as_str().unwrap_or("").to_ascii_lowercase();
+    assert!(error.contains("absolute"), "{error}");
+    let missing_path = user.join("no-such-dir-xyz");
+    let missing = invoke_args(
+        &mut socket,
+        2,
+        "fs:list-dir",
+        json!([missing_path.to_string_lossy()]),
+    )
+    .await;
+    assert_eq!(missing["value"]["ok"], json!(false));
+    assert!(missing["value"]["error"].as_str().is_some_and(|e| !e.is_empty()));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&user).ok();
+}
+
+#[tokio::test]
+async fn fs_list_dir_empty_arg_browses_home() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let user = fresh_dir("fs-home-user");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+        .expect("home");
+    for (id, args) in [(1u64, json!([""])), (2u64, json!([]))] {
+        let result = invoke_args(&mut socket, id, "fs:list-dir", args).await;
+        assert_eq!(result["value"]["ok"], json!(true), "{result:?}");
+        let path = result["value"]["path"].as_str().expect("path");
+        assert!(!path.is_empty());
+        assert!(std::path::Path::new(path).is_absolute());
+        assert_eq!(path, home.to_string_lossy());
+    }
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&user).ok();
+}
+
+#[tokio::test]
+async fn fs_list_dir_trailing_separators_and_dot() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("fs-trail");
+    std::fs::create_dir_all(dir.join("child")).unwrap();
+    let user = fresh_dir("fs-trail-user");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let sep = std::path::MAIN_SEPARATOR;
+    let input = format!("{}{}{}{}", dir.display(), sep, ".", sep);
+    let result = invoke_args(&mut socket, 1, "fs:list-dir", json!([input])).await;
+    assert_eq!(result["value"]["ok"], json!(true), "{result:?}");
+    let path = result["value"]["path"].as_str().expect("path");
+    assert!(!path.ends_with('/') && !path.ends_with('\\'), "{path}");
+    assert_eq!(path, dir.to_string_lossy());
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&user).ok();
+}

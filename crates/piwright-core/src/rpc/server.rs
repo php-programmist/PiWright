@@ -696,7 +696,7 @@ fn reply(frame: &ClientFrame, shell: &ShellSlot, files: &FileHub, remote: &Remot
             remote.retry();
             value_result(frame.id, json!({ "ok": true }))
         }
-        "remote:share-session" => value_result(frame.id, json!({ "ok": true })),
+        "fs:list-dir" => crate::host_dirs::list_dir(frame.id, &frame.args),
         SSH_SET_SECRET_CHANNEL => ssh_set_secret(frame.id, &frame.args),
         SSH_SECRET_STATUS_CHANNEL => ssh_secret_status(frame.id, &frame.args),
         TELEGRAM_SET_TOKEN_CHANNEL => telegram_set_token(frame.id, &frame.args),
