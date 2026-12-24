@@ -7,11 +7,13 @@ import type {
   RpcServerFrame,
   RpcTransport
 } from '../../../shared/rpc-transport'
-import { RPC_MAX_MESSAGE_BYTES } from '../../../shared/rpc-transport'
+import { RPC_MAX_MESSAGE_BYTES, RPC_RECONNECTED_CHANNEL } from '../../../shared/rpc-transport'
 import { TERM_INPUT_CHANNEL, TERM_RESIZE_CHANNEL } from '../../../shared/ipc-contracts'
 import { useErrorToastsStore } from '../stores/error-toasts'
 
 const TOAST_EXCLUDED_CHANNELS = new Set([TERM_INPUT_CHANNEL, TERM_RESIZE_CHANNEL])
+const PING_CHANNEL = 'ping'
+const CLOSED_ERROR = 'RPC connection is closed'
 
 /** Минимальный интерфейс сокета (структурно — браузерный WebSocket). */
 export interface WsLike {
@@ -30,6 +32,18 @@ export interface WsRpcConnection {
   close(): void
 }
 
+export interface WsRpcTimings {
+  heartbeatMs?: number
+  heartbeatTimeoutMs?: number
+  reconnectBaseMs?: number
+  reconnectMaxMs?: number
+}
+
+const DEFAULT_HEARTBEAT_MS = 15_000
+const DEFAULT_HEARTBEAT_TIMEOUT_MS = 5_000
+const DEFAULT_RECONNECT_BASE_MS = 1_000
+const DEFAULT_RECONNECT_MAX_MS = 15_000
+
 function parseFrame(text: unknown): RpcServerFrame | null {
   if (typeof text !== 'string') return null
   try {
@@ -44,73 +58,172 @@ function parseFrame(text: unknown): RpcServerFrame | null {
 
 export function connectWsRpc(
   url: string,
-  createSocket: (url: string) => WsLike = (u) => new WebSocket(u) as unknown as WsLike
+  createSocket: (url: string) => WsLike = (u) => new WebSocket(u) as unknown as WsLike,
+  timings: WsRpcTimings = {}
 ): Promise<WsRpcConnection> {
+  const heartbeatMs = timings.heartbeatMs ?? DEFAULT_HEARTBEAT_MS
+  const heartbeatTimeoutMs = timings.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS
+  const reconnectBaseMs = timings.reconnectBaseMs ?? DEFAULT_RECONNECT_BASE_MS
+  const reconnectMaxMs = timings.reconnectMaxMs ?? DEFAULT_RECONNECT_MAX_MS
+
   return new Promise((resolve, reject) => {
-    let socket: WsLike
-    try {
-      socket = createSocket(url)
-    } catch (err) {
-      reject(err instanceof Error ? err : new Error(String(err)))
-      return
-    }
     const pending = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void; channel: string }>()
     const subscribers = new Map<string, Set<(value: unknown) => void>>()
+    const encoder = new TextEncoder()
+    let socket: WsLike | null = null
+    let connection: WsRpcConnection | null = null
     let nextId = 1
     let settled = false
-    let closed = false
-    const encoder = new TextEncoder()
+    let ready = false
+    let closedByUser = false
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null
+    let heartbeatTimeoutTimer: ReturnType<typeof setTimeout> | null = null
+    let pingId: number | null = null
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+    let reconnectAttempt = 0
+
+    const detach = (sock: WsLike | null): void => {
+      if (sock === null) return
+      sock.onopen = null
+      sock.onmessage = null
+      sock.onclose = null
+      sock.onerror = null
+    }
 
     const fail = (err: Error): void => {
       if (settled) return
       settled = true
-      cleanup()
+      detach(socket)
+      socket = null
       reject(err)
     }
 
-    const drop = (): void => {
-      if (!settled) {
-        fail(new Error('WebSocket closed before hello'))
-        return
+    const emit = (channel: string, value: unknown): void => {
+      const set = subscribers.get(channel)
+      if (set === undefined) return
+      for (const cb of set) cb(value)
+    }
+
+    const stopHeartbeat = (): void => {
+      if (heartbeatTimer !== null) {
+        clearInterval(heartbeatTimer)
+        heartbeatTimer = null
       }
-      closed = true
-      const err = new Error('RPC connection is closed')
+      if (heartbeatTimeoutTimer !== null) {
+        clearTimeout(heartbeatTimeoutTimer)
+        heartbeatTimeoutTimer = null
+      }
+      pingId = null
+    }
+
+    const sendPing = (): void => {
+      const sock = socket
+      if (!ready || pingId !== null || sock === null) return
+      const id = nextId++
+      pingId = id
+      pending.set(id, {
+        resolve: () => {
+          pingId = null
+          if (heartbeatTimeoutTimer !== null) {
+            clearTimeout(heartbeatTimeoutTimer)
+            heartbeatTimeoutTimer = null
+          }
+        },
+        reject: () => {},
+        channel: PING_CHANNEL
+      })
+      heartbeatTimeoutTimer = setTimeout(() => {
+        heartbeatTimeoutTimer = null
+        pingId = null
+        handleDeath()
+      }, heartbeatTimeoutMs)
+      try {
+        sock.send(JSON.stringify({ t: 'invoke', id, channel: PING_CHANNEL, args: [] } as RpcClientFrame))
+      } catch {
+        handleDeath()
+      }
+    }
+
+    const startHeartbeat = (): void => {
+      stopHeartbeat()
+      heartbeatTimer = setInterval(sendPing, heartbeatMs)
+    }
+
+    const scheduleReconnect = (): void => {
+      if (closedByUser || reconnectTimer !== null) return
+      const delay = Math.min(reconnectBaseMs * 2 ** reconnectAttempt, reconnectMaxMs)
+      reconnectAttempt += 1
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null
+        openSocket(false)
+      }, delay)
+    }
+
+    const handleDeath = (): void => {
+      if (closedByUser) return
+      ready = false
+      stopHeartbeat()
+      const dead = socket
+      socket = null
+      detach(dead)
+      if (dead !== null) {
+        try {
+          dead.close()
+        } catch {
+          // сокет уже мёртв
+        }
+      }
+      const err = new Error(CLOSED_ERROR)
+      for (const entry of pending.values()) entry.reject(err)
+      pending.clear()
+      scheduleReconnect()
+    }
+
+    const close = (): void => {
+      closedByUser = true
+      ready = false
+      stopHeartbeat()
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer)
+        reconnectTimer = null
+      }
+      const sock = socket
+      socket = null
+      detach(sock)
+      if (sock !== null) {
+        try {
+          sock.close()
+        } catch {
+          // сокет уже мёртв
+        }
+      }
+      const err = new Error(CLOSED_ERROR)
       for (const entry of pending.values()) entry.reject(err)
       pending.clear()
     }
 
-    function cleanup(): void {
-      socket.onopen = null
-      socket.onmessage = null
-      socket.onclose = null
-      socket.onerror = null
-    }
-
-    socket.onclose = () => drop()
-    socket.onerror = () => {
-      if (!settled) fail(new Error('WebSocket error'))
-    }
-    socket.onmessage = (event) => {
-      const frame = parseFrame(event.data)
+    const onFrame = (sock: WsLike, data: unknown): void => {
+      const frame = parseFrame(data)
       if (frame === null) return
-      if (!settled) {
-        if (frame.t !== 'hello') return
-        settled = true
-        resolve({
-          platform: frame.platform,
-          version: frame.version,
-          close: () => {
-            closed = true
-            try {
-              socket.close()
-            } catch {
-              // сокет уже мёртв
-            }
-          },
-          transport
-        })
+      if (frame.t === 'hello') {
+        if (socket !== sock || ready) return
+        ready = true
+        reconnectAttempt = 0
+        startHeartbeat()
+        if (!settled) {
+          settled = true
+          connection = { transport, platform: frame.platform, version: frame.version, close }
+          resolve(connection)
+          return
+        }
+        if (connection !== null) {
+          connection.platform = frame.platform
+          connection.version = frame.version
+        }
+        emit(RPC_RECONNECTED_CHANNEL, null)
         return
       }
+      if (!settled) return
       if (frame.t === 'result') {
         const entry = pending.get(frame.id)
         if (entry === undefined) return
@@ -123,9 +236,7 @@ export function connectWsRpc(
         return
       }
       if (frame.t === 'event') {
-        const set = subscribers.get(frame.channel)
-        if (set === undefined) return
-        for (const cb of set) cb(frame.value)
+        emit(frame.channel, frame.value)
         return
       }
       if (frame.t === 'error') {
@@ -134,11 +245,34 @@ export function connectWsRpc(
       }
     }
 
+    const openSocket = (isInitial: boolean): void => {
+      let sock: WsLike
+      try {
+        sock = createSocket(url)
+      } catch (err) {
+        const error = err instanceof Error ? err : new Error(String(err))
+        if (isInitial) fail(error)
+        else scheduleReconnect()
+        return
+      }
+      socket = sock
+      sock.onclose = () => {
+        if (!settled) fail(new Error('WebSocket closed before hello'))
+        else handleDeath()
+      }
+      sock.onerror = () => {
+        if (!settled) fail(new Error('WebSocket error'))
+        else handleDeath()
+      }
+      sock.onmessage = (event) => onFrame(sock, event.data)
+    }
+
     const transport: RpcTransport = {
       invoke: (channel, ...args) =>
         new Promise((resolveInvoke, rejectInvoke) => {
-          if (closed) {
-            rejectInvoke(new Error('RPC connection is closed'))
+          const sock = socket
+          if (closedByUser || !ready || sock === null) {
+            rejectInvoke(new Error(CLOSED_ERROR))
             return
           }
           const id = nextId++
@@ -158,7 +292,7 @@ export function connectWsRpc(
           }
           pending.set(id, { resolve: resolveInvoke, reject: rejectInvoke, channel })
           try {
-            socket.send(text)
+            sock.send(text)
           } catch (err) {
             pending.delete(id)
             rejectInvoke(err instanceof Error ? err : new Error(String(err)))
@@ -176,5 +310,7 @@ export function connectWsRpc(
         }
       }
     }
+
+    openSocket(true)
   })
 }

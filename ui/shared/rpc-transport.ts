@@ -10,6 +10,9 @@ export interface RpcTransport {
 
 export type RpcPlatform = 'win32' | 'darwin' | 'linux'
 
+/** Синтетическое событие клиента: сокет переоткрыт после разрыва, подписки живы. */
+export const RPC_RECONNECTED_CHANNEL = 'rpc:reconnected'
+
 /** Лимит кадра запроса (обе стороны): вложения канбан/промптов уходят base64 (2 МиБ ws.ts мало).
  *  Клиент сверяет размер до отправки — превышение отклоняется ошибкой invoke, а не разрывом сокета. */
 export const RPC_MAX_MESSAGE_BYTES = 64 * 1024 * 1024

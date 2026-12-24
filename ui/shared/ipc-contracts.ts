@@ -1740,6 +1740,7 @@ export interface PiWrightApi {
   termResize(id: string, cols: number, rows: number): void
   onPiEvent(cb: (message: PiEventMessage) => void): () => void
   onPiStatus(cb: (status: PiStatus) => void): () => void
+  onRpcReconnected(cb: () => void): () => void
   onFilesChanged(cb: (message: FileChangedMessage) => void): () => void
   onDeployJournal(cb: (entry: DeployJournalEntry) => void): () => void
   onTermData(cb: (message: TermDataMessage) => void): () => void

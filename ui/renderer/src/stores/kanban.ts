@@ -52,12 +52,16 @@ export const useKanbanStore = create<KanbanState>((set, get) => ({
   refresh: async (project) => {
     if (projectKey(project) !== get().projectKey) return
     set({ loading: true })
-    const result = await window.piwright.kanbanBoards(project)
-    set((state) => ({
-      loading: false,
-      boards: result.ok ? result.boards : state.boards,
-      error: result.ok ? state.error : result.error
-    }))
+    try {
+      const result = await window.piwright.kanbanBoards(project)
+      set((state) => ({
+        loading: false,
+        boards: result.ok ? result.boards : state.boards,
+        error: result.ok ? state.error : result.error
+      }))
+    } catch (err) {
+      set({ loading: false, error: err instanceof Error ? err.message : String(err) })
+    }
   },
 
   create: async (project, name) => {

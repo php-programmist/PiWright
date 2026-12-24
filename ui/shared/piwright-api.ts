@@ -256,6 +256,7 @@ import type {
 } from './ipc-contracts'
 import type { DeployJournalEntry, FileChangedMessage, TermDataMessage, TermExitMessage } from './ipc-contracts'
 import type { RpcPlatform, RpcTransport } from './rpc-transport'
+import { RPC_RECONNECTED_CHANNEL } from './rpc-transport'
 
 function on<T>(transport: RpcTransport, channel: string): (cb: (value: T) => void) => () => void {
   return (cb) => transport.subscribe(channel, cb as (value: unknown) => void)
@@ -533,6 +534,7 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     statsQuery: (query: StatsQuery) => invoke(STATS_QUERY_CHANNEL, query),
     onScheduledChanged: (cb) => on<void>(transport, SCHEDULED_CHANGED_CHANNEL)(cb),
     onPiStatus: (cb) => on<PiStatus>(transport, PI_STATUS_CHANNEL)(cb),
+    onRpcReconnected: (cb) => on<void>(transport, RPC_RECONNECTED_CHANNEL)(cb),
     onFilesChanged: (cb) => on<FileChangedMessage>(transport, FILES_CHANGED_CHANNEL)(cb),
     onDeployJournal: (cb) => on<DeployJournalEntry>(transport, DEPLOY_JOURNAL_CHANNEL)(cb),
     onTermData: (cb) => on<TermDataMessage>(transport, TERM_DATA_CHANNEL)(cb),

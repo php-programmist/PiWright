@@ -502,6 +502,27 @@ export function App(): React.JSX.Element {
     void window.piwright.loopsSnapshot().then((loops) => {
       for (const { hostId, info } of loops) applyEvent({ hostId, event: { type: 'loop_state', info, previousHostId: null } })
     })
+    const offReconnect = window.piwright.onRpcReconnected(() => {
+      void load()
+      void window.piwright.getPendingDialogs().then((pending) => {
+        for (const p of pending) applyEvent({ hostId: p.hostId, event: { type: 'dialog_open', id: p.id, dialog: p.dialog } })
+      })
+      void window.piwright.loopsSnapshot().then((loops) => {
+        for (const { hostId, info } of loops) applyEvent({ hostId, event: { type: 'loop_state', info, previousHostId: null } })
+      })
+      void useScheduledStore.getState().refresh()
+      const st = useSessionsStore.getState()
+      const key = useTabsStore.getState().activeProjectKey
+      const project =
+        key === null
+          ? undefined
+          : (st.projects.find((p) => projectKey(p.project) === key)?.project ??
+            st.active.find((r) => parentTabKey(r.project) === key)?.project)
+      if (project !== undefined) {
+        void useKanbanStore.getState().refresh(project)
+        void useGitStore.getState().refreshStatus(project, true)
+      }
+    })
     return () => {
       offEvent()
       offStatus()
@@ -512,6 +533,7 @@ export function App(): React.JSX.Element {
       offMenuSettings()
       offMenuStats()
       offScheduled()
+      offReconnect()
     }
   }, [applyEvent, applyChatStatus, applySessionsStatus, load, t])
 

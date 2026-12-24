@@ -831,16 +831,23 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
     if (effective === undefined) addUserMessage(activeHostId, text)
     // Петля поднимается до отправки: prompt резолвится уже после agent_start первого хода,
     // и контроллер не увидел бы его начала — рабочий ход остался бы без отслеживания.
-    if (startingLoop) await window.piwright.loopStart(activeHostId, text, loopMax, loopExit.trim())
-    const result = await window.piwright.prompt(activeHostId, text, images, effective)
-    if (!result.ok && result.error !== null) {
-      // Очередное не попало ни в ленту, ни в очередь — возвращаем в поле ввода.
+    try {
+      if (startingLoop) await window.piwright.loopStart(activeHostId, text, loopMax, loopExit.trim())
+      const result = await window.piwright.prompt(activeHostId, text, images, effective)
+      if (!result.ok && result.error !== null) {
+        // Очередное не попало ни в ленту, ни в очередь — возвращаем в поле ввода.
+        if (effective !== undefined) setInput((v) => (v.length > 0 ? `${text}\n\n${v}` : text))
+        applyEvent({ hostId: activeHostId, event: { type: 'turn_error', message: result.error } })
+      }
+      if (!result.ok && startingLoop) void window.piwright.loopStop(activeHostId)
+      // Галка «Петля» + обычная отправка (не steer/followUp) — старт петли с этим промптом.
+      if (result.ok && startingLoop) setLoopEnabled(activeHostId, false)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
       if (effective !== undefined) setInput((v) => (v.length > 0 ? `${text}\n\n${v}` : text))
-      applyEvent({ hostId: activeHostId, event: { type: 'turn_error', message: result.error } })
+      applyEvent({ hostId: activeHostId, event: { type: 'turn_error', message } })
+      if (startingLoop) void window.piwright.loopStop(activeHostId)
     }
-    if (!result.ok && startingLoop) void window.piwright.loopStop(activeHostId)
-    // Галка «Петля» + обычная отправка (не steer/followUp) — старт петли с этим промптом.
-    if (result.ok && startingLoop) setLoopEnabled(activeHostId, false)
   }
 
   const submitHandoff = (sel: HandoffSubmit): void => {
@@ -854,11 +861,16 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
     })
     const effective = streaming ? sel.behavior : undefined
     if (effective === undefined) addUserMessage(activeHostId, text)
-    void window.piwright.prompt(activeHostId, text, [], effective).then((result) => {
-      if (!result.ok && result.error !== null) {
-        applyEvent({ hostId: activeHostId, event: { type: 'turn_error', message: result.error } })
-      }
-    })
+    void window.piwright
+      .prompt(activeHostId, text, [], effective)
+      .then((result) => {
+        if (!result.ok && result.error !== null) {
+          applyEvent({ hostId: activeHostId, event: { type: 'turn_error', message: result.error } })
+        }
+      })
+      .catch((err: unknown) => {
+        applyEvent({ hostId: activeHostId, event: { type: 'turn_error', message: err instanceof Error ? err.message : String(err) } })
+      })
   }
 
   const restoreCleared = (cleared?: QueueTexts): void => {
