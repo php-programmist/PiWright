@@ -728,6 +728,7 @@ export interface GitConflictStateResult extends GitOpResult {
 export interface FileEntry {
   name: string
   kind: 'dir' | 'file'
+  ignored: boolean
 }
 
 export interface FileListResult {

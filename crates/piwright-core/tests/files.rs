@@ -274,10 +274,58 @@ async fn path_escape_rejected_and_list_ordering() {
     assert_eq!(
         entries,
         vec![
-            json!({ "name": "sub", "kind": "dir" }),
-            json!({ "name": ".env", "kind": "file" }),
-            json!({ "name": "z.txt", "kind": "file" }),
+            json!({ "name": "sub", "kind": "dir", "ignored": false }),
+            json!({ "name": ".env", "kind": "file", "ignored": false }),
+            json!({ "name": "z.txt", "kind": "file", "ignored": false }),
         ]
+    );
+    drop_server(server).await;
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) {
+    let status = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .status()
+        .expect("git");
+    assert!(status.success(), "git {args:?} failed");
+}
+
+#[tokio::test]
+async fn list_marks_git_ignored_entries() {
+    let dir = fresh_dir("ignored");
+    git(&dir, &["init", "-q"]);
+    git(&dir, &["config", "core.autocrlf", "false"]);
+    std::fs::write(dir.join(".gitignore"), "ignored.txt\nignored-dir/\ntracked.txt\n").expect("gitignore");
+    std::fs::create_dir_all(dir.join("ignored-dir")).expect("ignored-dir");
+    std::fs::write(dir.join("ignored.txt"), b"i").expect("ignored");
+    std::fs::write(dir.join("ignored-dir").join("inner.txt"), b"i").expect("inner");
+    std::fs::write(dir.join("tracked.txt"), b"t").expect("tracked");
+    std::fs::write(dir.join("normal.txt"), b"n").expect("normal");
+    git(&dir, &["add", "-f", "tracked.txt"]);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let listed = invoke(&mut socket, 1, "files:list", json!([project(&dir), ""])).await;
+    assert_eq!(listed["ok"], json!(true));
+    let entries = listed["entries"].as_array().expect("entries").clone();
+    let ignored_of = |name: &str| {
+        entries
+            .iter()
+            .find(|entry| entry["name"] == json!(name))
+            .unwrap_or_else(|| panic!("missing entry {name}"))["ignored"]
+            .as_bool()
+            .expect("ignored bool")
+    };
+    assert!(ignored_of("ignored.txt"));
+    assert!(ignored_of("ignored-dir"));
+    assert!(!ignored_of("tracked.txt"));
+    assert!(!ignored_of("normal.txt"));
+    let nested = invoke(&mut socket, 2, "files:list", json!([project(&dir), "ignored-dir"])).await;
+    assert_eq!(
+        nested["entries"],
+        json!([{ "name": "inner.txt", "kind": "file", "ignored": true }])
     );
     drop_server(server).await;
     std::fs::remove_dir_all(&dir).ok();

@@ -38,7 +38,6 @@ const OUTSIDE_PROJECT: &str = "Path is outside the project";
 
 pub fn invoke(channel: &str, id: u64, args: &[Value], hub: &FileHub) -> Option<ServerFrame> {
     match channel {
-        "files:list" => Some(list(id, args)),
         "files:search" => Some(search(id, args)),
         "files:content-search" => Some(content_search::invoke(id, args)),
         "files:read" => Some(read(id, args)),
@@ -107,7 +106,47 @@ fn resolve_inside(root: &str, rel: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn list(id: u64, args: &[Value]) -> ServerFrame {
+pub(crate) async fn ignored_names(args: &[Value], rel: &str, items: &[(String, bool)]) -> HashSet<String> {
+    let project = match crate::git::exec::project_of(args) {
+        Some(project) => project,
+        None => return HashSet::new(),
+    };
+    if items.is_empty() {
+        return HashSet::new();
+    }
+    let mut payload = String::new();
+    for (name, _) in items {
+        if rel.is_empty() {
+            payload.push_str(name);
+        } else {
+            payload.push_str(&format!("{rel}/{name}"));
+        }
+        payload.push('\0');
+    }
+    let result = crate::git::exec::run_git_stdin(
+        &project,
+        &["check-ignore", "--stdin", "-z"],
+        crate::git::exec::GIT_TIMEOUT,
+        Some(Path::new(&project.dir)),
+        payload.as_bytes(),
+    )
+    .await;
+    if result.code != 0 {
+        return HashSet::new();
+    }
+    let prefix = format!("{rel}/");
+    result
+        .stdout
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(|path| {
+            let path = if rel.is_empty() { path } else { path.strip_prefix(&prefix).unwrap_or(path) };
+            path.to_string()
+        })
+        .collect()
+}
+
+pub async fn list_async(id: u64, args: &[Value]) -> ServerFrame {
     if kind_of(args).is_none() {
         return body_result(id, json!({ "ok": false, "error": "Invalid request", "entries": [] }));
     }
@@ -143,9 +182,16 @@ fn list(id: u64, args: &[Value]) -> ServerFrame {
         (false, true) => Ordering::Greater,
         _ => a.0.cmp(&b.0),
     });
+    let ignored = ignored_names(args, rel, &items).await;
     let entries: Vec<Value> = items
         .into_iter()
-        .map(|(name, is_dir)| json!({ "name": name, "kind": if is_dir { "dir" } else { "file" } }))
+        .map(|(name, is_dir)| {
+            json!({
+                "name": name,
+                "kind": if is_dir { "dir" } else { "file" },
+                "ignored": ignored.contains(&name),
+            })
+        })
         .collect();
     body_result(id, json!({ "ok": true, "error": null, "entries": entries }))
 }

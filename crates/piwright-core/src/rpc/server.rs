@@ -351,6 +351,12 @@ async fn invoke_frame(
         if let Some(response) = files::invoke_ssh(&frame.channel, frame.id, &frame.args, &files).await {
             return response;
         }
+        if frame.channel == "files:list" {
+            if frame.t != "invoke" {
+                return ServerFrame::Error { error: MALFORMED.to_string() };
+            }
+            return files::list_async(frame.id, &frame.args).await;
+        }
         if frame.channel == "files:write" || frame.channel == "files:delete" {
             let response = reply(&frame, &shell, &files, &remote);
             if files_change_ok(&response) {

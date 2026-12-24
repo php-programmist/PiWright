@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::deploy::{lookup_server, resolve_auth};
@@ -258,6 +259,16 @@ pub async fn run_git(
     run_program(project, "git", args, timeout, cwd, env).await
 }
 
+pub async fn run_git_stdin(
+    project: &Project,
+    args: &[&str],
+    timeout: Duration,
+    cwd: Option<&Path>,
+    stdin: &[u8],
+) -> ExecResult {
+    run_program_stdin(project, "git", args, timeout, cwd, &[], stdin).await
+}
+
 pub async fn run_ssh_command(project: &Project, command: &str, stdin: &[u8], timeout: Duration) -> ExecResult {
     match tokio::time::timeout(timeout, ssh_run(project.server_id.as_deref(), command, stdin)).await {
         Ok(Ok(result)) => result,
@@ -282,10 +293,22 @@ pub(crate) async fn run_program(
     cwd: Option<&Path>,
     env: &[(&str, &str)],
 ) -> ExecResult {
+    run_program_stdin(project, program, args, timeout, cwd, env, &[]).await
+}
+
+async fn run_program_stdin(
+    project: &Project,
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    cwd: Option<&Path>,
+    env: &[(&str, &str)],
+    stdin: &[u8],
+) -> ExecResult {
     match project.kind.as_str() {
-        "wsl" => run_wsl(project, program, args, timeout, cwd, env).await,
-        "ssh" => run_ssh(project, program, args, timeout, cwd, env).await,
-        _ => run_native(program, args, timeout, cwd, env).await,
+        "wsl" => run_wsl(project, program, args, timeout, cwd, env, stdin).await,
+        "ssh" => run_ssh(project, program, args, timeout, cwd, env, stdin).await,
+        _ => run_native(program, args, timeout, cwd, env, stdin).await,
     }
 }
 
@@ -295,12 +318,13 @@ async fn run_native(
     timeout: Duration,
     cwd: Option<&Path>,
     env: &[(&str, &str)],
+    stdin: &[u8],
 ) -> ExecResult {
     let mut cmd = Command::new(program);
     hide_console(&mut cmd);
     cmd.args(args)
         .kill_on_drop(true)
-        .stdin(Stdio::null())
+        .stdin(if stdin.is_empty() { Stdio::null() } else { Stdio::piped() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("GIT_TERMINAL_PROMPT", "0");
@@ -311,7 +335,7 @@ async fn run_native(
         cmd.env(key, value);
     }
     match cmd.spawn() {
-        Ok(child) => wait_child(child, args, timeout).await,
+        Ok(child) => wait_child(child, args, timeout, stdin).await,
         Err(error) => ExecResult {
             code: -1,
             stdout: String::new(),
@@ -327,6 +351,7 @@ async fn run_wsl(
     timeout: Duration,
     cwd: Option<&Path>,
     env: &[(&str, &str)],
+    stdin: &[u8],
 ) -> ExecResult {
     let distro = match wsl_distro() {
         Some(distro) => distro,
@@ -353,11 +378,11 @@ async fn run_wsl(
     hide_console(&mut cmd);
     cmd.args(&spawn_args)
         .kill_on_drop(true)
-        .stdin(Stdio::null())
+        .stdin(if stdin.is_empty() { Stdio::null() } else { Stdio::piped() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     match cmd.spawn() {
-        Ok(child) => wait_child(child, args, timeout).await,
+        Ok(child) => wait_child(child, args, timeout, stdin).await,
         Err(error) => ExecResult {
             code: -1,
             stdout: String::new(),
@@ -366,8 +391,16 @@ async fn run_wsl(
     }
 }
 
-async fn wait_child(child: tokio::process::Child, args: &[&str], timeout: Duration) -> ExecResult {
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+async fn wait_child(mut child: tokio::process::Child, args: &[&str], timeout: Duration, stdin: &[u8]) -> ExecResult {
+    let run = async {
+        if !stdin.is_empty() {
+            if let Some(mut pipe) = child.stdin.take() {
+                let _ = pipe.write_all(stdin).await;
+            }
+        }
+        child.wait_with_output().await
+    };
+    match tokio::time::timeout(timeout, run).await {
         Ok(Ok(output)) => ExecResult {
             code: output.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -397,12 +430,13 @@ pub(crate) async fn run_ssh(
     timeout: Duration,
     cwd: Option<&Path>,
     env: &[(&str, &str)],
+    stdin: &[u8],
 ) -> ExecResult {
     let request = SshExecRequest {
         cwd: ssh_posix(cwd.map(|path| path.to_string_lossy().into_owned()).as_deref().unwrap_or(&project.dir)),
         argv: std::iter::once(program.to_string()).chain(args.iter().map(|arg| arg.to_string())).collect(),
         env: env.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect(),
-        stdin: Vec::new(),
+        stdin: stdin.to_vec(),
     };
     let outcome = async {
         if let Some(hook) = ssh_exec_override() {

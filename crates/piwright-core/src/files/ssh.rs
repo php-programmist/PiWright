@@ -161,9 +161,16 @@ async fn list(id: u64, args: &[Value], hub: &FileHub, server_id: String) -> Serv
         (false, true) => Ordering::Greater,
         _ => a.0.cmp(&b.0),
     });
+    let ignored = super::ignored_names(args, rel, &items).await;
     let entries: Vec<Value> = items
         .into_iter()
-        .map(|(name, is_dir)| json!({ "name": name, "kind": if is_dir { "dir" } else { "file" } }))
+        .map(|(name, is_dir)| {
+            json!({
+                "name": name,
+                "kind": if is_dir { "dir" } else { "file" },
+                "ignored": ignored.contains(&name),
+            })
+        })
         .collect();
     body_result(id, json!({ "ok": true, "error": null, "entries": entries }))
 }

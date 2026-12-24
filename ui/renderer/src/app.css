@@ -4409,6 +4409,10 @@ pre.code-block {
   color: var(--red);
 }
 
+.tree-name.ignored {
+  color: var(--faint);
+}
+
 .git-commit {
   margin-top: auto;
   padding: 8px 10px;

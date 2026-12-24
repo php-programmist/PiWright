@@ -187,7 +187,7 @@ pub async fn run(project: &Project, repo: Option<&str>, args: &[String], timeout
     }
     if project.kind == "ssh" {
         let owned: Vec<&str> = args.iter().map(String::as_str).collect();
-        return run_ssh(project, "glab", &owned, timeout, Some(&cwd), &[]).await;
+        return run_ssh(project, "glab", &owned, timeout, Some(&cwd), &[], &[]).await;
     }
     spawn_and_wait(project, args, &cwd, timeout).await
 }

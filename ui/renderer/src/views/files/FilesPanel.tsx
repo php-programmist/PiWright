@@ -67,16 +67,16 @@ function TreeLevel({ project, dir, depth, onMenu }: { project: ProjectEntry; dir
     <>
       {listing.entries.map((entry) =>
         entry.kind === 'dir' ? (
-          <DirRow key={entry.name} project={project} parentDir={dir} name={entry.name} depth={depth} onMenu={onMenu} />
+          <DirRow key={entry.name} project={project} parentDir={dir} name={entry.name} ignored={entry.ignored} depth={depth} onMenu={onMenu} />
         ) : (
-          <FileRow key={entry.name} project={project} dir={dir} name={entry.name} depth={depth} onMenu={onMenu} />
+          <FileRow key={entry.name} project={project} dir={dir} name={entry.name} ignored={entry.ignored} depth={depth} onMenu={onMenu} />
         )
       )}
     </>
   )
 }
 
-function DirRow({ project, parentDir, name, depth, onMenu }: { project: ProjectEntry; parentDir: string; name: string; depth: number; onMenu: (path: string, kind: EntryKind, x: number, y: number) => void }): React.JSX.Element {
+function DirRow({ project, parentDir, name, ignored, depth, onMenu }: { project: ProjectEntry; parentDir: string; name: string; ignored: boolean; depth: number; onMenu: (path: string, kind: EntryKind, x: number, y: number) => void }): React.JSX.Element {
   const t = useT()
   const path = parentDir === '' ? name : `${parentDir}/${name}`
   const expanded = useFilesStore((s) => s.expanded[path] ?? false)
@@ -131,14 +131,14 @@ function DirRow({ project, parentDir, name, depth, onMenu }: { project: ProjectE
         }}
       >
         <span className="tree-caret">{expanded ? '▾' : '▸'}</span>
-        <span className="tree-name">{name}</span>
+        <span className={`tree-name${ignored ? ' ignored' : ''}`}>{name}</span>
       </div>
       {expanded && <TreeLevel project={project} dir={path} depth={depth + 1} onMenu={onMenu} />}
     </>
   )
 }
 
-function FileRow({ project, dir, name, depth, onMenu }: { project: ProjectEntry; dir: string; name: string; depth: number; onMenu: (path: string, kind: EntryKind, x: number, y: number) => void }): React.JSX.Element {
+function FileRow({ project, dir, name, ignored, depth, onMenu }: { project: ProjectEntry; dir: string; name: string; ignored: boolean; depth: number; onMenu: (path: string, kind: EntryKind, x: number, y: number) => void }): React.JSX.Element {
   const path = dir === '' ? name : `${dir}/${name}`
   const activePath = useTabsStore((s) => {
     const entry = s.activeProjectKey !== null ? s.byProject[s.activeProjectKey] : undefined
@@ -169,7 +169,7 @@ function FileRow({ project, dir, name, depth, onMenu }: { project: ProjectEntry;
         onMenu(path, 'file', e.clientX, e.clientY)
       }}
     >
-      <span className={`tree-name${statusClass === '' ? '' : ` ${statusClass}`}`}>{name}</span>
+      <span className={`tree-name${statusClass === '' ? '' : ` ${statusClass}`}${ignored ? ' ignored' : ''}`}>{name}</span>
     </div>
   )
 }
