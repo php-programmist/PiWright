@@ -5,6 +5,7 @@ import type { GitLabMrComment, GitLabMrDetail, GitLabMrDiffFile, GitLabMrViewRes
 import type { GitLabMrPipeline } from '../../../../shared/gitlab-lists'
 import { useT } from '../../lib/i18n'
 import { useGitStore } from '../../stores/git'
+import { refreshOpenGitLog } from '../../stores/refresh-open-git-log'
 import { useGitLabTabLoadStore } from '../../stores/gitlab-tab-load'
 import { openMrFileDiff } from '../../stores/mr-diff'
 import { projectKey, useSessionsStore } from '../../stores/sessions'
@@ -273,6 +274,7 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
     const stdout = result.stdout.trim()
     setNotice({ scope, text: stdout.length > 0 ? stdout : t('Checked out') })
     await syncGitBranch()
+    refreshOpenGitLog(tab.project, tab.repo ?? '')
   }
 
   const runDiff = async (): Promise<void> => {

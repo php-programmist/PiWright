@@ -10,6 +10,7 @@ import type {
 import { setProjectGitRepo } from '../../../shared/git-repos'
 import { parseCheckoutBlockedFiles } from '../../../shared/checkout-problem'
 import { confirmDialog } from '../lib/confirm'
+import { refreshOpenGitLog } from './refresh-open-git-log'
 import { projectKey, useSessionsStore } from './sessions'
 
 /** Диалог «Git Checkout Problem»: чекаут name заблокирован локальными изменениями файлов. */
@@ -336,6 +337,7 @@ export const useGitStore = create<GitState>((set, get) => {
       const stillThere = status.ok && status.status !== null && status.status.entries.some((e) => e.path === get().selectedPath)
       set({ busy: false, message: '', amend: false, status: status.ok ? status.status : get().status })
       if (!stillThere) get().closeFile()
+      refreshOpenGitLog(project, repo ?? '')
     } else {
       set({ busy: false, error: result.error })
     }
@@ -391,27 +393,33 @@ export const useGitStore = create<GitState>((set, get) => {
       pushDialog: result.ok || !stillOpen ? null : get().pushDialog
     })
     if (result.ok && sameProject) await get().refresh(dialog.project)
+    if (result.ok) refreshOpenGitLog(dialog.project, dialog.repo)
   },
 
   pullBranch: async (project, branch, mode) => {
     set({ busy: true, error: null })
-    const result = await window.piwright.gitPullBranch(project, branch, mode, get().repo.length > 0 ? get().repo : undefined)
+    const repoRel = get().repo
+    const result = await window.piwright.gitPullBranch(project, branch, mode, repoRel.length > 0 ? repoRel : undefined)
     set({ busy: false, error: result.ok ? null : result.error })
     if (result.ok) await get().refresh(project)
     else await afterOpFailure(project)
+    refreshOpenGitLog(project, repoRel)
   },
 
   rebase: async (project, onto) => {
     set({ busy: true, error: null })
-    const result = await window.piwright.gitRebase(project, onto, get().repo.length > 0 ? get().repo : undefined)
+    const repoRel = get().repo
+    const result = await window.piwright.gitRebase(project, onto, repoRel.length > 0 ? repoRel : undefined)
     set({ busy: false, error: result.ok ? null : result.error })
     if (result.ok) await get().refresh(project)
     else await afterOpFailure(project)
+    refreshOpenGitLog(project, repoRel)
   },
 
   checkoutRebase: async (project, branch, onto) => {
     set({ busy: true, error: null })
-    const repo = get().repo.length > 0 ? get().repo : undefined
+    const repoRel = get().repo
+    const repo = repoRel.length > 0 ? repoRel : undefined
     const result = await window.piwright.gitCheckoutRebase(project, branch, onto, repo)
     set({ busy: false, error: result.ok ? null : result.error })
     if (result.ok) {
@@ -424,6 +432,7 @@ export const useGitStore = create<GitState>((set, get) => {
         void confirmDialog({ message: result.error, okOnly: true })
       }
     }
+    refreshOpenGitLog(project, repoRel)
   },
 
   refreshConflict: async (project) => {
@@ -450,6 +459,7 @@ export const useGitStore = create<GitState>((set, get) => {
     set({ busy: false, error: result.ok ? null : result.error })
     await get().refresh(project)
     if (get().conflict === null) set({ conflictOpen: false })
+    refreshOpenGitLog(project)
   },
 
   abortConflict: async (project) => {
@@ -459,21 +469,24 @@ export const useGitStore = create<GitState>((set, get) => {
     if (result.ok) {
       set({ conflictOpen: false })
       await get().refresh(project)
+      refreshOpenGitLog(project)
     }
   },
 
   checkout: async (project, name, create, startPoint) => {
     set({ busy: true, error: null })
-    const repo = get().repo.length > 0 ? get().repo : undefined
+    const repoRel = get().repo
+    const repo = repoRel.length > 0 ? repoRel : undefined
     const result = await window.piwright.gitCheckout(project, name, create, startPoint, repo)
     if (!result.ok) {
       set({ busy: false })
-      reportCheckoutFailure(project, name, result.error, get().repo)
+      reportCheckoutFailure(project, name, result.error, repoRel)
       return
     }
     get().closeFile()
     await get().refresh(project)
     set({ busy: false })
+    refreshOpenGitLog(project, repoRel)
   },
 
   checkoutResolve: async (mode) => {
@@ -498,20 +511,29 @@ export const useGitStore = create<GitState>((set, get) => {
     get().closeFile()
     await get().refresh(problem.project)
     set({ busy: false })
+    refreshOpenGitLog(problem.project, problem.repo)
   },
 
   renameBranch: async (project, oldName, newName) => {
     set({ busy: true, error: null })
-    const result = await window.piwright.gitBranchRename(project, oldName, newName, get().repo.length > 0 ? get().repo : undefined)
+    const repoRel = get().repo
+    const result = await window.piwright.gitBranchRename(project, oldName, newName, repoRel.length > 0 ? repoRel : undefined)
     set({ busy: false, error: result.ok ? null : result.error })
-    if (result.ok) await get().refresh(project)
+    if (result.ok) {
+      await get().refresh(project)
+      refreshOpenGitLog(project, repoRel)
+    }
   },
 
   deleteBranch: async (project, name) => {
     set({ busy: true, error: null })
-    const result = await window.piwright.gitBranchDelete(project, name, get().repo.length > 0 ? get().repo : undefined)
+    const repoRel = get().repo
+    const result = await window.piwright.gitBranchDelete(project, name, repoRel.length > 0 ? repoRel : undefined)
     set({ busy: false, error: result.ok ? null : result.error })
-    if (result.ok) await get().refresh(project)
+    if (result.ok) {
+      await get().refresh(project)
+      refreshOpenGitLog(project, repoRel)
+    }
   },
 
   generate: async (project) => {

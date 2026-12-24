@@ -330,7 +330,6 @@ export function GitLogPanel(): React.JSX.Element {
     setMenu(null)
     setResetHash(null)
     await useGitStore.getState().checkout(project, name, false)
-    void useGitLogStore.getState().refresh(project)
   }
 
   const openMenu = (entry: GitLogEntry, x: number, y: number): void => {
