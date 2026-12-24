@@ -10,7 +10,6 @@ const LOCK_TIMEOUT_MS: u64 = 10_000;
 const LOCK_STALE_MS: u64 = 30_000;
 const RENAME_RETRY_MAX: usize = 20;
 const CAS_MAX_ATTEMPTS: usize = 10;
-const GITIGNORE_ENTRY: &str = ".piwright/kanban/attachments/";
 
 pub enum MutationOutcome {
     Changed(Board),
@@ -256,16 +255,6 @@ pub fn create_board_file(dir: &Path, board: &Board) -> Result<(), String> {
     })
 }
 
-pub fn ensure_gitignore(root: &Path) -> Result<(), String> {
-    let path = root.join(".gitignore");
-    let current = std::fs::read_to_string(&path).unwrap_or_default();
-    if current.lines().any(|line| line.trim() == GITIGNORE_ENTRY) {
-        return Ok(());
-    }
-    let prefix = if !current.is_empty() && !current.ends_with('\n') { "\n" } else { "" };
-    std::fs::write(&path, format!("{current}{prefix}{GITIGNORE_ENTRY}\n")).map_err(|error| error.to_string())
-}
-
 fn sanitize_attachment_name(name: &str) -> String {
     let cleaned: String = name
         .chars()
@@ -305,7 +294,6 @@ pub fn put_attachment(root: &Path, name: &str, base64: &str) -> Result<(String, 
         match std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(&candidate)) {
             Ok(mut handle) => {
                 std::io::Write::write_all(&mut handle, &data).map_err(|error| error.to_string())?;
-                ensure_gitignore(root)?;
                 let relative = format!("attachments/{candidate}");
                 return Ok((candidate, relative));
             }

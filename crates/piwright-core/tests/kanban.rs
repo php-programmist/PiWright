@@ -388,8 +388,7 @@ async fn attachment_put_and_get() {
     let path = put["path"].as_str().expect("path").to_string();
     assert_eq!(path, format!("attachments/{}", put["name"].as_str().expect("name")));
     assert!(boards_dir(&dir).join("attachments").join(put["name"].as_str().expect("name")).exists());
-    let gitignore = std::fs::read_to_string(dir.join(".gitignore")).expect("gitignore");
-    assert!(gitignore.contains(".piwright/kanban/attachments/"));
+    assert!(!dir.join(".gitignore").exists(), "put must not create .gitignore");
 
     let get = invoke(&mut socket, 2, "kanban:attachment-get", json!([project(&dir), path])).await;
     assert_eq!(get["ok"], json!(true));
