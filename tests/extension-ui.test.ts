@@ -173,8 +173,21 @@ describe('extension-ui fire-and-forget (setStatus/setWidget)', () => {
     expect(decodeExtensionUi('setWidget', obj(JSON.stringify({ widgetLines: ['x'] })))).toBeNull()
   })
 
+  it('notify decodes the message, strips ANSI and maps notifyType=error', () => {
+    expect(decodeExtensionUi('notify', obj(JSON.stringify({ message: '\u001b[2mwarm-dump\u001b[22m', notifyType: 'info' })))).toEqual({
+      kind: 'notify',
+      message: 'warm-dump',
+      isError: false
+    })
+    expect(decodeExtensionUi('notify', obj(JSON.stringify({ message: 'boom', notifyType: 'error' })))).toEqual({
+      kind: 'notify',
+      message: 'boom',
+      isError: true
+    })
+    expect(decodeExtensionUi('notify', obj(JSON.stringify({ notifyType: 'info' })))).toBeNull()
+  })
+
   it('unknown methods are not ours', () => {
-    expect(decodeExtensionUi('notify', obj(JSON.stringify({ message: 'hi' })))).toBeNull()
     expect(decodeExtensionUi('setTitle', obj(JSON.stringify({ title: 't' })))).toBeNull()
   })
 })

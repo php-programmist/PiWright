@@ -845,7 +845,7 @@ export class SessionHost {
     this.conn?.respondExtensionUi(id, { value: queue(project, this.title, payload.text) ?? 'queued' })
   }
 
-  /** Диалоги (confirm/select/input/editor) — в реестр и renderer; fire-and-forget методы — мимо.
+  /** Диалоги (confirm/select/input/editor) — в реестр и renderer; fire-and-forget методы — статус/виджет/строка ленты.
    *  input с префиксом GitLab — не диалог: ответ пишет GitLabService. */
   private handleDialogRequest(id: string, method: string, payload: Record<string, unknown>): void {
     if (method === 'input' && typeof payload['title'] === 'string' && decodeGitlabAgentTitle(payload['title']) !== undefined) {
@@ -861,7 +861,8 @@ export class SessionHost {
       const ui = decodeExtensionUi(method, payload)
       if (ui !== null) {
         if (ui.kind === 'status') this.emit({ type: 'extension_status', key: ui.key, text: ui.text })
-        else this.emit({ type: 'widget', key: ui.key, lines: ui.lines })
+        else if (ui.kind === 'widget') this.emit({ type: 'widget', key: ui.key, lines: ui.lines })
+        else this.emit({ type: 'notify', message: ui.message, isError: ui.isError })
       }
       return
     }

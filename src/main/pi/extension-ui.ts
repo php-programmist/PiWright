@@ -109,9 +109,14 @@ export function encodeDialogAnswer(answer: DialogAnswer): PiJsonObject {
   }
 }
 
-/** Fire-and-forget UI-методы расширений: статус-строки (LSP и др.) и виджеты (todo).
+/** Fire-and-forget UI-методы расширений: статус-строки (LSP и др.), виджеты (todo) и notify.
  *  Порт `ExtensionUi.kt` decode setStatus/setWidget. null — метод не наш. */
-export function decodeExtensionUi(method: string, payload: PiJsonObject): { kind: 'status'; key: string; text: string | null } | { kind: 'widget'; key: string; lines: string[] | null } | null {
+export function decodeExtensionUi(method: string, payload: PiJsonObject): { kind: 'status'; key: string; text: string | null } | { kind: 'widget'; key: string; lines: string[] | null } | { kind: 'notify'; message: string; isError: boolean } | null {
+  if (method === 'notify') {
+    const message = str(payload, 'message')
+    if (message === null) return null
+    return { kind: 'notify', message: stripAnsi(message), isError: payload['notifyType'] === 'error' }
+  }
   if (method === 'setStatus') {
     const key = str(payload, 'statusKey')
     if (key === null) return null

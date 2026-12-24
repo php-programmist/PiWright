@@ -321,7 +321,8 @@ it('resume from history keeps the persisted session name, not the first prompt',
     host.dispose()
   })
 
-  it('extension_ui_request dialogs open, first answer wins, fire-and-forget methods are ignored', async () => {    const child = new ScriptedChild((type) => {
+  it('extension_ui_request dialogs open, first answer wins, fire-and-forget methods do not open dialogs', async () => {
+    const child = new ScriptedChild((type) => {
       if (type === 'get_state') return handshakeData('C:\\proj\\.pi\\sessions\\a.jsonl')
       if (type === 'get_available_models') return { models: [] }
       if (type === 'get_commands') return { commands: [] }
@@ -345,6 +346,7 @@ it('resume from history keeps the persisted session name, not the first prompt',
     })
     expect(events.some((e) => e.type === 'dialog_open' && e.dialog.kind === 'confirm')).toBe(true)
     expect(events.some((e) => e.type === 'dialog_open' && e.dialog.kind === 'input')).toBe(false)
+    expect(events.some((e) => e.type === 'notify' && e.message === 'hi' && e.isError === false)).toBe(true)
     expect(host.getPendingDialogs()).toHaveLength(1)
 
     const first = host.respondDialog('u1', { kind: 'confirmed', confirmed: true })
