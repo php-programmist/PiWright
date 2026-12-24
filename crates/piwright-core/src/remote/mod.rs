@@ -102,6 +102,17 @@ impl RemoteHub {
         *self.root.lock().expect("static root") = root;
     }
 
+    pub fn port_busy(&self, port: u64) -> bool {
+        let ours = {
+            let snap = self.snap.lock().expect("remote snap");
+            snap.running && u64::from(snap.port) == port
+        };
+        if ours {
+            return false;
+        }
+        port_busy(port)
+    }
+
     pub fn status_value(&self) -> Value {
         let snap = self.snap.lock().expect("remote snap");
         let error = match &snap.error {
@@ -143,7 +154,7 @@ async fn run(
                 match cmd {
                     None => return,
                     Some(Cmd::Sync | Cmd::Retry) => {
-                        listener = apply(&auth, &snap).await;
+                        listener = apply(&auth, &snap, listener).await;
                         let failed = listener.is_none() && snap.lock().expect("remote snap").error.is_some();
                         let enabled = remote_prefs().0;
                         retry = failed && enabled;
@@ -161,7 +172,7 @@ async fn run(
                 }
             }
             _ = wait_retry(retry, backoff) => {
-                listener = apply(&auth, &snap).await;
+                listener = apply(&auth, &snap, listener).await;
                 if listener.is_some() {
                     retry = false;
                     backoff = Duration::from_secs(1);
@@ -195,7 +206,7 @@ async fn wait_retry(retry: bool, backoff: Duration) {
     }
 }
 
-async fn apply(auth: &Auth, snap: &Mutex<Snap>) -> Option<TcpListener> {
+async fn apply(auth: &Auth, snap: &Mutex<Snap>, listener: Option<TcpListener>) -> Option<TcpListener> {
     let (enabled, port, static_pin) = remote_prefs();
     if !enabled {
         auth.cookies.lock().expect("cookies").clear();
@@ -207,6 +218,17 @@ async fn apply(auth: &Auth, snap: &Mutex<Snap>) -> Option<TcpListener> {
         return None;
     }
     let pin = resolve_pin(auth, &static_pin);
+    if let Some(existing) = listener {
+        if existing.local_addr().map(|addr| addr.port()).ok() == Some(port) {
+            let mut snap = snap.lock().expect("remote snap");
+            snap.running = true;
+            snap.port = port;
+            snap.pin = pin;
+            snap.lan = lan_addresses();
+            snap.error = None;
+            return Some(existing);
+        }
+    }
     match TcpListener::bind(("0.0.0.0", port)).await {
         Ok(listener) => {
             let bound = listener.local_addr().map(|addr| addr.port()).unwrap_or(port);

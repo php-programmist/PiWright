@@ -564,6 +564,77 @@ async fn wait_remote(socket: &mut Socket, attempts: u32, want: impl Fn(&Value) -
 }
 
 #[tokio::test]
+async fn remote_check_port_reports_own_listener_free() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("check-port");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let port = free_port();
+    std::fs::write(
+        dir.join("settings.json"),
+        serde_json::to_string(&json!({ "notifications": notifications(true, port, "123456", "") })).unwrap(),
+    )
+    .unwrap();
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(server.client_url()).await.expect("rpc").0;
+    next_frame(&mut socket).await;
+    let running = wait_remote(&mut socket, 150, |v| v["running"] == json!(true)).await;
+    assert_eq!(running["running"], json!(true), "{running:?}");
+    let own = invoke(&mut socket, 1, "remote:check-port", json!([port])).await;
+    assert_eq!(own["value"], json!({ "busy": false }), "own listener must not count as busy");
+    let mut other = free_port();
+    while other == port {
+        other = free_port();
+    }
+    let holder = std::net::TcpListener::bind(("0.0.0.0", other)).expect("occupy");
+    let foreign = invoke(&mut socket, 2, "remote:check-port", json!([other])).await;
+    assert_eq!(foreign["value"], json!({ "busy": true }), "foreign listener must report busy");
+    drop(holder);
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn settings_save_keeps_remote_running_on_same_port() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("same-port");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let port = free_port();
+    let remote = notifications(true, port, "123456", "");
+    std::fs::write(
+        dir.join("settings.json"),
+        serde_json::to_string(&json!({ "notifications": remote })).unwrap(),
+    )
+    .unwrap();
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(server.client_url()).await.expect("rpc").0;
+    next_frame(&mut socket).await;
+    let running = wait_remote(&mut socket, 150, |v| v["running"] == json!(true)).await;
+    assert_eq!(running["running"], json!(true), "{running:?}");
+    invoke(
+        &mut socket,
+        1,
+        "settings:set",
+        json!([json!({ "notifications": remote, "theme": "dark" })]),
+    )
+    .await;
+    for id in 0..15u64 {
+        let status = invoke(&mut socket, id + 10, "remote:status", json!([])).await["value"].clone();
+        assert_eq!(status["running"], json!(true), "remote must stay up: {status:?}");
+        assert!(status["error"].is_null(), "remote must not report a bind error: {status:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let page = http(
+        port,
+        &format!("GET /login HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(page.contains("<form"), "port must stay reachable: {page:?}");
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
 async fn remote_retries_busy_port_and_binds_after_release() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let dir = fresh_dir("retry-bind");

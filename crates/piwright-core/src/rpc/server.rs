@@ -894,7 +894,7 @@ fn reply(frame: &ClientFrame, shell: &ShellSlot, files: &FileHub, remote: &Remot
         "remote:status" => value_result(frame.id, remote.status_value()),
         "remote:check-port" => value_result(
             frame.id,
-            json!({ "busy": remote::port_busy(frame.args.first().and_then(Value::as_u64).unwrap_or(0)) }),
+            json!({ "busy": remote.port_busy(frame.args.first().and_then(Value::as_u64).unwrap_or(0)) }),
         ),
         "remote:retry" => {
             remote.retry();
