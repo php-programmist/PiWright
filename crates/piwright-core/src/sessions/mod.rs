@@ -1127,10 +1127,19 @@ impl SessionHub {
             self.sessions.clone(),
             self.plan_tx.clone(),
         ));
+        let seed_model: Option<String> = match extra.model {
+            Some(model) => Some(model.to_string()),
+            None if replay => None,
+            None => settings::get()
+                .get("lastModel")
+                .and_then(Value::as_str)
+                .filter(|model| !model.is_empty())
+                .map(str::to_string),
+        };
         let thinking = match extra.thinking {
             Some(level) => Some(level.to_string()),
             None if replay => None,
-            None => thinking_seed(),
+            None => thinking_seed(seed_model.as_deref().unwrap_or("")),
         };
         let startup = async {
             if let Some(parent) = extra.parent_session {
@@ -1144,6 +1153,19 @@ impl SessionHub {
             self.probe_usage(entry).await;
             if let Some(model) = extra.model {
                 let _ = self.set_model(&entry.host_id, model).await;
+            } else if let Some(model) = seed_model.as_deref() {
+                let known = {
+                    let meta = entry.meta.lock().expect("meta lock");
+                    let (provider, model_id) = model.split_once('/').unwrap_or((model, model));
+                    meta.model.as_deref() != Some(model)
+                        && meta.models.iter().any(|candidate| {
+                            candidate.get("provider").and_then(Value::as_str) == Some(provider)
+                                && candidate.get("id").and_then(Value::as_str) == Some(model_id)
+                        })
+                };
+                if known {
+                    let _ = self.set_model(&entry.host_id, model).await;
+                }
             }
             // Handshake semantics (handshake.ts): apply only when the level is available at pi and differs from the current one.
             if let Some(level) = thinking {
@@ -2221,9 +2243,8 @@ fn supported_thinking_levels(value: &Value) -> Vec<String> {
         .collect()
 }
 
-fn thinking_seed() -> Option<String> {
+fn thinking_seed(model: &str) -> Option<String> {
     let settings = settings::get();
-    let model = settings.get("lastModel").and_then(Value::as_str).unwrap_or("");
     settings
         .get("thinkingLevelByModel")
         .and_then(Value::as_object)

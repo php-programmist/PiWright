@@ -812,6 +812,46 @@ async fn new_session_seeds_thinking_from_settings() {
 }
 
 #[tokio::test]
+async fn new_session_inherits_last_model_and_its_thinking_level() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("inherit-model");
+    let user = fresh_dir("inherit-model-user");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_FAKE_THINKING_LEVELS", "off,low,high");
+    std::env::set_var(
+        "PIWRIGHT_FAKE_MODELS",
+        r#"[{"provider":"fake","id":"fake","name":"fake"},{"provider":"other","id":"model","name":"model","reasoning":true}]"#,
+    );
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    std::fs::write(
+        user.join("settings.json"),
+        json!({ "lastModel": "other/model", "thinkingLevelByModel": { "other/model": "low" } }).to_string(),
+    )
+    .expect("seed settings");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut socket, &host).await;
+    send_invoke_args(&mut socket, 2, "sessions:list", json!([])).await;
+    let (listed, _) = collect(&mut socket, 2, 0).await;
+    let active = listed["value"]["active"].as_array().expect("active").clone();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0]["model"], json!("other/model"));
+    assert_eq!(active[0]["thinkingLevel"], json!("low"));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::env::remove_var("PIWRIGHT_FAKE_THINKING_LEVELS");
+    std::env::remove_var("PIWRIGHT_FAKE_MODELS");
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&user).ok();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
 async fn set_model_restores_thinking_for_new_model() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let dir = fresh_dir("restore-thinking");
