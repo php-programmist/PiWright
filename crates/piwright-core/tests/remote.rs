@@ -105,6 +105,7 @@ fn cookie_token(response: &str) -> Option<String> {
 struct Mock {
     url: String,
     hits: Arc<AtomicUsize>,
+    texts: Arc<Mutex<Vec<String>>>,
 }
 
 impl Mock {
@@ -112,12 +113,16 @@ impl Mock {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("mock");
         let port = listener.local_addr().expect("addr").port();
         let hits = Arc::new(AtomicUsize::new(0));
+        let texts = Arc::new(Mutex::new(Vec::new()));
         let hits_task = hits.clone();
+        let texts_task = texts.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
-                let mut buf = [0u8; 2048];
-                let _ = stream.read(&mut buf);
+                let buf = read_request(&mut stream);
+                if let Some(text) = request_text(&buf) {
+                    texts_task.lock().unwrap().push(text);
+                }
                 hits_task.fetch_add(1, Ordering::SeqCst);
                 let body = b"no";
                 let head = format!(
@@ -131,8 +136,61 @@ impl Mock {
         Self {
             url: format!("http://127.0.0.1:{port}"),
             hits,
+            texts,
         }
     }
+}
+
+fn read_request(stream: &mut std::net::TcpStream) -> Vec<u8> {
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 2048];
+    loop {
+        match stream.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&tmp[..n]);
+                if request_complete(&buf) {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    buf
+}
+
+fn request_complete(buf: &[u8]) -> bool {
+    let Some(split) = buf.windows(4).position(|window| window == b"\r\n\r\n") else {
+        return false;
+    };
+    let Some(length) = content_length(&buf[..split]) else {
+        return false;
+    };
+    buf.len() >= split + 4 + length
+}
+
+fn content_length(head: &[u8]) -> Option<usize> {
+    for line in head.split(|&byte| byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let Some(split) = line.iter().position(|byte| *byte == b':') else {
+            continue;
+        };
+        if !line[..split].eq_ignore_ascii_case(b"content-length") {
+            continue;
+        }
+        let value = std::str::from_utf8(&line[split + 1..]).unwrap_or("").trim();
+        return value.parse().ok();
+    }
+    None
+}
+
+fn request_text(buf: &[u8]) -> Option<String> {
+    let split = buf.windows(4).position(|window| window == b"\r\n\r\n")?;
+    let body = &buf[split + 4..];
+    let end = body.iter().rposition(|byte| *byte == b'}')?;
+    let value: Value = serde_json::from_slice(&body[..=end]).ok()?;
+    value.get("text").and_then(Value::as_str).map(str::to_string)
 }
 
 #[tokio::test]
@@ -337,7 +395,7 @@ async fn telegram_token_never_reaches_the_log_and_owner_sends() {
     invoke(&mut socket, 2, "telegram:set-token", json!([token])).await;
     notify::clear_phone();
     let before = mock.hits.load(Ordering::SeqCst);
-    notify::from_owner("host-1", "turn_end", true);
+    notify::from_owner("proj", "session", "turnEnd", None, true);
     let mut sent = false;
     for _ in 0..50 {
         if mock.hits.load(Ordering::SeqCst) > before {
@@ -347,9 +405,11 @@ async fn telegram_token_never_reaches_the_log_and_owner_sends() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert!(sent, "core sends with the stored token when no phone client is attached");
+    let texts = mock.texts.lock().unwrap().clone();
+    assert_eq!(texts.last().map(String::as_str), Some("proj \u{00b7} session: ход завершён"), "{texts:?}");
     let after = mock.hits.load(Ordering::SeqCst);
     notify::phone_inc();
-    notify::from_owner("host-1", "turn_end", true);
+    notify::from_owner("proj", "session", "turnEnd", None, true);
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     notify::phone_dec();
     assert_eq!(mock.hits.load(Ordering::SeqCst), after, "phone attached: core stays quiet");

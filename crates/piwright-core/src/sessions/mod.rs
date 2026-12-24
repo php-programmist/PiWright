@@ -1492,7 +1492,9 @@ async fn handle_extension_ui_request(entry: &Arc<Session>, events: &broadcast::S
         return;
     }
     if let Some(event) = decode_extension_ui(method, frame) {
-        emit_event(events, &entry.host_id, event);
+        emit_event(events, &entry.host_id, event.clone());
+        let (project, title, telegram_on) = notify_context(entry);
+        notify::on_session_event(&project, &title, telegram_on, &event);
     }
 }
 
@@ -1512,8 +1514,28 @@ fn open_dialog(entry: &Arc<Session>, events: &broadcast::Sender<ServerFrame>, id
             }
         });
     }
-    emit_event(events, &entry.host_id, json!({ "type": "dialog_open", "id": id, "dialog": dialog }));
+    let opened = json!({ "type": "dialog_open", "id": id, "dialog": dialog });
+    emit_event(events, &entry.host_id, opened.clone());
+    let (project, title, telegram_on) = notify_context(entry);
+    notify::on_session_event(&project, &title, telegram_on, &opened);
     push_status(events, entry);
+}
+
+fn notify_context(entry: &Session) -> (String, String, bool) {
+    let project = entry
+        .project
+        .get("dir")
+        .and_then(Value::as_str)
+        .map(|dir| {
+            let base = Path::new(dir).file_name().map(|name| name.to_string_lossy().into_owned());
+            match base {
+                Some(name) if !name.is_empty() => name,
+                _ => dir.to_string(),
+            }
+        })
+        .unwrap_or_default();
+    let title = entry.meta.lock().expect("meta lock").title.clone();
+    (project, title, entry.telegram.load(Ordering::SeqCst))
 }
 
 async fn answer_telegram(entry: &Arc<Session>, id: &str, title: &str) {
@@ -1544,18 +1566,7 @@ async fn answer_telegram(entry: &Arc<Session>, id: &str, title: &str) {
         respond_telegram(entry, id, "bot token is empty").await;
         return;
     };
-    let project = entry
-        .project
-        .get("dir")
-        .and_then(Value::as_str)
-        .map(|dir| {
-            Path::new(dir)
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_else(|| dir.to_string())
-        })
-        .unwrap_or_default();
-    let label = entry.meta.lock().expect("meta lock").title.clone();
+    let (project, label, _) = notify_context(entry);
     let body = text.trim().to_string();
     let message = format!("{project} \u{00b7} {label}: {body}");
     if message.chars().count() > 4096 {
@@ -1868,15 +1879,14 @@ fn translate(
             );
         }
         "extension_error" => {
-            emit_event(
-                events,
-                &entry.host_id,
-                json!({
-                    "type": "notify",
-                    "message": value.get("error").and_then(Value::as_str).unwrap_or("Extension error"),
-                    "isError": true
-                }),
-            );
+            let event = json!({
+                "type": "notify",
+                "message": value.get("error").and_then(Value::as_str).unwrap_or("Extension error"),
+                "isError": true
+            });
+            emit_event(events, &entry.host_id, event.clone());
+            let (project, title, telegram_on) = notify_context(entry);
+            notify::on_session_event(&project, &title, telegram_on, &event);
         }
         _ => {}
     }
@@ -2185,15 +2195,12 @@ fn finish_turn(entry: &Arc<Session>, events: &broadcast::Sender<ServerFrame>, pl
         (false, Some(message)) => json!({ "type": "turn_end", "error": message }),
         (false, None) => json!({ "type": "turn_end" }),
     };
-    emit_event(events, &entry.host_id, event);
+    emit_event(events, &entry.host_id, event.clone());
+    let (project, title, telegram_on) = notify_context(entry);
+    notify::on_session_event(&project, &title, telegram_on, &event);
     push_status(events, entry);
     refresh_session_stats(entry, events);
     let _ = plan_tx.send(plan::Msg::TurnEnd { host_id: entry.host_id.clone(), check });
-    crate::notify::from_owner(
-        &entry.host_id,
-        "turn_end",
-        entry.telegram.load(Ordering::SeqCst),
-    );
 }
 
 pub(super) fn grace_ms() -> u64 {

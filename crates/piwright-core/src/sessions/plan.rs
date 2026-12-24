@@ -777,6 +777,13 @@ impl SessionHub {
     }
 
     fn emit_pi(&self, host_id: &str, event: Value) {
+        let ctx = {
+            let sessions = self.sessions.lock().expect("sessions");
+            sessions.get(host_id).map(|entry| super::notify_context(entry))
+        };
+        if let Some((project, title, telegram_on)) = ctx {
+            crate::notify::on_session_event(&project, &title, telegram_on, &event);
+        }
         let _ = self.events.send(ServerFrame::Event {
             channel: "pi:event".to_string(),
             value: json!({ "hostId": host_id, "event": event }),
