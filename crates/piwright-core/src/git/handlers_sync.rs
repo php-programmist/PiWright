@@ -364,6 +364,14 @@ pub async fn git_first_commit_subject(id: u64, args: &[Value]) -> ServerFrame {
     body(id, json!({"ok": true, "error": null, "subject": subject}))
 }
 
+fn push_preview_log_args(revs: &[String]) -> Vec<String> {
+    let pretty = "%H%x1f%an%x1f%at%x1f%s%x1f%P%x1f%D%x1e";
+    let mut log_command = vec!["log".to_string(), "-n".to_string(), "100".to_string()];
+    log_command.extend(revs.iter().cloned());
+    log_command.push(format!("--pretty=format:{pretty}"));
+    log_command
+}
+
 pub async fn git_push_preview(id: u64, args: &[Value]) -> ServerFrame {
     let empty = || json!({"commits": [], "tags": [], "upstream": null, "commitCount": 0});
     let project = match project_of(args) {
@@ -392,11 +400,7 @@ pub async fn git_push_preview(id: u64, args: &[Value]) -> ServerFrame {
     } else {
         revs_without_upstream(&project, &cwd, &target).await
     };
-    let pretty = "%H%x1f%an%x1f%at%x1f%s%x1f%P%x1f%D%x1e";
-    let mut log_command = vec!["log".to_string(), "-n".to_string(), "100".to_string()];
-    log_command.extend(revs.iter().cloned());
-    log_command.push("--pretty=format:".to_string());
-    log_command.push(pretty.to_string());
+    let log_command = push_preview_log_args(&revs);
     let owned_log: Vec<&str> = log_command.iter().map(String::as_str).collect();
     let log = run_git(&project, &owned_log, GIT_TIMEOUT, Some(&cwd), &[]).await;
     if log.code != 0 {
@@ -440,4 +444,39 @@ pub async fn git_push_preview(id: u64, args: &[Value]) -> ServerFrame {
         "upstream": if has_upstream { json!(upstream) } else { Value::Null },
         "commitCount": parsed_count
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::push_preview_log_args;
+
+    const PRETTY: &str = "--pretty=format:%H%x1f%an%x1f%at%x1f%s%x1f%P%x1f%D%x1e";
+    const BARE: &str = "%H%x1f%an%x1f%at%x1f%s%x1f%P%x1f%D%x1e";
+
+    fn assert_preview_log(revs: &[&str]) {
+        let owned: Vec<String> = revs.iter().map(|rev| (*rev).to_string()).collect();
+        let argv = push_preview_log_args(&owned);
+        assert_eq!(argv.iter().filter(|arg| arg.as_str() == PRETTY).count(), 1);
+        assert!(!argv.iter().any(|arg| arg == BARE));
+        assert!(!argv.iter().any(|arg| arg == "--pretty=format:"));
+        assert_eq!(
+            &argv[..3],
+            ["log".to_string(), "-n".to_string(), "100".to_string()]
+        );
+        let pretty_at = argv.iter().position(|arg| arg == PRETTY).unwrap();
+        assert_eq!(pretty_at, 3 + revs.len());
+        for (index, rev) in revs.iter().enumerate() {
+            assert_eq!(argv[3 + index], *rev);
+        }
+    }
+
+    #[test]
+    fn push_preview_log_args_upstream_range() {
+        assert_preview_log(&["origin/master..HEAD"]);
+    }
+
+    #[test]
+    fn push_preview_log_args_no_upstream() {
+        assert_preview_log(&["HEAD", "--not", "--remotes=origin"]);
+    }
 }
