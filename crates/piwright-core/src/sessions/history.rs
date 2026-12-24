@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde_json::{json, Value};
@@ -18,18 +18,32 @@ struct SessionSummary {
     parent_session: Option<String>,
 }
 
-pub(crate) fn list_project_history(project: &Value, limit: Option<usize>) -> Vec<Value> {
-    if !is_project_entry(project) {
-        return Vec::new();
-    }
-    if project.get("kind").and_then(Value::as_str) != Some("native") {
-        return Vec::new();
-    }
-    let cwd = project.get("dir").and_then(Value::as_str).unwrap_or("");
-    let Some(root) = crate::stats::session_roots().into_iter().next() else {
+pub(crate) async fn list_project_history(project: &Value, limit: Option<usize>) -> Vec<Value> {
+    let Some((root, cwd)) = sessions_target(project).await else {
         return Vec::new();
     };
-    list_project_sessions(&root, cwd, limit)
+    list_project_sessions(&root, &cwd, limit)
+}
+
+pub(crate) async fn sessions_target(project: &Value) -> Option<(PathBuf, String)> {
+    if !is_project_entry(project) {
+        return None;
+    }
+    let dir = project.get("dir").and_then(Value::as_str)?;
+    match project.get("kind").and_then(Value::as_str) {
+        Some("native") => Some((crate::stats::session_roots().into_iter().next()?, dir.to_string())),
+        Some("wsl") => {
+            let entry = crate::git::exec::project_of(std::slice::from_ref(project))?;
+            let distro = crate::mcp::wsl_distro(&entry).or_else(crate::git::exec::wsl_distro)?;
+            let cwd = crate::git::exec::wsl_cwd_for(&distro, dir)?;
+            let root = match std::env::var_os("PIWRIGHT_WSL_SESSIONS_ROOT") {
+                Some(root) => PathBuf::from(root),
+                None => crate::mcp::wsl_agent_dir(&distro).await?.join("sessions"),
+            };
+            Some((root, cwd))
+        }
+        _ => None,
+    }
 }
 
 pub(crate) async fn list_project_history_ssh(project: &Value, limit: Option<usize>, hub: &crate::files::FileHub) -> Vec<Value> {

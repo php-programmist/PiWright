@@ -936,7 +936,7 @@ async fn sessions_history_limit_keeps_children_of_kept_parents() {
 }
 
 #[tokio::test]
-async fn sessions_history_invalid_and_non_native_projects_return_empty() {
+async fn sessions_history_invalid_and_unresolvable_projects_return_empty() {
     let server = RpcServer::start().expect("start");
     let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
     next_frame(&mut socket).await;
@@ -946,7 +946,7 @@ async fn sessions_history_invalid_and_non_native_projects_return_empty() {
         (3, json!(["D:\\Proj"])),
         (4, json!([{"kind":"native"}])),
         (5, json!([{"kind":"bogus","dir":"D:\\Proj"}])),
-        (6, json!([{"kind":"wsl","dir":"\\\\wsl.localhost\\Ubuntu\\root\\Proj"}])),
+        (6, json!([{"kind":"wsl","dir":"\\\\wsl.localhost\\NoSuchDistro999\\root\\Proj"}])),
         (7, json!([{"kind":"ssh","dir":"/home/proj"}])),
         (8, json!([{"kind":"ssh","dir":"/home/proj","serverId":"srv"}])),
     ];
@@ -959,6 +959,107 @@ async fn sessions_history_invalid_and_non_native_projects_return_empty() {
     }
     send_invoke(&mut socket, 9, "ping").await;
     assert_eq!(next_frame(&mut socket).await["value"], json!("pong"));
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn sessions_history_lists_wsl_project_sessions() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let root = fresh_dir("wsl-history");
+    std::env::set_var("PIWRIGHT_WSL_SESSIONS_ROOT", &root);
+    write_history_session(
+        &root,
+        "--home-dev-proj-.pi-worktrees-wt--",
+        "s2.jsonl",
+        &(json!({"type":"session","id":"s2","cwd":"/home/dev/proj/.pi/worktrees/wt"}).to_string()
+            + "\n{\"type\":\"session_info\",\"name\":\"Worktree\"}\n"),
+    );
+    write_history_session(
+        &root,
+        "--home-dev-proj--",
+        "s1.jsonl",
+        &(json!({"type":"session","id":"s1","cwd":"/home/dev/proj"}).to_string()
+            + "\n{\"type\":\"session_info\",\"name\":\"Main\"}\n"),
+    );
+    write_history_session(
+        &root,
+        "--home-dev-other--",
+        "s3.jsonl",
+        &(json!({"type":"session","id":"s3","cwd":"/home/dev/other"}).to_string()
+            + "\n{\"type\":\"session_info\",\"name\":\"Other\"}\n"),
+    );
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    send_invoke_args(
+        &mut socket,
+        1,
+        "sessions:history",
+        json!([{ "kind": "wsl", "dir": "\\\\wsl.localhost\\Ubuntu\\home\\dev\\proj" }]),
+    )
+    .await;
+    let result = next_frame(&mut socket).await;
+    let ids: Vec<&str> = result["value"]
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["s1", "s2"]);
+    std::env::remove_var("PIWRIGHT_WSL_SESSIONS_ROOT");
+    std::fs::remove_dir_all(&root).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn sessions_transcript_reads_wsl_project_session() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let root = fresh_dir("wsl-transcript");
+    std::env::set_var("PIWRIGHT_WSL_SESSIONS_ROOT", &root);
+    let body = [
+        json!({"type":"session","id":"s1","cwd":"/home/dev/proj"}),
+        json!({"type":"message","message":{"role":"user","content":[{"type":"text","text":"do it"}],"timestamp":1000}}),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+    let mine = write_history_session(&root, "--home-dev-proj--", "s1.jsonl", &body);
+    let foreign = write_history_session(&root, "--home-dev-other--", "s3.jsonl", &body);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let project = json!({ "kind": "wsl", "dir": "\\\\wsl.localhost\\Ubuntu\\home\\dev\\proj" });
+    send_invoke_args(&mut socket, 1, "sessions:transcript", json!([project, mine.to_string_lossy()])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    assert!(!result["value"]["events"].as_array().expect("events").is_empty());
+    send_invoke_args(&mut socket, 2, "sessions:transcript", json!([project, foreign.to_string_lossy()])).await;
+    let refused = next_frame(&mut socket).await;
+    assert_eq!(refused["value"], json!({ "ok": false, "error": "Path is outside the sessions directory", "events": [] }));
+    std::env::remove_var("PIWRIGHT_WSL_SESSIONS_ROOT");
+    std::fs::remove_dir_all(&root).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn sessions_delete_history_removes_wsl_project_session() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let root = fresh_dir("wsl-delete");
+    std::env::set_var("PIWRIGHT_WSL_SESSIONS_ROOT", &root);
+    let body = "{\"type\":\"session\",\"id\":\"s1\",\"cwd\":\"/home/dev/proj\"}\n";
+    let mine = write_history_session(&root, "--home-dev-proj--", "s1.jsonl", body);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let project = json!({ "kind": "wsl", "dir": "\\\\wsl.localhost\\Ubuntu\\home\\dev\\proj" });
+    send_invoke_args(&mut socket, 1, "sessions:delete-history", json!([project, mine.to_string_lossy()])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    assert!(!mine.exists(), "file must be gone");
+    std::env::remove_var("PIWRIGHT_WSL_SESSIONS_ROOT");
+    std::fs::remove_dir_all(&root).ok();
     drop_server(server).await;
 }
 

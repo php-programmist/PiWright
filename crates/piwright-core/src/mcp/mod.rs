@@ -70,17 +70,18 @@ pub(crate) fn agent_dir() -> Option<PathBuf> {
 pub(crate) async fn agent_dir_of(project: &Project) -> Option<PathBuf> {
     match project.kind.as_str() {
         "native" => agent_dir(),
-        "wsl" => {
-            let distro = wsl_distro(project)?;
-            let home = wsl_home(&distro).await?;
-            Some(PathBuf::from(format!(
-                "\\\\wsl.localhost\\{}\\{}\\.pi\\agent",
-                distro,
-                home.replace('/', "\\")
-            )))
-        }
+        "wsl" => wsl_agent_dir(&wsl_distro(project)?).await,
         _ => None,
     }
+}
+
+pub(crate) async fn wsl_agent_dir(distro: &str) -> Option<PathBuf> {
+    let home = wsl_home(distro).await?;
+    Some(PathBuf::from(format!(
+        "\\\\wsl.localhost\\{}\\{}\\.pi\\agent",
+        distro,
+        home.replace('/', "\\")
+    )))
 }
 
 pub(crate) fn wsl_distro(project: &Project) -> Option<String> {

@@ -379,7 +379,7 @@ async fn invoke_frame(
         let entries = if project.get("kind").and_then(Value::as_str) == Some("ssh") {
             history::list_project_history_ssh(&project, limit, &files).await
         } else {
-            history::list_project_history(&project, limit)
+            history::list_project_history(&project, limit).await
         };
         if !phone {
             return value_result(frame.id, Value::Array(entries));
@@ -408,17 +408,16 @@ async fn invoke_frame(
         }
         match project.get("kind").and_then(Value::as_str) {
             Some("ssh") => return value_result(frame.id, transcript::ssh_transcript(&project, session_path, &files).await),
-            Some("native") => {}
+            Some("native") | Some("wsl") => {}
             _ => return invalid,
         }
-        let cwd = project.get("dir").and_then(Value::as_str).unwrap_or("");
-        let Some(root) = crate::stats::session_roots().into_iter().next() else {
+        let Some((root, cwd)) = history::sessions_target(&project).await else {
             return value_result(frame.id, json!({ "ok": false, "error": "Sessions directory not found", "events": [] }));
         };
         if !root.is_dir() {
             return value_result(frame.id, json!({ "ok": false, "error": "Sessions directory not found", "events": [] }));
         }
-        return match transcript::check_session_path(&root, cwd, session_path) {
+        return match transcript::check_session_path(&root, &cwd, session_path) {
             Err(error) => value_result(frame.id, json!({ "ok": false, "error": error, "events": [] })),
             Ok(path) => value_result(frame.id, json!({ "ok": true, "error": null, "events": transcript::read_session_transcript(&path) })),
         };
@@ -442,11 +441,10 @@ async fn invoke_frame(
                 }
                 return value_result(frame.id, transcript::ssh_delete_session(&project, session_path, &files).await);
             }
-            Some("native") => {}
+            Some("native") | Some("wsl") => {}
             _ => return invalid,
         }
-        let cwd = project.get("dir").and_then(Value::as_str).unwrap_or("");
-        let Some(root) = crate::stats::session_roots().into_iter().next() else {
+        let Some((root, cwd)) = history::sessions_target(&project).await else {
             return value_result(frame.id, json!({ "ok": false, "error": "Sessions directory not found" }));
         };
         if !root.is_dir() {
@@ -455,7 +453,7 @@ async fn invoke_frame(
         if hub.is_session_file_active(session_path) {
             return value_result(frame.id, json!({ "ok": false, "error": "Session is active — close it first" }));
         }
-        return match transcript::check_session_path(&root, cwd, session_path) {
+        return match transcript::check_session_path(&root, &cwd, session_path) {
             Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
             Ok(path) => match std::fs::remove_file(&path) {
                 Ok(()) => value_result(frame.id, json!({ "ok": true, "error": null })),

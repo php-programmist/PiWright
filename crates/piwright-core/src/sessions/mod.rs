@@ -1074,7 +1074,11 @@ impl SessionHub {
         let session_file = entry.meta.lock().expect("meta lock").session_file.clone();
         if let Some(session_file) = &session_file {
             args.push("--session".to_string());
-            args.push(session_file.clone());
+            args.push(if kind == "wsl" {
+                crate::git::exec::wsl_unc_to_posix(session_file).unwrap_or_else(|| session_file.clone())
+            } else {
+                session_file.clone()
+            });
         }
         let merge_env = gitlab::agent_merge_env(&project);
         let spawned: Result<(SessionProc, SessionWriter, SessionReader), String> = match kind {
