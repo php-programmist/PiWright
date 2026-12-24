@@ -238,6 +238,40 @@ async fn watchdog_resolves_lost_turn_end() {
 }
 
 #[tokio::test]
+async fn nudge_turn_end_resolves_work_turn_without_watchdog() {
+    let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let env = Env::new("nudge");
+    std::env::set_var("PIWRIGHT_LOOP_WATCHDOG_MS", "80");
+    std::env::set_var("PIWRIGHT_LOOP_GRACE_MS", "40");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_host(&mut socket, &env.dir).await;
+    let started = rpc(&mut socket, 2, "loop:start", json!([host, "sub-nudge", 3, "done"])).await;
+    assert_eq!(started["value"]["active"], json!(true), "{started}");
+    let prompted = rpc(&mut socket, 3, "session:prompt", json!([host, "sub-nudge", [], null])).await;
+    assert_eq!(prompted["value"]["ok"], json!(true), "{prompted}");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut stopped = false;
+    while tokio::time::Instant::now() < deadline {
+        let frame = tokio::time::timeout_at(deadline, next_frame(&mut socket)).await.expect("loop event");
+        let event = &frame["value"]["event"];
+        if frame["channel"] == "pi:event"
+            && event["type"] == "notify"
+            && event["message"] == "loop: turn resolved by watchdog"
+        {
+            panic!("watchdog resolved the work turn");
+        }
+        if event["type"] == "loop_state" && event["info"]["active"] == false && event["info"]["reason"] == "exit" {
+            stopped = true;
+            break;
+        }
+    }
+    assert!(stopped, "loop did not stop on exit");
+    drop(socket);
+    tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
+}
+
+#[tokio::test]
 async fn loop_spawn_in_worktree_prefixes_prompt_and_notifies_sync_failure() {
     let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let env = Env::new("wt");

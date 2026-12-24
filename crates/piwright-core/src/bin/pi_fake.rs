@@ -210,6 +210,15 @@ fn rpc_loop() {
                         emit(&json!({ "type": "agent_end" }));
                         emit(&json!({ "type": "subagents:completed", "id": "sa-1" }));
                     }
+                    ("prompt", "sub-nudge") => {
+                        emit(&json!({ "type": "agent_start" }));
+                        emit(&json!({ "type": "tool_execution_start", "toolCallId": "t3", "toolName": "Agent", "args": {} }));
+                        emit(&json!({ "type": "subagents:started", "id": "sa-1" }));
+                        emit(&json!({ "type": "agent_end" }));
+                        emit(&json!({ "type": "subagents:completed", "id": "sa-1" }));
+                        emit(&json!({ "type": "agent_start" }));
+                        emit(&json!({ "type": "agent_end" }));
+                    }
                     ("prompt", "err-turn") => {
                         emit(&json!({ "type": "message_end", "message": { "role": "assistant", "stopReason": "error", "errorMessage": "boom" } }));
                         emit(&json!({ "type": "agent_end" }));

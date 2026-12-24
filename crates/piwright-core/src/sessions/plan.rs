@@ -480,7 +480,14 @@ impl SessionHub {
         let Some(state) = loops.by_host.get_mut(host_id) else { return Step::None };
         if state.external {
             state.external = false;
-            return Step::None;
+            if !state.work_turn_open {
+                return Step::None;
+            }
+            if !state.subagents.is_empty() || !state.workflows.is_empty() {
+                state.waiting_subagents = true;
+                return Step::None;
+            }
+            // Nudge turn_end resolves the open work turn; SessionHost withheld the work turn's turn_end.
         }
         if state.turn_handled {
             return Step::None;
