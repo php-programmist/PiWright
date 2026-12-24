@@ -593,7 +593,19 @@ impl SessionHub {
                 return;
             }
         }
-        let created = self.spawn(project, None, None, SpawnExtra::default()).await;
+        let (parent_model, parent_thinking) = self.model_and_thinking_of(previous);
+        let created = self
+            .spawn(
+                project,
+                None,
+                None,
+                SpawnExtra {
+                    parent_session: None,
+                    model: parent_model.as_deref(),
+                    thinking: parent_thinking.as_deref(),
+                },
+            )
+            .await;
         let Ok(created) = created else {
             self.finish_loop(previous, "error");
             return;
@@ -751,6 +763,13 @@ impl SessionHub {
 
     pub fn session_file_of(&self, host_id: &str) -> Option<String> {
         self.sessions.lock().expect("sessions").get(host_id).and_then(|entry| entry.meta.lock().expect("meta").session_file.clone())
+    }
+
+    fn model_and_thinking_of(&self, host_id: &str) -> (Option<String>, Option<String>) {
+        let sessions = self.sessions.lock().expect("sessions");
+        let Some(entry) = sessions.get(host_id) else { return (None, None) };
+        let meta = entry.meta.lock().expect("meta");
+        (meta.model.clone(), meta.thinking_level.clone())
     }
 
     fn emit_loop(&self, host_id: &str, info: &Value, previous: Value) {

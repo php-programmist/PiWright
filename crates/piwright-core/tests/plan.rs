@@ -315,6 +315,53 @@ async fn loop_spawn_plain_iteration_has_no_worktree_notice() {
 }
 
 #[tokio::test]
+async fn loop_spawn_inherits_parent_model_and_thinking() {
+    let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let env = Env::new("loop-model");
+    std::env::set_var("PIWRIGHT_FAKE_THINKING_LEVELS", "off,low,high");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_host(&mut socket, &env.dir).await;
+    let model = rpc(&mut socket, 2, "session:set-model", json!([host, "other/model"])).await;
+    assert_eq!(model["value"], json!({ "ok": true, "error": null }), "{model}");
+    let thinking = rpc(&mut socket, 3, "session:set-thinking", json!([host, "high"])).await;
+    assert_eq!(thinking["value"], json!({ "ok": true, "error": null }), "{thinking}");
+    // Iteration must take the parent's model and level, not the settings defaults.
+    settings::set(&json!({
+        "lastModel": "stale/model",
+        "lastThinkingLevel": "low",
+        "thinkingLevelByModel": { "other/model": "low" }
+    }))
+    .expect("settings");
+    let started = rpc(&mut socket, 4, "loop:start", json!([host, "again", 1, ""])).await;
+    assert_eq!(started["value"]["active"], json!(true), "{started}");
+    let prompted = rpc(&mut socket, 5, "session:prompt", json!([host, "again", [], null])).await;
+    assert_eq!(prompted["value"]["ok"], json!(true), "{prompted}");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut inherited = false;
+    while tokio::time::Instant::now() < deadline {
+        let log = log_text(&env);
+        let models = log
+            .lines()
+            .filter(|line| line.contains("\"type\":\"set_model\"") && line.contains("\"provider\":\"other\""))
+            .count();
+        let levels = log
+            .lines()
+            .filter(|line| line.contains("\"type\":\"set_thinking_level\"") && line.contains("\"level\":\"high\""))
+            .count();
+        if models >= 2 && levels >= 2 {
+            inherited = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(inherited, "iteration did not inherit parent model/thinking: {}", log_text(&env));
+    std::env::remove_var("PIWRIGHT_FAKE_THINKING_LEVELS");
+    drop(socket);
+    tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
+}
+
+#[tokio::test]
 async fn handoff_opens_linked_session_with_prompt() {
     let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let env = Env::new("handoff");
