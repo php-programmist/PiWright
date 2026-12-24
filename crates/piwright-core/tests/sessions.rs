@@ -1861,7 +1861,17 @@ async fn usage_probe_fires_for_xai_providers_once_per_visit() {
     let (created, _) = collect(&mut socket, id, 0).await;
     let host3 = created["value"]["hostId"].as_str().expect("hostId").to_string();
     wait_ready(&mut socket, &host3).await;
-    assert_eq!(count_usage_prompts(&log3), 1, "startup probes the model pi reports");
+    assert_eq!(count_usage_prompts(&log3), 0, "startup must not probe");
+    id += 1;
+    send_invoke_args(&mut socket, id, "session:prompt", json!([host3, "go", [], null])).await;
+    let (result, _) = collect(&mut socket, id, 0).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    assert_eq!(count_usage_prompts(&log3), 1, "first prompt probes the xAI model pi reports");
+    id += 1;
+    send_invoke_args(&mut socket, id, "session:prompt", json!([host3, "go", [], null])).await;
+    let (result, _) = collect(&mut socket, id, 0).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    assert_eq!(count_usage_prompts(&log3), 1, "once per provider");
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
     std::env::remove_var("PIWRIGHT_PI_BIN");

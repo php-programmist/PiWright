@@ -339,6 +339,7 @@ impl SessionHub {
             "prompt"
         };
         if command == "prompt" {
+            self.probe_usage(&entry).await;
             entry.own_prompt.store(true, Ordering::SeqCst);
             self.maybe_generate_title(&entry, text);
         }
@@ -642,12 +643,16 @@ impl SessionHub {
 
     pub async fn set_model(&self, host_id: &str, key: &str) -> Result<Value, String> {
         let entry = self.entry(host_id).await.ok_or_else(|| "Session not found".to_string())?;
+        self.apply_model(&entry, key, true).await
+    }
+
+    async fn apply_model(&self, entry: &Arc<Session>, key: &str, probe: bool) -> Result<Value, String> {
         let trimmed = key.trim();
         if trimmed.is_empty() {
             return Err("Model key is empty".to_string());
         }
         let (provider, model_id) = trimmed.split_once('/').unwrap_or((trimmed, trimmed));
-        self.call(&entry, "set_model", Some(&json!({ "provider": provider, "modelId": model_id }))).await?;
+        self.call(entry, "set_model", Some(&json!({ "provider": provider, "modelId": model_id }))).await?;
         {
             let mut meta = entry.meta.lock().expect("meta lock");
             meta.model = Some(trimmed.to_string());
@@ -663,7 +668,7 @@ impl SessionHub {
                 meta.context_window = window;
             }
         }
-        self.emit_status(&entry).await;
+        self.emit_status(entry).await;
         // pi clamps the level on a model switch (Electron applyModelKey) — restore the level remembered for the new model.
         let settings = settings::get();
         if let Some(remembered) = settings
@@ -679,10 +684,12 @@ impl SessionHub {
                     && meta.thinking_level.as_deref() != Some(remembered)
             };
             if restore {
-                let _ = self.apply_thinking(&entry, remembered, true).await;
+                let _ = self.apply_thinking(entry, remembered, true).await;
             }
         }
-        self.probe_usage(&entry).await;
+        if probe {
+            self.probe_usage(entry).await;
+        }
         Ok(json!({ "ok": true, "error": null }))
     }
 
@@ -1150,9 +1157,9 @@ impl SessionHub {
                 return Err("session was closed".to_string());
             }
             self.sync_prompt_slot(entry).await;
-            self.probe_usage(entry).await;
+            // Не здесь: зонд usage — на первом промпте, не на старте.
             if let Some(model) = extra.model {
-                let _ = self.set_model(&entry.host_id, model).await;
+                let _ = self.apply_model(entry, model, false).await;
             } else if let Some(model) = seed_model.as_deref() {
                 let known = {
                     let meta = entry.meta.lock().expect("meta lock");
@@ -1164,7 +1171,7 @@ impl SessionHub {
                         })
                 };
                 if known {
-                    let _ = self.set_model(&entry.host_id, model).await;
+                    let _ = self.apply_model(entry, model, false).await;
                 }
             }
             // Handshake semantics (handshake.ts): apply only when the level is available at pi and differs from the current one.
