@@ -1,6 +1,7 @@
-/** computeLanes (раскладка графа), paintLaneColors (цвета фрагментов), classifyCommitGraph и formatGitDate. */
+/** computeLanes (раскладка графа), paintLaneColors (цвета фрагментов), laneGraphGeometry (SVG строки),
+ *  classifyCommitGraph и formatGitDate. */
 import { describe, expect, it } from 'vitest'
-import { classifyCommitGraph, computeLanes, formatGitDate, laneColor, paintLaneColors } from '../renderer/src/views/git/git-log-model'
+import { classifyCommitGraph, computeLanes, formatGitDate, laneColor, laneGraphGeometry, paintLaneColors } from '../renderer/src/views/git/git-log-model'
 
 describe('computeLanes', () => {
   it('linear history stays on lane 0', () => {
@@ -157,6 +158,66 @@ describe('paintLaneColors', () => {
     expect(paints[0]?.dot).not.toBe(laneColor(0))
     expect(paints[1]?.dot).not.toBe(laneColor(0))
     expect(paints[0]?.dot).not.toBe(paints[1]?.dot)
+  })
+})
+
+describe('laneGraphGeometry', () => {
+  const geometryOf = (entries: { hash: string; parents: string[] }[], index: number): ReturnType<typeof laneGraphGeometry> => {
+    const rows = computeLanes(entries)
+    const paints = paintLaneColors(rows, rows.map(() => null))
+    return laneGraphGeometry(rows[index]!, paints[index]!, 3)
+  }
+
+  it('linear history draws one continuous vertical through the dot', () => {
+    const g = geometryOf(
+      [
+        { hash: 'a', parents: ['b'] },
+        { hash: 'b', parents: [] }
+      ],
+      0
+    )
+    expect(g.dot).toEqual({ cx: 8, cy: 11, color: laneColor(0) })
+    expect(g.lines).toEqual([{ x: 8, y1: 11, y2: 22, color: laneColor(0) }])
+  })
+
+  it('a fresh lane has no vertical above its dot', () => {
+    const g = geometryOf(
+      [
+        { hash: 'x', parents: ['base'] },
+        { hash: 'y', parents: ['base'] },
+        { hash: 'base', parents: [] }
+      ],
+      1
+    )
+    expect(g.dot.cx).toBe(22)
+    expect(g.lines.filter((l) => l.x === 22 && l.y1 === 0)).toEqual([])
+  })
+
+  it('a converging lane has no vertical below the dot, only the curve', () => {
+    const g = geometryOf(
+      [
+        { hash: 'x', parents: ['base'] },
+        { hash: 'y', parents: ['base'] },
+        { hash: 'base', parents: [] }
+      ],
+      2
+    )
+    expect(g.lines.filter((l) => l.x === 22)).toEqual([])
+    expect(g.curves.map((c) => c.d)).toContain('M 22 0 C 22 11, 8 11, 8 11')
+  })
+
+  it('a branch lane has no vertical above the dot, only the curve', () => {
+    const g = geometryOf(
+      [
+        { hash: 'a', parents: ['c'] },
+        { hash: 'c', parents: ['b', 'b2'] },
+        { hash: 'b', parents: [] },
+        { hash: 'b2', parents: [] }
+      ],
+      1
+    )
+    expect(g.lines.filter((l) => l.x === 22)).toEqual([])
+    expect(g.curves.map((c) => c.d)).toContain('M 8 11 C 8 22, 22 11, 22 22')
   })
 })
 

@@ -164,6 +164,67 @@ export function paintLaneColors(rows: readonly LaneRow[], marks: readonly (Graph
   return painted
 }
 
+const LANE_STEP = 14
+export const ROW_HEIGHT = 22
+
+export interface GraphLine {
+  x: number
+  y1: number
+  y2: number
+  color: string
+}
+
+export interface GraphCurve {
+  d: string
+  color: string
+}
+
+export interface LaneGraphGeometry {
+  width: number
+  lines: GraphLine[]
+  curves: GraphCurve[]
+  dot: { cx: number; cy: number; color: string }
+}
+
+/** Геометрия SVG одной строки графа: вертикали дорожек, кривые к родителям, точка коммита.
+ *  Вертикаль рисуется только на участке, где дорожка активна: сходящуюся ветку и ответвление
+ *  рисует кривая, поэтому хвостов над точкой и под ней нет. */
+export function laneGraphGeometry(row: LaneRow, paint: PaintedLane, maxLanes: number): LaneGraphGeometry {
+  const x = (lane: number): number => lane * LANE_STEP + 8
+  const midY = ROW_HEIGHT / 2
+  const converging = new Set(row.inLanes)
+  const branching = new Set(row.edges.filter((target) => target !== row.lane))
+  const lines: GraphLine[] = []
+  for (let c = 0; c < row.nextLanes.length; c++) {
+    const above = paint.above[c] ?? null
+    const below = paint.below[c] ?? null
+    if (above !== null && !converging.has(c)) lines.push({ x: x(c), y1: 0, y2: midY, color: above })
+    if (below !== null && !(branching.has(c) && above === null)) {
+      lines.push({ x: x(c), y1: midY, y2: ROW_HEIGHT, color: below })
+    }
+  }
+  const curves: GraphCurve[] = []
+  for (const target of row.edges) {
+    if (target === row.lane) continue
+    curves.push({
+      d: `M ${x(row.lane)} ${midY} C ${x(row.lane)} ${ROW_HEIGHT}, ${x(target)} ${midY}, ${x(target)} ${ROW_HEIGHT}`,
+      color: paint.below[target] ?? laneColor(target)
+    })
+  }
+  for (const source of row.inLanes) {
+    curves.push({
+      d: `M ${x(source)} 0 C ${x(source)} ${midY}, ${x(row.lane)} ${midY}, ${x(row.lane)} ${midY}`,
+      color: paint.above[source] ?? laneColor(source)
+    })
+  }
+  return {
+    width: Math.max(maxLanes, row.nextLanes.length) * LANE_STEP + 4,
+    lines,
+    curves,
+    dot: { cx: x(row.lane), cy: midY, color: paint.dot }
+  }
+}
+
 const RU_MONTHS = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек']
 const EN_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 

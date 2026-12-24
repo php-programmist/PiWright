@@ -11,12 +11,17 @@ import { persistPanel } from '../../stores/panels-prefs'
 import { useLang, useT } from '../../lib/i18n'
 import { confirmDialog } from '../../components/ConfirmDialog'
 import { renameDialog } from '../../components/RenameDialog'
-import { computeLanes, formatGitDate, laneColor, paintLaneColors, type LaneRow, type PaintedLane } from './git-log-model'
+import {
+  computeLanes,
+  formatGitDate,
+  laneGraphGeometry,
+  paintLaneColors,
+  ROW_HEIGHT,
+  type LaneRow,
+  type PaintedLane
+} from './git-log-model'
 import { BADGE_CLASS } from '../../lib/git-file-class'
 import type { GitCommitFileEntry, GitLogEntry, GitOpResult } from '../../../../shared/ipc-contracts'
-
-const LANE_STEP = 14
-const ROW_HEIGHT = 22
 
 async function copyText(text: string): Promise<void> {
   try {
@@ -33,52 +38,16 @@ async function copyText(text: string): Promise<void> {
 
 /** SVG графа одной строки: вертикали дорожек, точка коммита, кривые к родителям. */
 function LaneGraph({ row, paint, maxLanes }: { row: LaneRow; paint: PaintedLane; maxLanes: number }): React.JSX.Element {
-  const width = Math.max(maxLanes, row.nextLanes.length) * LANE_STEP + 4
-  const x = (lane: number): number => lane * LANE_STEP + 8
-  const midY = ROW_HEIGHT / 2
-  const lines: React.JSX.Element[] = []
-  for (let c = 0; c < row.nextLanes.length; c++) {
-    const above = paint.above[c] ?? null
-    const below = paint.below[c] ?? null
-    if (above === null && below === null) continue
-    if (below === null) {
-      lines.push(<line key={`v${c}`} x1={x(c)} y1={0} x2={x(c)} y2={midY} stroke={above!} strokeWidth={1.5} />)
-    } else if (above === null || above === below) {
-      lines.push(<line key={`v${c}`} x1={x(c)} y1={0} x2={x(c)} y2={ROW_HEIGHT} stroke={below} strokeWidth={1.5} />)
-    } else {
-      lines.push(
-        <line key={`v${c}a`} x1={x(c)} y1={0} x2={x(c)} y2={midY} stroke={above} strokeWidth={1.5} />,
-        <line key={`v${c}b`} x1={x(c)} y1={midY} x2={x(c)} y2={ROW_HEIGHT} stroke={below} strokeWidth={1.5} />
-      )
-    }
-  }
-  const curves = row.edges
-    .filter((target) => target !== row.lane)
-    .map((target, i) => (
-      <path
-        key={`e${i}:${target}`}
-        d={`M ${x(row.lane)} ${midY} C ${x(row.lane)} ${ROW_HEIGHT}, ${x(target)} 0, ${x(target)} ${ROW_HEIGHT}`}
-        fill="none"
-        stroke={paint.below[target] ?? laneColor(target)}
-        strokeWidth={1.5}
-      />
-    ))
-  // Сходящиеся ветки: линия ребёнка сверху входит в точку этого коммита и заканчивается.
-  const ins = row.inLanes.map((source, i) => (
-    <path
-      key={`i${i}:${source}`}
-      d={`M ${x(source)} 0 C ${x(source)} ${midY}, ${x(row.lane)} ${midY}, ${x(row.lane)} ${midY}`}
-      fill="none"
-      stroke={paint.above[source] ?? laneColor(source)}
-      strokeWidth={1.5}
-    />
-  ))
+  const geometry = laneGraphGeometry(row, paint, maxLanes)
   return (
-    <svg width={width} height={ROW_HEIGHT} className="gitlog-graph" aria-hidden="true">
-      {lines}
-      {curves}
-      {ins}
-      <circle cx={x(row.lane)} cy={midY} r={3.5} fill={paint.dot} />
+    <svg width={geometry.width} height={ROW_HEIGHT} className="gitlog-graph" aria-hidden="true">
+      {geometry.lines.map((line, i) => (
+        <line key={`l${i}`} x1={line.x} y1={line.y1} x2={line.x} y2={line.y2} stroke={line.color} strokeWidth={1.5} />
+      ))}
+      {geometry.curves.map((curve, i) => (
+        <path key={`c${i}`} d={curve.d} fill="none" stroke={curve.color} strokeWidth={1.5} />
+      ))}
+      <circle cx={geometry.dot.cx} cy={geometry.dot.cy} r={3.5} fill={geometry.dot.color} />
     </svg>
   )
 }
