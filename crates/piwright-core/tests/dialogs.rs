@@ -358,6 +358,29 @@ async fn set_status_strips_ansi() {
 }
 
 #[tokio::test]
+async fn notify_emits_chat_event() {
+    let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let env = Env::new("notify");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_host(&mut socket, 1, &env).await;
+
+    let (prompt, events) = prompt_collect(&mut socket, 2, &host, "dlg-notify").await;
+    assert_eq!(prompt["ok"], json!(true), "{prompt}");
+    let notify = event(&events, "notify");
+    assert_eq!(notify["message"], json!("line1\nline2"));
+    assert_eq!(notify["isError"], json!(true));
+
+    let (prompt, events) = prompt_collect(&mut socket, 3, &host, "dlg-notify-info").await;
+    assert_eq!(prompt["ok"], json!(true), "{prompt}");
+    let info = event(&events, "notify");
+    assert_eq!(info["message"], json!("info line"));
+    assert_eq!(info["isError"], json!(false));
+    drop(socket);
+    tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
+}
+
+#[tokio::test]
 async fn ask_answer_records_qa_into_linked_card() {
     let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let env = Env::new("qa-record");

@@ -98,6 +98,11 @@ pub fn decode_extension_dialog(method: &str, payload: &Value) -> Option<Value> {
 
 pub fn decode_extension_ui(method: &str, payload: &Value) -> Option<Value> {
     match method {
+        "notify" => {
+            let message = str_field(payload, "message")?;
+            let is_error = payload.get("notifyType").and_then(Value::as_str) == Some("error");
+            Some(json!({ "type": "notify", "message": strip_ansi(&message), "isError": is_error }))
+        }
         "setStatus" => {
             let key = str_field(payload, "statusKey")?;
             let text = str_field(payload, "statusText")
@@ -311,6 +316,21 @@ mod tests {
         assert_eq!(event["text"], json!("red"));
         let cleared = decode_extension_ui("setStatus", &json!({ "statusKey": "k", "statusText": "  " })).expect("event");
         assert!(cleared["text"].is_null());
+    }
+
+    #[test]
+    fn notify_strips_ansi_and_flags_error() {
+        let event = decode_extension_ui(
+            "notify",
+            &json!({ "message": "\u{1b}[31mline1\u{1b}[0m\nline2", "notifyType": "error" }),
+        )
+        .expect("event");
+        assert_eq!(event["type"], json!("notify"));
+        assert_eq!(event["message"], json!("line1\nline2"));
+        assert_eq!(event["isError"], json!(true));
+        let info = decode_extension_ui("notify", &json!({ "message": "hi" })).expect("event");
+        assert_eq!(info["isError"], json!(false));
+        assert!(decode_extension_ui("notify", &json!({})).is_none());
     }
 
     fn base64_encode(value: &Value) -> String {
