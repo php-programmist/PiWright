@@ -272,6 +272,48 @@ async fn nudge_turn_end_resolves_work_turn_without_watchdog() {
 }
 
 #[tokio::test]
+async fn watchdog_leaves_live_subagents_waiting() {
+    let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let env = Env::new("sub-live");
+    std::env::set_var("PIWRIGHT_LOOP_WATCHDOG_MS", "40");
+    std::env::set_var("PIWRIGHT_LOST_TURN_END", "1");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_host(&mut socket, &env.dir).await;
+    let started = rpc(&mut socket, 2, "loop:start", json!([host, "sub-hold", 3, "done"])).await;
+    assert_eq!(started["value"]["active"], json!(true), "{started}");
+    let prompted = rpc(&mut socket, 3, "session:prompt", json!([host, "sub-hold", [], null])).await;
+    assert_eq!(prompted["value"]["ok"], json!(true), "{prompted}");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(200);
+    while tokio::time::Instant::now() < deadline {
+        let frame = match tokio::time::timeout_at(deadline, next_frame(&mut socket)).await {
+            Ok(frame) => frame,
+            Err(_) => break,
+        };
+        let event = &frame["value"]["event"];
+        if frame["channel"] == "pi:event"
+            && event["type"] == "notify"
+            && event["message"] == "loop: turn resolved by watchdog"
+        {
+            panic!("watchdog resolved a turn that still has a subagent");
+        }
+    }
+    let listed = rpc(&mut socket, 4, "sessions:list", json!([])).await;
+    let state = listed["value"]["active"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["hostId"] == host))
+        .and_then(|row| row.get("state"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    assert_eq!(state, json!("waiting"), "live subagent should keep the session waiting: {listed}");
+    assert!(!log_text(&env).contains("Проверь условие"), "check prompt sent while a subagent is alive");
+    let info = rpc(&mut socket, 5, "loop:get", json!([host])).await;
+    assert_eq!(info["value"]["active"], json!(true), "{info}");
+    drop(socket);
+    tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
+}
+
+#[tokio::test]
 async fn loop_spawn_in_worktree_prefixes_prompt_and_notifies_sync_failure() {
     let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let env = Env::new("wt");

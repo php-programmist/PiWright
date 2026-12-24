@@ -178,6 +178,8 @@ impl SessionHub {
                     }
                     if !state.subagents.is_empty() || !state.workflows.is_empty() {
                         state.waiting_subagents = true;
+                        drop(loops);
+                        self.hold_for_subagents(&host_id);
                         return;
                     }
                     state.checking = true;
@@ -189,7 +191,12 @@ impl SessionHub {
                 self.run_step(step).await;
             }
             Msg::Watchdog { host_id, gen } => {
-                let resolve = {
+                enum Watch {
+                    Rearm,
+                    Hold,
+                    Resolve,
+                }
+                let action = {
                     let mut loops = self.loops.lock().expect("loops");
                     let Some(state) = loops.by_host.get_mut(&host_id) else { return };
                     if gen != state.watchdog_gen {
@@ -200,19 +207,26 @@ impl SessionHub {
                     }
                     if state.grace_pending || !self.session_settled(&host_id) {
                         self.arm_watchdog(&host_id, state);
-                        return;
+                        Watch::Rearm
+                    } else if !state.subagents.is_empty() || !state.workflows.is_empty() {
+                        // Clearing the set here used to start the next iteration while a subagent was still alive.
+                        state.waiting_subagents = true;
+                        self.arm_watchdog(&host_id, state);
+                        Watch::Hold
+                    } else {
+                        state.grace_pending = false;
+                        state.grace_gen += 1;
+                        Watch::Resolve
                     }
-                    state.subagents.clear();
-                    state.workflows.clear();
-                    state.waiting_subagents = false;
-                    state.grace_pending = false;
-                    state.grace_gen += 1;
-                    true
                 };
-                if resolve {
-                    self.emit_pi(&host_id, json!({ "type": "notify", "message": "loop: turn resolved by watchdog", "isError": true }));
-                    let step = self.on_turn_end(&host_id);
-                    self.run_step(step).await;
+                match action {
+                    Watch::Rearm => {}
+                    Watch::Hold => self.hold_for_subagents(&host_id),
+                    Watch::Resolve => {
+                        self.emit_pi(&host_id, json!({ "type": "notify", "message": "loop: turn resolved by watchdog", "isError": true }));
+                        let step = self.on_turn_end(&host_id);
+                        self.run_step(step).await;
+                    }
                 }
             }
             Msg::Subagents { host_id, kind, id } => {
@@ -437,6 +451,16 @@ impl SessionHub {
         }
     }
 
+    fn hold_for_subagents(&self, host_id: &str) {
+        let Some(entry) = self.sessions.lock().expect("sessions").get(host_id).cloned() else { return };
+        entry.waiting_subagents.store(true, std::sync::atomic::Ordering::SeqCst);
+        let current = entry.state.load(std::sync::atomic::Ordering::SeqCst);
+        if current == super::STATE_READY || current == super::STATE_IDLE {
+            entry.state.store(super::STATE_WAITING, std::sync::atomic::Ordering::SeqCst);
+            super::push_status(&self.events, &entry);
+        }
+    }
+
     fn arm_watchdog(&self, host_id: &str, state: &mut LoopState) {
         state.watchdog_gen += 1;
         let gen = state.watchdog_gen;
@@ -485,6 +509,8 @@ impl SessionHub {
             }
             if !state.subagents.is_empty() || !state.workflows.is_empty() {
                 state.waiting_subagents = true;
+                drop(loops);
+                self.hold_for_subagents(host_id);
                 return Step::None;
             }
             // Nudge turn_end resolves the open work turn; SessionHost withheld the work turn's turn_end.
