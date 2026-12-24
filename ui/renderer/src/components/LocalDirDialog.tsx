@@ -112,7 +112,7 @@ export function LocalDirDialog({
               {askTrust && (
                 <label className="add-project-trust">
                   <input type="checkbox" checked={trust} disabled={busy} onChange={(e) => setTrust(e.target.checked)} />
-                  {t('Trusted')}
+                  {t('Trust the project')}
                 </label>
               )}
               <button className="primary" disabled={busy} onClick={() => void add()}>

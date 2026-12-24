@@ -60,29 +60,44 @@ function AddProjectControl({ onDone }: { onDone: () => void }): React.JSX.Elemen
     }
   }
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') onDone()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [onDone])
+
   const servers = settings?.sshServers ?? []
 
   return (
-    <span className="add-project">
-      {!isWeb && (
-        <label className="add-project-trust">
-          <input type="checkbox" checked={trust} disabled={busy} onChange={(e) => setTrust(e.target.checked)} />
-          {t('Trusted')}
-        </label>
-      )}
-      <button disabled={busy} onClick={() => void pick('native')}>{isWindows ? 'Win' : 'Local'}</button>
-      {isWindows && !isWeb && <button disabled={busy} onClick={() => void pick('wsl')}>WSL</button>}
-      <button disabled={busy} onClick={() => setSshOpen(true)}>SSH</button>
-      <button className="cancel" onClick={onDone}>×</button>
-      {sshOpen && (
-        <SshProjectDialog
-          servers={servers}
-          onDone={onDone}
-          onClose={() => setSshOpen(false)}
-        />
-      )}
-      {localOpen && <LocalDirDialog kind="native" onDone={onDone} onClose={() => setLocalOpen(false)} />}
-    </span>
+    <div className="files-rename-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onDone() }}>
+      <div className="files-rename-box">
+        <div className="files-rename-title">{t('Add project')}</div>
+        <div className="add-project">
+          <button disabled={busy} onClick={() => void pick('native')}>{isWindows ? 'Win' : 'Local'}</button>
+          {isWindows && !isWeb && <button disabled={busy} onClick={() => void pick('wsl')}>WSL</button>}
+          <button disabled={busy} onClick={() => setSshOpen(true)}>SSH</button>
+        </div>
+        {!isWeb && (
+          <label className="add-project-trust">
+            <input type="checkbox" checked={trust} disabled={busy} onChange={(e) => setTrust(e.target.checked)} />
+            {t('Trust the project')}
+          </label>
+        )}
+        <div className="files-rename-actions">
+          <button onClick={onDone}>{t('Cancel')}</button>
+        </div>
+        {sshOpen && (
+          <SshProjectDialog
+            servers={servers}
+            onDone={onDone}
+            onClose={() => setSshOpen(false)}
+          />
+        )}
+        {localOpen && <LocalDirDialog kind="native" onDone={onDone} onClose={() => setLocalOpen(false)} />}
+      </div>
+    </div>
   )
 }
 
@@ -671,7 +686,8 @@ export function SessionsPanel(): React.JSX.Element {
       <div className="panel-head">
         <span>{t('Projects')}</span>
         <span className="spacer" />
-        {adding ? <AddProjectControl onDone={() => setAdding(false)} /> : <button className="icon" title={t('Add project')} onClick={() => setAdding(true)}>+</button>}
+        <button className="icon" title={t('Add project')} onClick={() => setAdding(true)}>+</button>
+        {adding && <AddProjectControl onDone={() => setAdding(false)} />}
         <button className="icon" title={t('Collapse panel')} onClick={collapse}>−</button>
       </div>
       <div className="panel-search">

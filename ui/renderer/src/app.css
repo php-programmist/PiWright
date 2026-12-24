@@ -282,11 +282,6 @@ body {
   font-size: 11.5px;
 }
 
-.add-project > button.cancel {
-  background: transparent;
-  color: var(--muted);
-}
-
 .add-project-trust {
   display: inline-flex;
   align-items: center;
