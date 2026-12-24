@@ -394,6 +394,7 @@ async fn handle_conn(
 struct Request {
     method: String,
     path: String,
+    query: String,
     headers: Vec<(String, String)>,
     content_length: usize,
     upgrade: bool,
@@ -405,7 +406,10 @@ fn parse_request(head: &str) -> Option<Request> {
     let mut parts = request.split(' ');
     let method = parts.next()?.to_string();
     let target = parts.next()?;
-    let path = target.split('?').next().unwrap_or("/").to_string();
+    let (path, query) = match target.split_once('?') {
+        Some((path, query)) => (path.to_string(), query.to_string()),
+        None => (target.to_string(), String::new()),
+    };
     let mut headers = Vec::new();
     for line in lines {
         if line.is_empty() {
@@ -422,6 +426,7 @@ fn parse_request(head: &str) -> Option<Request> {
     Some(Request {
         method,
         path,
+        query,
         headers,
         content_length,
         upgrade,
@@ -491,8 +496,15 @@ async fn route(
     auth: &Auth,
 ) -> std::io::Result<()> {
     match (request.method.as_str(), request.path.as_str()) {
-        ("GET", "/login") => write_text(stream, 200, "OK", &[], &login_page(false)).await,
+        ("GET", "/login") => {
+            let error = request
+                .query
+                .split('&')
+                .any(|part| part.split('#').next().unwrap_or(part) == "e=1");
+            write_text(stream, 200, "OK", &["Cache-Control: no-store"], &login_page(error)).await
+        }
         ("POST", "/login") => login(stream, request, body, peer, auth).await,
+        ("GET", "/icon.ico") => serve_icon(stream, auth).await,
         ("GET", path) => {
             if !cookie_ok(auth, request) {
                 return redirect(stream, "/login", None).await;
@@ -515,7 +527,7 @@ async fn login(
     }
     let ip = peer.ip().to_string();
     if locked(auth, &ip) {
-        return write_text(stream, 429, "Too Many Requests", &[], &login_page(true)).await;
+        return write_text(stream, 429, "Too Many Requests", &["Cache-Control: no-store"], &login_page(true)).await;
     }
     let pin = form_pin(body);
     let expected = auth.pin.lock().expect("pin").clone();
@@ -526,8 +538,9 @@ async fn login(
     auth.fails.lock().expect("fails").remove(&ip);
     let token = random_token();
     auth.cookies.lock().expect("cookies").insert(token.clone());
-    let cookie = format!("{COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/");
-    redirect(stream, "/", Some(&cookie)).await
+    let cookie = format!("Set-Cookie: {COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/");
+    let body = "<!doctype html><meta http-equiv=\"refresh\" content=\"0;url=/\"><script>location.replace('/')</script>";
+    write_text(stream, 200, "OK", &[&cookie, "Cache-Control: no-store"], body).await
 }
 
 fn form_pin(body: &[u8]) -> String {
@@ -561,28 +574,104 @@ fn note_failure(auth: &Auth, ip: &str) {
     fails.insert(ip.to_string(), (count, Instant::now() + LOCKOUT));
 }
 
-fn login_page(locked: bool) -> String {
-    let error = if locked { "<p>Too many attempts</p>" } else { "" };
+fn login_page(error: bool) -> String {
+    let (lang, title, hint, submit, message) = if crate::settings::get().get("language").and_then(Value::as_str) == Some("ru")
+    {
+        (
+            "ru",
+            "PiWright remote — вход",
+            "Введи PIN из настроек PiWright (Notifications → Remote).",
+            "Войти",
+            "Неверный PIN или слишком много попыток.",
+        )
+    } else {
+        (
+            "en",
+            "PiWright remote — sign in",
+            "Enter the PIN from PiWright settings (Notifications → Remote).",
+            "Sign in",
+            "Wrong PIN or too many attempts.",
+        )
+    };
+    let err = if error {
+        format!(r#"<div class="err">{message}</div>"#)
+    } else {
+        String::new()
+    };
     format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><title>PiWright</title></head><body>\
-<form method=\"post\" action=\"/login\"><label>PIN <input name=\"pin\" inputmode=\"numeric\" maxlength=\"6\" autofocus></label>\
-<button type=\"submit\">Open</button></form>{error}</body></html>"
+        r#"<!doctype html>
+<html lang="{lang}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>{title}</title>
+<link rel="icon" href="/icon.ico">
+<style>
+  :root{{color-scheme:dark}}
+  body{{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+       background:#101014;color:#e6e8ea;font:15px/1.5 -apple-system,"Segoe UI",Roboto,sans-serif}}
+  form{{width:min(340px,88vw);background:#17171c;border:1px solid #2a2a33;border-radius:14px;
+       padding:22px 20px;box-shadow:0 12px 40px rgba(0,0,0,.45)}}
+  h1{{font-size:16px;margin:0 0 4px;font-weight:650}}
+  p{{color:#9aa0a4;margin:0 0 16px;font-size:13px}}
+  input{{width:100%;box-sizing:border-box;background:#101014;border:1px solid #2a2a33;border-radius:9px;
+        padding:12px 14px;color:#e6e8ea;font:600 20px/1 ui-monospace,monospace;letter-spacing:.18em;text-align:center}}
+  button{{margin-top:12px;width:100%;padding:12px;border:0;border-radius:9px;background:#3f7fbf;color:#fff;
+         font:600 14px/1 inherit}}
+  .err{{color:#e07a72;font-size:13px;margin:10px 0 0}}
+</style></head><body>
+<form method="post" action="/login">
+  <h1>PiWright remote</h1>
+  <p>{hint}</p>
+  <input name="pin" inputmode="numeric" autocomplete="one-time-code" autofocus maxlength="7" placeholder="000 000">
+  <button type="submit">{submit}</button>
+  {err}
+</form></body></html>"#
     )
+}
+
+async fn serve_icon(stream: &mut TcpStream, auth: &Auth) -> std::io::Result<()> {
+    let root = auth.static_root.lock().expect("static root").clone();
+    let Some(root) = root else {
+        return write_text(stream, 404, "Not Found", &[], "not found").await;
+    };
+    if let Some(file) = safe_file(&root, "icon.ico") {
+        if let Ok(bytes) = std::fs::read(&file) {
+            return write_bytes(stream, mime_of(&file), &bytes, &[]).await;
+        }
+    }
+    write_text(stream, 404, "Not Found", &[], "not found").await
 }
 
 async fn serve(stream: &mut TcpStream, path: &str, auth: &Auth) -> std::io::Result<()> {
     let root = auth.static_root.lock().expect("static root").clone();
     let Some(root) = root else {
-        return write_text(stream, 200, "OK", &[], "<!doctype html><title>PiWright</title>").await;
+        return write_text(
+            stream,
+            200,
+            "OK",
+            &["Cache-Control: no-store"],
+            "<!doctype html><title>PiWright</title><p>UI bundle not found</p>",
+        )
+        .await;
     };
     let rel = if path == "/" { "index.html" } else { path.trim_start_matches('/') };
-    let Some(file) = safe_file(&root, rel) else {
-        return write_text(stream, 404, "Not Found", &[], "not found").await;
-    };
-    match std::fs::read(&file) {
-        Ok(bytes) => write_bytes(stream, &mime_of(&file), &bytes).await,
-        Err(_) => write_text(stream, 404, "Not Found", &[], "not found").await,
+    if let Some(file) = safe_file(&root, rel) {
+        if let Ok(bytes) = std::fs::read(&file) {
+            let extra: &[&str] = if mime_of(&file).starts_with("text/html") {
+                &["Cache-Control: no-store"]
+            } else {
+                &[]
+            };
+            return write_bytes(stream, mime_of(&file), &bytes, extra).await;
+        }
     }
+    if !rel.contains('.') {
+        if let Some(file) = safe_file(&root, "index.html") {
+            if let Ok(bytes) = std::fs::read(&file) {
+                return write_bytes(stream, "text/html; charset=utf-8", &bytes, &["Cache-Control: no-store"]).await;
+            }
+        }
+    }
+    write_text(stream, 404, "Not Found", &[], "not found").await
 }
 
 fn safe_file(root: &Path, rel: &str) -> Option<PathBuf> {
@@ -669,7 +758,7 @@ async fn upgrade(stream: &mut TcpStream, request: &Request) -> std::io::Result<(
 }
 
 async fn redirect(stream: &mut TcpStream, location: &str, cookie: Option<&str>) -> std::io::Result<()> {
-    let mut extra = vec![format!("Location: {location}")];
+    let mut extra = vec![format!("Location: {location}"), "Cache-Control: no-store".to_string()];
     if let Some(cookie) = cookie {
         extra.push(format!("Set-Cookie: {cookie}"));
     }
@@ -687,8 +776,8 @@ async fn write_text(
     write_bytes_typed(stream, code, reason, "text/html; charset=utf-8", extra, body.as_bytes()).await
 }
 
-async fn write_bytes(stream: &mut TcpStream, mime: &str, body: &[u8]) -> std::io::Result<()> {
-    write_bytes_typed(stream, 200, "OK", mime, &[], body).await
+async fn write_bytes(stream: &mut TcpStream, mime: &str, body: &[u8], extra: &[&str]) -> std::io::Result<()> {
+    write_bytes_typed(stream, 200, "OK", mime, extra, body).await
 }
 
 async fn write_bytes_typed(
@@ -751,6 +840,7 @@ mod tests {
         let request = parse_request("GET /rpc?x=1 HTTP/1.1\r\nUpgrade: websocket\r\nContent-Length: 5\r\n\r\n").expect("request");
         assert_eq!(request.method, "GET");
         assert_eq!(request.path, "/rpc");
+        assert_eq!(request.query, "x=1");
         assert_eq!(request.content_length, 5);
         assert!(request.upgrade);
         assert_eq!(header(&request.headers, "upgrade"), Some("websocket"));

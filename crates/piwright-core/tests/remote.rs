@@ -191,6 +191,7 @@ async fn pin_opens_same_ui_and_bad_pin_does_not() {
     let ui = dir.join("ui");
     std::fs::create_dir_all(&ui).unwrap();
     std::fs::write(ui.join("index.html"), "<!doctype html><title>PiWright</title><p>SAME-UI</p>").unwrap();
+    std::fs::write(ui.join("icon.ico"), b"ICO").unwrap();
     std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
     std::env::set_var("PIWRIGHT_UI_DIST", &ui);
     let port = free_port();
@@ -214,6 +215,23 @@ async fn pin_opens_same_ui_and_bad_pin_does_not() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert!(running);
+    let login_page = http(
+        port,
+        &format!("GET /login HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(login_page.contains("#101014"), "{login_page}");
+    assert!(login_page.contains("viewport"), "{login_page}");
+    let login_err = http(
+        port,
+        &format!("GET /login?e=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(login_err.contains("Wrong PIN or too many attempts."), "{login_err}");
+    let icon = http(
+        port,
+        &format!("GET /icon.ico HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(icon.starts_with("HTTP/1.1 200 "), "icon must be public: {icon}");
+    assert!(!icon.contains("Location: /login"), "icon must not redirect to login: {icon}");
     let bad = http(
         port,
         &format!(
@@ -231,11 +249,23 @@ async fn pin_opens_same_ui_and_bad_pin_does_not() {
         ),
     );
     let token = cookie_token(&good).expect("cookie");
+    assert!(good.starts_with("HTTP/1.1 200 "), "good pin must return 200: {good}");
     let page = http(
         port,
         &format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: pi_remote={token}\r\nConnection: close\r\n\r\n"),
     );
     assert!(page.contains("SAME-UI"), "phone should get the same ui files");
+    assert!(page.contains("no-store"), "html must not be cached: {page}");
+    let spa = http(
+        port,
+        &format!("GET /chat/1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: pi_remote={token}\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(spa.contains("SAME-UI"), "extensionless paths fall back to index.html: {spa}");
+    let missing = http(
+        port,
+        &format!("GET /missing.js HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: pi_remote={token}\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(missing.starts_with("HTTP/1.1 404"), "paths with an extension stay 404: {missing}");
     let mut request = format!("ws://127.0.0.1:{port}/rpc").into_client_request().unwrap();
     request.headers_mut().insert("Cookie", format!("pi_remote={token}").parse().unwrap());
     request
