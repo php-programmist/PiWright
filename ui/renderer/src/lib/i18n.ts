@@ -583,8 +583,8 @@ const RU: Record<string, string> = {
   'Enable kanban boards (agent tools and the boards panel)':
     'Включить канбан-доски (инструменты агента и панель досок)',
   'Failed to load': 'Не удалось загрузить',
-  'The extension adds kanban board tools to the agent: pick up a task, create and move cards, leave a comment with links to the session and commits. Boards are stored in .piwright/kanban at the root of the main repository (worktree sessions see a single board) and are committed together with the code; attachments go to .piwright/kanban/attachments (not committed to git).':
-    'Расширение добавляет агенту инструменты канбан-доски: взять задачу в работу, создать и переместить карточку, оставить комментарий со ссылкой на сессию и коммитами. Доски хранятся в .piwright/kanban в корне главного репозитория (worktree-сессии видят одну доску) и коммитятся вместе с кодом; вложения — в .piwright/kanban/attachments (в git не попадают).',
+  'The extension adds kanban board tools to the agent: pick up a task, create and move cards, leave a comment with links to the session and commits. Boards are stored in .piwright/kanban at the root of the main repository (worktree sessions see a single board) and are committed together with the code. Attachments go to .piwright/kanban/attachments.':
+    'Расширение добавляет агенту инструменты канбан-доски: взять задачу в работу, создать и переместить карточку, оставить комментарий со ссылкой на сессию и коммитами. Доски хранятся в .piwright/kanban в корне главного репозитория (worktree-сессии видят одну доску) и коммитятся вместе с кодом. Вложения — в .piwright/kanban/attachments.',
   'GitLab': 'GitLab',
   'Enable GitLab (merge requests and pipelines via glab)':
     'Включить GitLab (merge request и пайплайны через glab)',

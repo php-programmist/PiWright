@@ -530,7 +530,7 @@ const LOOPS_EXPLANATION =
   'The loop repeats the same prompt in a new session after each turn. Tick the “Loop” checkbox next to the input field, write an exit condition and send the prompt: after each turn the condition is checked — if it is not met, the next iteration starts (20 by default, the limit can be changed on the fly) in a new session named “name (2)”, “name (3)”… The loop stops when the agent reports that the condition is met, a turn passes without tool calls, the limit is exhausted, or 3 iterations in a row start faster than 10 seconds. Useful for long multi-step tasks — working through a task list, refactoring in chunks, iterative debugging: each iteration starts with a clean context and the same prompt.'
 
 const KANBAN_EXPLANATION =
-  'The extension adds kanban board tools to the agent: pick up a task, create and move cards, leave a comment with links to the session and commits. Boards are stored in .piwright/kanban at the root of the main repository (worktree sessions see a single board) and are committed together with the code; attachments go to .piwright/kanban/attachments (not committed to git).'
+  'The extension adds kanban board tools to the agent: pick up a task, create and move cards, leave a comment with links to the session and commits. Boards are stored in .piwright/kanban at the root of the main repository (worktree sessions see a single board) and are committed together with the code. Attachments go to .piwright/kanban/attachments.'
 
 const AUTO_SESSION_RENAME_EXPLANATION =
   'When enabled, the first prompt of a new session asks the model for a 2–3 word title and renames the session. When off, the session keeps its default title until you rename it. Manual rename and the agent rename_session tool stay available.'
