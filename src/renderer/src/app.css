@@ -2606,9 +2606,15 @@ pre.code-block {
 }
 
 .info-message {
-  align-self: center;
-  color: var(--faint);
+  align-self: stretch;
+  color: var(--text);
   font-size: 0.9em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--blue);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--panel-bg);
 }
 
 .entry-error {

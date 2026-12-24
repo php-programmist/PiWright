@@ -167,7 +167,16 @@ main {
   color: #a9b7c6;
 }
 
-.info { color: var(--muted); font-size: 13px; }
+.info {
+  color: var(--text);
+  font-size: 13px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: var(--panel);
+}
 .error { color: var(--red); font-size: 13px; }
 
 #dialogs:empty { display: none; }
