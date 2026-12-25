@@ -7,6 +7,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useSessionsStore } from '../stores/sessions'
 import { useChatStore } from '../stores/chat'
 import { parentTabKey, tabId, useCenterProject, useTabsStore, type ProjectTab, type TabKind } from '../stores/tabs'
+import { advancedFlag } from '../../../shared/advanced'
+import { isPhone } from '../api/web'
 import { useFilesStore } from '../stores/files'
 import { useDeployStore } from '../stores/deploy'
 import { useDeploySyncStore } from '../stores/deploy-sync'
@@ -214,11 +216,24 @@ function typeLabel(kind: MenuState['kind'], t: T): string {
   }
 }
 
-export function TabBar(): React.JSX.Element | null {
+export function TabBar({
+  phoneBoards = false,
+  onPhoneShowBoards,
+  onPhoneHideBoards,
+  onPhoneBack,
+}: {
+  phoneBoards?: boolean
+  onPhoneShowBoards?: () => void
+  onPhoneHideBoards?: () => void
+  onPhoneBack?: () => void
+} = {}): React.JSX.Element | null {
   const t = useT()
   const activeProjectKey = useTabsStore((s) => s.activeProjectKey)
   const activeHostId = useSessionsStore((s) => s.activeHostId)
   const activeAll = useSessionsStore((s) => s.active)
+  const settingsProjects = useSessionsStore((s) => s.settings?.projects)
+  const projectList = useSessionsStore((s) => s.projects)
+  const settings = useSessionsStore((s) => s.settings)
   const chatHosts = useChatStore((s) => s.hosts)
   const deploySyncStates = useDeploySyncStore((s) => s.byTab)
   const gitlabLoading = useGitLabTabLoadStore((s) => s.loadingIds)
@@ -230,7 +245,11 @@ export function TabBar(): React.JSX.Element | null {
   const centerProject = useCenterProject()
 
   // Фоновые сессии (вкладка закрыта, агент работает) не рисуются вкладками — только строка в панели.
-  const sessionRows = activeProjectKey !== null ? activeAll.filter((r) => parentTabKey(r.project) === activeProjectKey) : []
+  const sessionRows = isPhone
+    ? activeAll
+    : activeProjectKey !== null
+      ? activeAll.filter((r) => parentTabKey(r.project) === activeProjectKey)
+      : []
   const regularRows = sessionRows.filter((r) => splitWorktreeHostDir(r.project.dir) === null)
   const wtRows = sessionRows.filter((r) => splitWorktreeHostDir(r.project.dir) !== null)
   const sessionActive = sessionRows.some((r) => r.hostId === activeHostId) && (entry?.activeId ?? null) === null
@@ -252,7 +271,7 @@ export function TabBar(): React.JSX.Element | null {
     }
   }, [menu])
 
-  if (activeProjectKey === null) return null
+  if (!isPhone && activeProjectKey === null) return null
 
   const closeSession = async (hostId: string, askCleanup = true): Promise<void> => {
     await closeSessionAndSweepWorktree(hostId, askCleanup)
@@ -266,11 +285,16 @@ export function TabBar(): React.JSX.Element | null {
       })()
 
   const newSession = async (): Promise<void> => {
-    if (baseProject === null) return
-    const ref = await window.piwright.newSession(baseProject)
-    useTabsStore.getState().setActiveProject(parentTabKey(baseProject))
-    useTabsStore.getState().activateSession(baseProject)
+    const activeRow = activeAll.find((r) => r.hostId === activeHostId)
+    const project = isPhone
+      ? (activeRow?.project ?? settingsProjects?.[0] ?? projectList[0]?.project ?? null)
+      : baseProject
+    if (project === null) return
+    const ref = await window.piwright.newSession(project)
+    useTabsStore.getState().setActiveProject(parentTabKey(project))
+    useTabsStore.getState().activateSession(project)
     useSessionsStore.getState().setActive(ref.hostId)
+    if (isPhone) onPhoneHideBoards?.()
   }
 
   const createWorktree = async (): Promise<void> => {
@@ -300,6 +324,7 @@ export function TabBar(): React.JSX.Element | null {
 
   const activateTab = (tab: ProjectTab): void => {
     useTabsStore.getState().setActive(tab.project, tabId(tab))
+    if (isPhone && (tab.kind === 'kanban' || tab.kind === 'task')) onPhoneHideBoards?.()
     if (tab.kind === 'file') void useFilesStore.getState().openFile(tab.project, tab.path ?? '')
     if (tab.kind === 'diff' && tab.hash === undefined && tab.iid === undefined) void useGitStore.getState().openFile(tab.project, tab.path ?? '')
   }
@@ -414,9 +439,16 @@ export function TabBar(): React.JSX.Element | null {
         return (
           <div
             key={r.hostId}
-            className={`tab session${r.hostId === activeHostId && (entry?.activeId ?? null) === null ? ' active' : ''}`}
+            className={`tab session${r.hostId === activeHostId && (entry?.activeId ?? null) === null && (!isPhone || activeProjectKey === parentTabKey(r.project)) ? ' active' : ''}`}
             title={r.title}
             onClick={() => {
+              if (isPhone) {
+                onPhoneHideBoards?.()
+                useTabsStore.getState().setActiveProject(parentTabKey(r.project))
+                useTabsStore.getState().activateSession(r.project)
+                useSessionsStore.getState().setActive(r.hostId)
+                return
+              }
               useTabsStore.getState().activateSession(r.project)
               useSessionsStore.getState().setActive(r.hostId)
             }}
@@ -441,15 +473,39 @@ export function TabBar(): React.JSX.Element | null {
         )
   }
 
+  const kanbanOn = settings !== null && advancedFlag(settings, centerProject, 'kanbanEnabled')
+  const showPhoneBack = isPhone && (phoneBoards || activeTab?.kind === 'kanban' || activeTab?.kind === 'task')
+
   return (
     <div className="tab-bar">
+      {showPhoneBack && (
+        <button type="button" className="icon tab-add" title={t('Back to chat')} onClick={() => onPhoneBack?.()}>
+          <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M10.5 3.5 6 8l4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      )}
       {kanbanTabs.map(renderProjectTab)}
-      {regularRows.map(renderSessionTab)}
+      {(isPhone ? sessionRows : regularRows).map(renderSessionTab)}
       <button className="icon tab-add" title={t('New session')} onClick={() => void newSession()}>
         {NEW_SESSION_ICON}
       </button>
-      {wtRows.map(renderSessionTab)}
-      {wtCreating ? (
+      {isPhone && kanbanOn && (
+        <button
+          type="button"
+          className={`icon tab-add${phoneBoards ? ' active' : ''}`}
+          title={t('Kanban')}
+          onClick={() => (phoneBoards ? onPhoneHideBoards?.() : onPhoneShowBoards?.())}
+        >
+          <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+            <rect x="1.5" y="2.5" width="3.6" height="11" rx="1" fill="none" stroke="currentColor" strokeWidth="1.3" />
+            <rect x="6.2" y="2.5" width="3.6" height="8" rx="1" fill="none" stroke="currentColor" strokeWidth="1.3" />
+            <rect x="10.9" y="2.5" width="3.6" height="11" rx="1" fill="none" stroke="currentColor" strokeWidth="1.3" />
+          </svg>
+        </button>
+      )}
+      {!isPhone && wtRows.map(renderSessionTab)}
+      {!isPhone && (wtCreating ? (
         <input
           autoFocus
           className="tab-add-input"
@@ -468,8 +524,8 @@ export function TabBar(): React.JSX.Element | null {
         <button className="icon tab-add" title={t('New worktree')} onClick={() => setWtCreating(true)}>
           {WORKTREE_ICON}
         </button>
-      )}
-      {otherTabs.map(renderProjectTab)}
+      ))}
+      {!isPhone && otherTabs.map(renderProjectTab)}
       {menu !== null && (
         <div className="tab-menu" style={{ left: menu.x, top: menu.y }} ref={menuRef}>
           {menu.isSession && (

@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { DialogCard } from '../../components/DialogCard'
 import { confirmDialog } from '../../components/ConfirmDialog'
 import { Markdown } from '../../components/Markdown'
@@ -25,6 +26,7 @@ import { base64FromBytes, isImageFilePath, removeAttachmentRef, splitAttachmentR
 import { errorMessage } from '../../../../shared/errors'
 import { PLAN_WIDGET_KEY, TODO_WIDGET_KEY, parseTodoLines } from '../../../../shared/todo'
 import { useT } from '../../lib/i18n'
+import { isPhone } from '../../api/web'
 import { formatCompactDuration } from '../../lib/duration'
 import { injectIntoPrompt, onPromptInject } from '../../lib/prompt-inject'
 import { onAttachmentInject } from '../../lib/attachment-inject'
@@ -804,11 +806,34 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
     addAttachmentRef.current = addAttachment
   }, [addAttachment])
 
+  const [phoneRead, setPhoneRead] = useState(false)
+  const phoneChatOpen = activeHostId !== null && status !== null
+  useEffect(() => {
+    if (!isPhone) return
+    document.documentElement.classList.toggle('phone-read', phoneRead && phoneChatOpen)
+    return () => {
+      document.documentElement.classList.remove('phone-read')
+    }
+  }, [phoneRead, phoneChatOpen])
+  const phoneReadExit = isPhone
+    ? createPortal(
+        <button type="button" className="phone-read-exit" title={t('Exit read mode')} onClick={() => setPhoneRead(false)}>
+          <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          </svg>
+        </button>,
+        document.body
+      )
+    : null
+
   if (activeHostId === null || status === null) {
     return (
-      <main className="chat-empty">
-        <div className="panel-hint">{t('Create or pick a session on the left')}</div>
-      </main>
+      <>
+        {phoneReadExit}
+        <main className="chat-empty">
+          <div className="panel-hint">{t('Create or pick a session on the left')}</div>
+        </main>
+      </>
     )
   }
 
@@ -1174,6 +1199,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
   )
   return (
     <>
+      {phoneReadExit}
       <header className="header">
         <span className={`dot ${status.state}`} />
         <span className="state">{t(STATUS_LABEL[status.state] ?? status.state)}</span>
@@ -1561,6 +1587,14 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
           />
         )}
         </div>
+        {isPhone && (
+          <button type="button" className="attach phone-read-toggle" title={t('Read mode')} onClick={() => setPhoneRead((v) => !v)}>
+            <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+              <path d="M8 8h8M8 12h8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
+          </button>
+        )}
         <button className="attach" title={t('Attach file')} onClick={() => void attachFile()} disabled={project === null}>
           <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
             <path

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { SessionsPanel } from './components/SessionsPanel'
 import { StatusSessionsPanel } from './components/StatusSessionsPanel'
 import { TabBar } from './components/TabBar'
@@ -69,6 +69,7 @@ import { resolveBoardTheme } from './lib/kanban-tree-prefs'
 import { useT } from './lib/i18n'
 import { playNotificationSound } from './lib/sounds'
 import { advancedFlag, advancedProjectKey } from '../../shared/advanced'
+import { isPhone } from './api/web'
 
 export function App(): React.JSX.Element {
   const t = useT()
@@ -102,6 +103,7 @@ export function App(): React.JSX.Element {
   const busyCount = useMemo(() => activeAll.filter((r) => r.dot === 'busy').length, [activeAll])
   const attentionCount = useMemo(() => activeAll.filter((r) => r.dot === 'confirm' || r.dot === 'question').length, [activeAll])
   const hydratedRef = useRef(false)
+  const [phoneBoards, setPhoneBoards] = useState(false)
   const theme = settings?.theme ?? 'dark'
   const chatFontSize = settings?.chatFontSize ?? 14
 
@@ -421,6 +423,14 @@ export function App(): React.JSX.Element {
   const sessionRows = activeProjectKey !== null ? activeAll.filter((r) => parentTabKey(r.project) === activeProjectKey) : []
   const sessionActive = sessionRows.some((r) => r.hostId === activeHostId) && (tabEntry?.activeId ?? null) === null
   const activeTab = !sessionActive && tabEntry !== undefined ? (tabEntry.tabs.find((tab) => tabId(tab) === tabEntry.activeId) ?? null) : null
+  const phoneTabKey = activeTab !== null ? tabId(activeTab) : null
+  const phoneTabKeyRef = useRef<string | null>(null)
+  useEffect(() => {
+    const prev = phoneTabKeyRef.current
+    phoneTabKeyRef.current = phoneTabKey
+    if (!isPhone || !phoneBoards) return
+    if (prev !== phoneTabKey && activeTab !== null && (activeTab.kind === 'kanban' || activeTab.kind === 'task')) setPhoneBoards(false)
+  }, [phoneBoards, phoneTabKey, activeTab])
   const closeActiveTab = (): void => {
     if (activeTab !== null) useTabsStore.getState().closeTab(activeTab.project, tabId(activeTab))
   }
@@ -537,9 +547,22 @@ export function App(): React.JSX.Element {
     }
   }, [applyEvent, applyChatStatus, applySessionsStatus, load, t])
 
+  const backToSession = (): void => {
+    setPhoneBoards(false)
+    const st = useSessionsStore.getState()
+    const row = st.active.find((r) => r.hostId === st.activeHostId) ?? st.active[0]
+    if (row !== undefined) {
+      useTabsStore.getState().setActiveProject(parentTabKey(row.project))
+      useTabsStore.getState().activateSession(row.project)
+      st.setActive(row.hostId)
+      return
+    }
+    if (activeTab !== null) useTabsStore.getState().activateSession(activeTab.project)
+  }
+
   return (
-    <div className="app">
-      <AppHeader />
+    <div className={isPhone ? 'app phone' : 'app'}>
+      {!isPhone && <AppHeader />}
       <GitLabPipelineWatch />
       <ConfirmDialogHost />
       <CheckoutProblemDialog />
@@ -550,10 +573,12 @@ export function App(): React.JSX.Element {
       <TabSwitcherHost />
       <SearchEverywhereHost />
       <ErrorToasts />
-      {settingsOpen && <SettingsView />}
-      {statsOpen && <StatsView />}
+      {!isPhone && settingsOpen && <SettingsView />}
+      {!isPhone && statsOpen && <StatsView />}
       {(
         <div className="layout">
+          {!isPhone && (
+            <>
           <div className="left-bar">
             <button
               className={leftRail === 'projects' && !sidebarCollapsed ? 'active' : ''}
@@ -598,13 +623,22 @@ export function App(): React.JSX.Element {
           </div>
           {leftRail === 'projects' && !sidebarCollapsed && <SessionsPanel />}
           {leftRail === 'status' && <StatusSessionsPanel />}
+            </>
+          )}
           <div className="workspace">
             <div className="content-row">
               <div className="chat-column">
-                <TabBar />
-                {sessionActive ? (
+                <TabBar
+                  phoneBoards={phoneBoards}
+                  onPhoneShowBoards={() => setPhoneBoards(true)}
+                  onPhoneHideBoards={() => setPhoneBoards(false)}
+                  onPhoneBack={backToSession}
+                />
+                {isPhone && phoneBoards ? (
+                  <KanbanPanel fill onOpen={() => setPhoneBoards(false)} />
+                ) : sessionActive || (isPhone && activeHostId !== null && activeTab !== null && activeTab.kind !== 'kanban' && activeTab.kind !== 'task') ? (
                   <ChatView key={activeHostId ?? 'none'} chat={chat ?? null} />
-                ) : activeTab === null ? (
+                ) : activeTab === null || (isPhone && activeTab.kind !== 'kanban' && activeTab.kind !== 'task') ? (
                   <div className="center-empty" />
                 ) : activeTab.kind === 'file' ? (
                   <FileViewer key={activeTab.path} tab={activeTab} />
@@ -642,21 +676,21 @@ export function App(): React.JSX.Element {
                   <TranscriptView key={activeTab.path} project={activeTab.project} summary={activeTab.summary!} />
                 )}
               </div>
-              <div className="right-side">
+              {!isPhone && <div className="right-side">
                 {gitOpen && <GitPanel />}
                 {filesOpen && <FilesPanel />}
                 {kanbanEnabled && kanbanOpen && <KanbanPanel />}
                 {dbOpen && <DBPanel />}
                 {deployOpen && <DeployPanel />}
                 {gitlabEnabled && gitlabOpen && <GitLabPanel />}
-              </div>
+              </div>}
             </div>
-            {termOpen && <TerminalPanel />}
-            {gitLogOpen && <GitLogPanel />}
-            {transferLogOpen && <TransferLogPanel />}
-            <FindHost />
+            {!isPhone && termOpen && <TerminalPanel />}
+            {!isPhone && gitLogOpen && <GitLogPanel />}
+            {!isPhone && transferLogOpen && <TransferLogPanel />}
+            {!isPhone && <FindHost />}
           </div>
-          <div className="right-bar">
+          {!isPhone && <div className="right-bar">
             <button className={gitOpen ? 'active' : ''} title={t('Git')} onClick={toggleGit}>
               <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
                 <line x1="1" y1="8" x2="15" y2="8" stroke="currentColor" strokeWidth="1.4" />
@@ -789,7 +823,7 @@ export function App(): React.JSX.Element {
                 <line x1="8.5" y1="11" x2="12" y2="11" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
               </svg>
             </button>
-          </div>
+          </div>}
         </div>
       )}
     </div>

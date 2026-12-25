@@ -853,6 +853,8 @@ const RU: Record<string, string> = {
 
   // MCP
   'Back to chat': 'Вернуться к чату',
+  'Read mode': 'Режим чтения',
+  'Exit read mode': 'Выйти из режима чтения',
   'Open file': 'Открыть файл',
   'Import JSON': 'Импорт JSON',
   '+ Add server': '+ Добавить сервер',

@@ -141,6 +141,7 @@ function BoardRow({
   menuOpen,
   onToggleMenu,
   menuRef,
+  onOpen,
 }: {
   project: ProjectEntry
   board: KanbanBoardSummary
@@ -153,6 +154,7 @@ function BoardRow({
   menuOpen: boolean
   onToggleMenu: () => void
   menuRef: React.Ref<HTMLSpanElement>
+  onOpen?: () => void
 }): React.JSX.Element {
   const t = useT()
   const expanded = useBoardExpanded(project, board.id)
@@ -176,6 +178,7 @@ function BoardRow({
     tabs.setActiveProject(parentTabKey(project))
     tabs.openTab(project, { kind: 'kanban', boardId: board.id, title: board.name })
     useKanbanStore.getState().setOpenCard(`${projectKey(project)}\u0000${board.id}`, cardId)
+    onOpen?.()
   }
 
   if (renaming) {
@@ -203,7 +206,10 @@ function BoardRow({
         <button
           className="kanban-board-name"
           title={t('Open board')}
-          onClick={() => useTabsStore.getState().openTab(project, { kind: 'kanban', boardId: board.id, title: board.name })}
+          onClick={() => {
+            useTabsStore.getState().openTab(project, { kind: 'kanban', boardId: board.id, title: board.name })
+            onOpen?.()
+          }}
         >
           {board.name}
         </button>
@@ -242,7 +248,7 @@ function BoardRow({
 
 /** Панель досок канбана (правый рельс): список досок проекта, добавить, меню «...»
  *  (переименовать / свернуть все / удалить) и раскрытие дерева задач. */
-export function KanbanPanel(): React.JSX.Element {
+export function KanbanPanel({ fill = false, onOpen }: { fill?: boolean; onOpen?: () => void } = {}): React.JSX.Element {
   const project = useCenterProject()
   const boardTheme = useBoardTheme(project)
   const width = useKanbanStore((s) => s.width)
@@ -320,8 +326,8 @@ export function KanbanPanel(): React.JSX.Element {
   }
 
   return (
-    <aside className="kanban-panel" style={{ width, ...kanbanThemeVars(boardTheme) }}>
-      <div className="git-resizer" onMouseDown={startResize} />
+    <aside className={`kanban-panel${fill ? ' fill' : ''}`} style={fill ? kanbanThemeVars(boardTheme) : { width, ...kanbanThemeVars(boardTheme) }}>
+      {!fill && <div className="git-resizer" onMouseDown={startResize} />}
       <div className="git-head">
         <span>{t('Kanban')}</span>
         <span className="spacer" />
@@ -335,6 +341,7 @@ export function KanbanPanel(): React.JSX.Element {
         >
           +
         </button>
+        {!fill && (
         <button
           className="icon"
           title={t('Collapse panel')}
@@ -345,6 +352,7 @@ export function KanbanPanel(): React.JSX.Element {
         >
           −
         </button>
+        )}
       </div>
       <div className="kanban-body">
         {adding && (
@@ -393,6 +401,7 @@ export function KanbanPanel(): React.JSX.Element {
                 menuOpen={menuBoardId === board.id}
                 onToggleMenu={() => setMenuBoardId((current) => (current === board.id ? null : board.id))}
                 menuRef={menuRef}
+                onOpen={onOpen}
               />
             ),
           )

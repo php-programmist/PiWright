@@ -18,3 +18,10 @@ export function isLocalHost(): boolean {
   const host = location.hostname
   return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]'
 }
+
+export function phoneLayout(web: boolean, host: string): boolean {
+  if (!web) return false
+  return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1' && host !== '[::1]'
+}
+
+export const isPhone: boolean = phoneLayout(isWeb, location.hostname)
