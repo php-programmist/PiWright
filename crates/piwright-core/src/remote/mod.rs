@@ -704,25 +704,44 @@ fn mime_of(path: &Path) -> &'static str {
 }
 
 fn discover_root() -> Option<PathBuf> {
-    if let Ok(path) = std::env::var("PIWRIGHT_UI_DIST") {
+    let env = std::env::var("PIWRIGHT_UI_DIST").ok();
+    let cwd = std::env::current_dir().ok();
+    let exe = std::env::current_exe().ok();
+    #[cfg(debug_assertions)]
+    let dev_dist = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../ui/dist"));
+    #[cfg(not(debug_assertions))]
+    let dev_dist: Option<PathBuf> = None;
+    ui_root_from(env.as_deref(), cwd.as_deref(), exe.as_deref(), dev_dist.as_deref())
+}
+
+fn ui_root_from(env: Option<&str>, cwd: Option<&Path>, exe: Option<&Path>, dev_dist: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = env {
         let path = PathBuf::from(path);
         if path.join("index.html").is_file() {
             return Some(path);
         }
     }
-    let mut candidates = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("ui").join("dist"));
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        let mut dir = exe.parent().map(Path::to_path_buf);
-        for _ in 0..6 {
-            let Some(current) = dir else { break };
-            candidates.push(current.join("ui").join("dist"));
-            dir = current.parent().map(Path::to_path_buf);
+    if let Some(path) = dev_dist {
+        if path.join("index.html").is_file() {
+            return Some(path.to_path_buf());
         }
     }
-    candidates.into_iter().find(|path| path.join("index.html").is_file())
+    if let Some(cwd) = cwd {
+        let path = cwd.join("ui").join("dist");
+        if path.join("index.html").is_file() {
+            return Some(path);
+        }
+    }
+    let mut dir = exe.and_then(Path::parent).map(Path::to_path_buf);
+    for _ in 0..6 {
+        let Some(current) = dir else { break };
+        let path = current.join("ui").join("dist");
+        if path.join("index.html").is_file() {
+            return Some(path);
+        }
+        dir = current.parent().map(Path::to_path_buf);
+    }
+    None
 }
 
 async fn read_head(stream: &mut TcpStream) -> std::io::Result<(String, Vec<u8>)> {
@@ -832,8 +851,105 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
 
 #[cfg(test)]
 mod tests {
-    use super::{header, next_backoff, parse_request};
+    use super::{header, next_backoff, parse_request, ui_root_from};
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pwr-ui-root-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("scratch");
+        dir
+    }
+
+    fn write_index(dir: &Path) {
+        std::fs::create_dir_all(dir).expect("dir");
+        std::fs::write(dir.join("index.html"), b"ok").expect("index");
+    }
+
+    #[test]
+    fn ui_root_env_wins_over_dev_and_exe() {
+        let base = scratch("env-wins");
+        let env = base.join("env");
+        let dev = base.join("dev");
+        let exe_dir = base.join("app");
+        write_index(&env);
+        write_index(&dev);
+        write_index(&exe_dir.join("ui").join("dist"));
+        let found = ui_root_from(env.to_str(), None, Some(&exe_dir.join("piwright.exe")), Some(&dev));
+        assert_eq!(found.as_deref(), Some(env.as_path()));
+    }
+
+    #[test]
+    fn ui_root_bad_env_falls_through_to_dev_dist() {
+        let base = scratch("env-miss");
+        let env = base.join("env");
+        let dev = base.join("dev");
+        let cwd = base.join("cwd");
+        let exe_dir = base.join("app");
+        std::fs::create_dir_all(&env).expect("env");
+        write_index(&dev);
+        write_index(&cwd.join("ui").join("dist"));
+        write_index(&exe_dir.join("ui").join("dist"));
+        let found = ui_root_from(env.to_str(), Some(&cwd), Some(&exe_dir.join("piwright.exe")), Some(&dev));
+        assert_eq!(found.as_deref(), Some(dev.as_path()));
+    }
+
+    #[test]
+    fn ui_root_cwd_before_exe_without_dev() {
+        let base = scratch("cwd");
+        let cwd = base.join("cwd");
+        let exe_dir = base.join("app");
+        let cwd_dist = cwd.join("ui").join("dist");
+        write_index(&cwd_dist);
+        write_index(&exe_dir.join("ui").join("dist"));
+        let found = ui_root_from(None, Some(&cwd), Some(&exe_dir.join("piwright.exe")), None);
+        assert_eq!(found.as_deref(), Some(cwd_dist.as_path()));
+    }
+
+    #[test]
+    fn ui_root_finds_exe_directory_dist() {
+        let base = scratch("exe-dir");
+        let exe_dir = base.join("app");
+        let dist = exe_dir.join("ui").join("dist");
+        write_index(&dist);
+        let found = ui_root_from(None, None, Some(&exe_dir.join("piwright.exe")), None);
+        assert_eq!(found.as_deref(), Some(dist.as_path()));
+    }
+
+    #[test]
+    fn ui_root_finds_dist_three_parents_up() {
+        let base = scratch("three");
+        let dist = base.join("a").join("ui").join("dist");
+        write_index(&dist);
+        let exe = base.join("a").join("b").join("c").join("d").join("app.exe");
+        let found = ui_root_from(None, None, Some(&exe), None);
+        assert_eq!(found.as_deref(), Some(dist.as_path()));
+    }
+
+    #[test]
+    fn ui_root_ignores_dist_seven_parents_up() {
+        let base = scratch("seven");
+        let dist = base.join("p6").join("ui").join("dist");
+        write_index(&dist);
+        let exe = base.join("p6").join("p5").join("p4").join("p3").join("p2").join("p1").join("p0").join("app.exe");
+        let found = ui_root_from(None, Some(&base.join("cwd")), Some(&exe), None);
+        assert_eq!(found, None);
+    }
+
+    #[test]
+    fn ui_root_none_when_nothing_matches() {
+        let base = scratch("none");
+        let env = base.join("env");
+        let cwd = base.join("cwd");
+        let dev = base.join("dev");
+        std::fs::create_dir_all(&env).expect("env");
+        std::fs::create_dir_all(&cwd).expect("cwd");
+        std::fs::create_dir_all(&dev).expect("dev");
+        let exe = base.join("app").join("app.exe");
+        assert!(ui_root_from(env.to_str(), Some(&cwd), Some(&exe), Some(&dev)).is_none());
+        assert!(ui_root_from(None, None, None, None).is_none());
+    }
 
     #[test]
     fn parse_request_extracts_method_path_headers_and_upgrade() {
