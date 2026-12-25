@@ -257,6 +257,9 @@ fn rpc_loop() {
                         emit(&json!({ "type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": 1500, "errorMessage": "boom" }));
                         emit(&json!({ "type": "auto_retry_end", "success": true, "attempt": 2 }));
                     }
+                    ("prompt", "hold-retry") => {
+                        emit(&json!({ "type": "auto_retry_start", "attempt": 1, "maxAttempts": 3, "delayMs": 60000, "errorMessage": "boom" }));
+                    }
                     ("prompt", "evt-speed") => {
                         emit(&json!({ "type": "agent_start" }));
                         emit(&json!({ "type": "message_start", "message": { "role": "assistant" } }));
@@ -367,6 +370,11 @@ fn rpc_loop() {
                 respond(&id, command, json!({}));
             }
             "abort" => {
+                emit(&json!({ "type": "agent_end" }));
+                respond(&id, command, json!({}));
+            }
+            "abort_retry" => {
+                emit(&json!({ "type": "auto_retry_end", "success": false, "attempt": 1, "finalError": "Retry cancelled" }));
                 emit(&json!({ "type": "agent_end" }));
                 respond(&id, command, json!({}));
             }

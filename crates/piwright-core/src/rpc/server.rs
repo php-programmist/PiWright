@@ -566,6 +566,7 @@ fn is_session_channel(channel: &str) -> bool {
             | "loops:snapshot"
             | "stats:query"
             | "session:abort"
+            | "session:abort-retry"
             | "session:rewind"
             | "session:edit-prompt"
             | "session:fork"
@@ -760,6 +761,7 @@ fn host_scoped_channel(channel: &str) -> bool {
             | "loop:set-remaining"
             | "loop:get"
             | "session:abort"
+            | "session:abort-retry"
             | "session:rewind"
             | "session:edit-prompt"
             | "session:fork"
@@ -879,6 +881,16 @@ async fn local_session_frame(frame: &ClientFrame, hub: &Arc<SessionHub>, phone: 
             let host_id = frame.args.first().and_then(Value::as_str);
             match host_id {
                 Some(host_id) => match hub.abort(host_id).await {
+                    Ok(_) => value_result(frame.id, json!({ "ok": true, "error": null })),
+                    Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
+                },
+                None => value_result(frame.id, json!({ "ok": false, "error": "Invalid request" })),
+            }
+        }
+        "session:abort-retry" => {
+            let host_id = frame.args.first().and_then(Value::as_str);
+            match host_id {
+                Some(host_id) => match hub.abort_retry(host_id).await {
                     Ok(_) => value_result(frame.id, json!({ "ok": true, "error": null })),
                     Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
                 },

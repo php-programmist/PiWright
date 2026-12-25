@@ -873,6 +873,12 @@ impl SessionHub {
         Ok(json!({ "ok": true, "error": null }))
     }
 
+    pub async fn abort_retry(&self, host_id: &str) -> Result<Value, String> {
+        let entry = self.entry(host_id).await.ok_or_else(|| "unknown host".to_string())?;
+        self.call(&entry, "abort_retry", None).await?;
+        Ok(json!({ "ok": true, "error": null }))
+    }
+
     async fn entry(&self, host_id: &str) -> Option<Arc<Session>> {
         self.sessions.lock().expect("sessions lock").get(host_id).cloned()
     }

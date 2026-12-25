@@ -468,6 +468,44 @@ async fn hold_then_steer_queues_and_abort_ends_turn() {
 }
 
 #[tokio::test]
+async fn abort_retry_cancels_pending_retry() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("abort-retry");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let _ = collect_events(&mut socket, 1).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "hold-retry", [], null])).await;
+    let (result, events) = collect(&mut socket, 2, 1).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    assert_eq!(
+        turn_bodies(&events),
+        vec![json!({
+            "type": "retry_start",
+            "retry": { "attempt": 1, "maxAttempts": 3, "delayMs": 60000, "errorMessage": "boom" }
+        })]
+    );
+    send_invoke_args(&mut socket, 3, "session:abort-retry", json!([host])).await;
+    let (result, events) = collect(&mut socket, 3, 2).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    assert_eq!(
+        turn_bodies(&events),
+        vec![
+            json!({ "type": "retry_end", "end": { "success": false, "attempt": 1, "finalError": "Retry cancelled" } }),
+            json!({ "type": "turn_end" })
+        ]
+    );
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
 async fn tool_update_and_end_reach_ui_events() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let dir = fresh_dir("tool-events");
