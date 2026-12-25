@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use serde_json::{json, Map, Value};
@@ -122,14 +122,32 @@ fn enc1_key() -> Result<[u8; ENC1_KEY_LEN], String> {
     }
     let mut key = [0u8; ENC1_KEY_LEN];
     getrandom::fill(&mut key).map_err(|_| "rng unavailable".to_string())?;
-    fs::write(&path, key).map_err(|error| error.to_string())?;
+    write_key_file(&path, &key)?;
+    Ok(key)
+}
+
+fn write_key_file(path: &Path, key: &[u8; ENC1_KEY_LEN]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
             .map_err(|error| error.to_string())?;
+        file.write_all(key).map_err(|error| error.to_string())?;
+        Ok(())
     }
-    Ok(key)
+    #[cfg(not(unix))]
+    {
+        fs::write(path, key).map_err(|error| error.to_string())
+    }
 }
 
 fn enc1_encrypt(value: &str) -> Result<String, String> {
@@ -336,6 +354,16 @@ mod tests {
         assert!(!blob.contains("secret-value"));
         assert_eq!(enc1_decrypt(&blob).expect("decrypt"), "secret-value");
         assert!(dir.join("secrets.key").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join("secrets.key"))
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
         std::fs::remove_dir_all(&dir).ok();
     }

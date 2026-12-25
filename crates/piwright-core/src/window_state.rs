@@ -52,22 +52,49 @@ pub struct WorkArea {
     pub height: i32,
 }
 
-pub fn user_data_dir_from(explicit: Option<&OsStr>, appdata: Option<&Path>) -> PathBuf {
+pub fn user_data_dir_from(explicit: Option<&OsStr>, base: Option<&Path>) -> PathBuf {
     if let Some(dir) = explicit {
         if !dir.is_empty() {
             return PathBuf::from(dir);
         }
     }
-    match appdata {
+    match base {
         Some(base) => base.join(USER_DATA_DIR_NAME),
         None => PathBuf::from(USER_DATA_DIR_NAME),
+    }
+}
+
+#[cfg(any(not(windows), test))]
+fn xdg_data_base(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
+    if let Some(dir) = xdg_data_home {
+        if !dir.is_empty() {
+            return Some(PathBuf::from(dir));
+        }
+    }
+    match home {
+        Some(dir) if !dir.is_empty() => Some(PathBuf::from(dir).join(".local").join("share")),
+        _ => None,
+    }
+}
+
+fn data_base() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA").map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        xdg_data_base(
+            std::env::var_os("XDG_DATA_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        )
     }
 }
 
 pub fn user_data_dir() -> PathBuf {
     user_data_dir_from(
         std::env::var_os("PIWRIGHT_RUST_USER_DATA").as_deref(),
-        std::env::var_os("APPDATA").as_deref().map(Path::new),
+        data_base().as_deref(),
     )
 }
 
@@ -219,5 +246,22 @@ mod tests {
         assert_eq!(fallback, appdata.join(USER_DATA_DIR_NAME));
         assert_ne!(fallback.file_name().and_then(OsStr::to_str), Some("PiWright"));
         assert_eq!(user_data_dir_from(Some(OsStr::new("")), Some(appdata)), appdata.join(USER_DATA_DIR_NAME));
+    }
+
+    #[test]
+    fn xdg_data_base_prefers_xdg_then_home_share() {
+        let xdg = Some(OsStr::new("/home/user/.xdg"));
+        let home = Some(OsStr::new("/home/user"));
+        assert_eq!(xdg_data_base(xdg, home), Some(PathBuf::from("/home/user/.xdg")));
+        assert_eq!(
+            xdg_data_base(None, home),
+            Some(PathBuf::from("/home/user/.local/share"))
+        );
+        assert_eq!(
+            xdg_data_base(Some(OsStr::new("")), home),
+            Some(PathBuf::from("/home/user/.local/share"))
+        );
+        assert_eq!(xdg_data_base(None, None), None);
+        assert_eq!(xdg_data_base(None, Some(OsStr::new(""))), None);
     }
 }
