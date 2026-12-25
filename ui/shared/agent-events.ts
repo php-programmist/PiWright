@@ -19,11 +19,12 @@ export interface ToolCall {
   parentToolCallId: string | null
 }
 
-/** Итог инструмента: текст из `result.content[]`, флаг ошибки и unified-патч (`details.patch`, у `edit`). */
+/** Итог инструмента: текст из `result.content[]`, флаг ошибки, unified-патч (`details.patch`, у `edit`) и время выполнения (null в реплее без `durationMs`). */
 export interface ToolResult {
   text: string
   isError: boolean
   patch: string | null
+  durationMs: number | null
 }
 
 /** Скорость модели за ход: ttft — среднее по assistant-сообщениям до первой дельты (null в реплее — из истории невосстановим). */

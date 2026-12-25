@@ -19,6 +19,8 @@ export interface ToolEntry {
   call: ToolCall
   partial: string
   result: ToolResult | null
+  /** Момент старта вызова (`Date.now()`), для секундомера под идущим инструментом. */
+  startedAt: number
   /** Вызовы, сделанные этим инструментом (nested/субагент, `parentToolCallId`). */
   children: ToolEntry[]
 }
@@ -271,7 +273,7 @@ export function transcriptEntries(events: UiEvent[]): Entry[] {
         break
       }
       case 'tool_start': {
-        const entry: ToolEntry = { kind: 'tool', id: newId(), call: event.call, partial: '', result: null, children: [] }
+        const entry: ToolEntry = { kind: 'tool', id: newId(), call: event.call, partial: '', result: null, startedAt: Date.now(), children: [] }
         tools.set(event.call.id, entry)
         if (event.call.parentToolCallId === null || !appendChildTool(entries, event.call.parentToolCallId, entry)) {
           entries.push(entry)
@@ -287,7 +289,7 @@ export function transcriptEntries(events: UiEvent[]): Entry[] {
         const tool = findTool(event.call.id)
         if (tool !== undefined && tool !== null) tool.result = event.result
         else {
-          const entry: ToolEntry = { kind: 'tool', id: newId(), call: event.call, partial: '', result: event.result, children: [] }
+          const entry: ToolEntry = { kind: 'tool', id: newId(), call: event.call, partial: '', result: event.result, startedAt: Date.now(), children: [] }
           tools.set(event.call.id, entry)
           if (event.call.parentToolCallId === null || !appendChildTool(entries, event.call.parentToolCallId, entry)) {
             entries.push(entry)
@@ -367,7 +369,7 @@ function reduceEvent(hostId: string, host: HostChat, event: UiEvent): HostChat {
     }
     case 'tool_start': {
       const flushed = withFlushed(hostId, host)
-      const entry: ToolEntry = { kind: 'tool', id: newId(), call: event.call, partial: '', result: null, children: [] }
+      const entry: ToolEntry = { kind: 'tool', id: newId(), call: event.call, partial: '', result: null, startedAt: Date.now(), children: [] }
       const parentId = event.call.parentToolCallId
       if (parentId !== null) {
         const entries = [...flushed.entries]
@@ -388,7 +390,7 @@ function reduceEvent(hostId: string, host: HostChat, event: UiEvent): HostChat {
       const flushed = withFlushed(hostId, host)
       const entries = [...flushed.entries]
       const found = mapToolEntry(entries, event.call.id, (e) => ({ ...e, result: event.result }))
-      if (!found) entries.push({ kind: 'tool', id: newId(), call: event.call, partial: '', result: event.result, children: [] })
+      if (!found) entries.push({ kind: 'tool', id: newId(), call: event.call, partial: '', result: event.result, startedAt: Date.now(), children: [] })
       return { ...flushed, entries }
     }
     case 'queue_update': {

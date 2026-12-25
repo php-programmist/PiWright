@@ -1,4 +1,5 @@
 import { editTexts, fullCommand, toolHeader } from '../lib/tool-blocks'
+import { formatCompactDuration } from '../lib/duration'
 import { useFilesStore } from '../stores/files'
 import { openToolDiff } from '../stores/tool-diff'
 import { useSessionsStore } from '../stores/sessions'
@@ -71,6 +72,7 @@ export function ToolBlock({ call, partial, result, subTools = [] }: { call: Tool
         <span className={`tool-status ${status}`}>{t(status)}</span>
       </summary>
       <div className="tool-body">
+        {result?.durationMs != null && <div className="tool-duration">⏱ {formatCompactDuration(result.durationMs)}</div>}
         {command !== null && <pre className="tool-command">{command}</pre>}
         {edits !== null && (
           <div className="edit-texts">

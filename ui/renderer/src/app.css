@@ -20,6 +20,7 @@
   --green: #46c46e;
   --red: #e05a5a;
   --yellow: #e0b23e;
+  --orange: #e08c3e;
   --purple: #6d4fc4;
   --push: #2a7a4a;
   --user-bubble: #2a3140;
@@ -59,6 +60,7 @@
   --green: #1a7f37;
   --red: #cf222e;
   --yellow: #9a6700;
+  --orange: #b35900;
   --purple: #8250df;
   --push: #1a7f37;
   --user-bubble: #dbe7f8;
@@ -2097,6 +2099,25 @@ pre.code-block {
   font-size: 0.9em;
   background: var(--tool-bg);
 }
+
+.tool-stopwatch {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.82em;
+  border: 1px solid var(--border);
+  color: var(--muted);
+}
+
+.tool-stopwatch.yellow { color: var(--yellow); border-color: color-mix(in srgb, var(--yellow) 45%, transparent); background: color-mix(in srgb, var(--yellow) 14%, transparent); }
+.tool-stopwatch.orange { color: var(--orange); border-color: color-mix(in srgb, var(--orange) 45%, transparent); background: color-mix(in srgb, var(--orange) 14%, transparent); }
+.tool-stopwatch.red { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); background: color-mix(in srgb, var(--red) 14%, transparent); }
+
+.tool-duration { color: var(--faint); font-size: 0.85em; margin-bottom: 6px; }
 
 .tool-block > summary {
   display: flex;

@@ -10,6 +10,7 @@ import { QueuePanel } from '../../components/QueuePanel'
 import { ScheduledPanel } from '../../components/ScheduledPanel'
 import { TodoPanel } from '../../components/TodoPanel'
 import { ToolBlock } from '../../components/ToolBlock'
+import { ToolStopwatch } from '../../components/ToolStopwatch'
 import { ThinkingLevelControl } from '../../components/ThinkingLevelControl'
 import { HandoffDialog, type HandoffSubmit } from '../../components/HandoffDialog'
 import { handoffPromptText } from '../../lib/handoff'
@@ -481,6 +482,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
   // Окно по всем записям, фильтр инструментов — после окна: windowStart в координатах полной ленты.
   const windowed = entries.slice(feed.windowStart)
   const visibleEntries = toolsHidden ? windowed.filter((e) => e.kind !== 'tool' && e.kind !== 'thinking') : windowed
+  const lastEntry = visibleEntries[visibleEntries.length - 1]
 
   /** Редактирование промпта: fork сессии на момент сообщения + новый prompt; лента обрезается. */
   const submitEdit = async (entry: UserEntry, newText: string): Promise<void> => {
@@ -1399,6 +1401,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
             onRewind={!streaming && rewindableIds.has(entry.id) ? stableRewind : undefined}
           />
         ))}
+        {lastEntry?.kind === 'tool' && lastEntry.result === null && <ToolStopwatch startedAt={lastEntry.startedAt} />}
         {streaming && <div className="cursor">▍</div>}
         <div ref={bottomRef} />
       </main>
