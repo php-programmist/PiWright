@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod headless;
 mod webview2;
 
 use std::collections::HashSet;
@@ -265,6 +266,10 @@ fn remove_stale(root: &Path, keep: &HashSet<PathBuf>) -> std::io::Result<()> {
 
 fn main() {
     println!("{}", piwright_core::boot_marker());
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--headless") {
+        headless::run(&args);
+    }
     webview2::require_or_exit();
     let server = piwright_core::RpcServer::start().expect("rpc server failed");
     let bootstrap = server.bootstrap_script();

@@ -2,8 +2,10 @@ pub(crate) fn version_present(status: u32, byte_len: u32) -> bool {
     status == 0 && byte_len > 2
 }
 
+#[cfg(windows)]
 const MISSING: &str = "WebView2 Runtime is not installed. PiWright cannot open a window without it. Install the Microsoft Edge WebView2 Runtime, then run this installer again.";
 
+#[cfg(windows)]
 pub fn require_or_exit() {
     if installed() {
         return;
@@ -11,6 +13,9 @@ pub fn require_or_exit() {
     tell_missing();
     std::process::exit(1);
 }
+
+#[cfg(not(windows))]
+pub fn require_or_exit() {}
 
 #[cfg(windows)]
 pub fn installed() -> bool {
@@ -26,11 +31,6 @@ pub fn installed() -> bool {
             HKEY_CURRENT_USER,
             &format!("SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{GUID}"),
         )
-}
-
-#[cfg(not(windows))]
-pub fn installed() -> bool {
-    true
 }
 
 #[cfg(windows)]
@@ -76,9 +76,6 @@ fn tell_missing() {
         MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_OK | MB_ICONSTOP);
     }
 }
-
-#[cfg(not(windows))]
-fn tell_missing() {}
 
 #[cfg(test)]
 mod tests {
