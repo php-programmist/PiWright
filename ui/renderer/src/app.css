@@ -6776,6 +6776,25 @@ tr.md-flash > th {
   color: var(--text);
 }
 
+.kanban-col-action {
+  flex: none;
+  display: none;
+  background: transparent;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 15px;
+  padding: 0 2px;
+}
+
+.kanban-tree-col:hover .kanban-col-action {
+  display: block;
+}
+
+.kanban-col-action:hover {
+  color: var(--text);
+}
+
 /* Дерево задач в панели канбана: доска → колонки → задачи. */
 .kanban-board-row .expand {
   font-size: 25px;
@@ -7478,6 +7497,14 @@ tr.md-flash > th {
   align-items: center;
   gap: 8px;
   padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.board-modal-column {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -8808,6 +8835,25 @@ tr.md-flash > th {
   min-width: 0;
   min-height: 0;
   border-left: none;
+}
+
+.app.phone .kanban-board-action,
+.app.phone .kanban-col-action {
+  display: block;
+  min-width: 26px;
+  min-height: 26px;
+}
+
+.app.phone .kanban-board-row,
+.app.phone .kanban-tree-col {
+  height: 30px;
+}
+
+.app.phone .board-modal-column .board-column-select {
+  max-width: none;
+  flex: 1;
+  margin-right: 0;
+  min-height: 34px;
 }
 
 .app.phone .board-card-split {

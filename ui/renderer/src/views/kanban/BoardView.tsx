@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { applyCardMove, applyColumnMove } from '../../../../shared/kanban'
 import type { KanbanBoard, KanbanCard, KanbanColumn, KanbanWorkflow } from '../../../../shared/kanban'
 import type { KanbanMutationResult } from '../../../../shared/ipc-contracts'
-import { draftMap, loopExitMap, useChatStore } from '../../stores/chat'
+import { draftMap } from '../../stores/chat'
 import { useSessionsStore, projectKey } from '../../stores/sessions'
 import { advancedFlag } from '../../../../shared/advanced'
 import { parentTabKey, useTabsStore } from '../../stores/tabs'
@@ -17,6 +17,7 @@ import { CardDot } from './CardDot'
 import { confirmDialog } from '../../components/ConfirmDialog'
 import { copyText } from '../../components/LinkChips'
 import { CardPanel } from './CardPanel'
+import { startKanbanLoop } from '../../lib/kanban-loop'
 
 interface DropTarget {
   columnId: string
@@ -436,31 +437,23 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
     setColumnMenu(null)
     const boards = await window.piwright.kanbanBoards(tab.project)
     const multiBoard = boards.ok && boards.boards.length > 1
-    const ref = await window.piwright.newSession(tab.project)
-    const chatStore = useChatStore.getState()
-    chatStore.setLoopEnabled(ref.hostId, true)
-    if (mode === 'while') {
-      loopExitMap.set(
-        ref.hostId,
-        multiBoard
+    const exit =
+      mode === 'while'
+        ? multiBoard
           ? t('The kanban column {name} on the {board} board has no tasks', { name: column.name, board: board.name })
-          : t('The kanban column {name} has no tasks', { name: column.name }),
-      )
-    } else {
-      const count = board.cards.filter((card) => card.columnId === column.id).length
-      // remaining тратится на спавны после первого хода, итераций выходит max + 1 —
-      // лимит на единицу меньше числа задач даёт ровно по итерации на задачу.
-      chatStore.setLoopMax(ref.hostId, Math.max(1, count - 1))
-    }
-    draftMap.set(
-      ref.hostId,
+          : t('The kanban column {name} has no tasks', { name: column.name })
+        : ''
+    // remaining тратится на спавны после первого хода, итераций выходит max + 1 —
+    // лимит на единицу меньше числа задач даёт ровно по итерации на задачу.
+    const count = board.cards.filter((card) => card.columnId === column.id).length
+    await startKanbanLoop(
+      tab.project,
       multiBoard
         ? t('Kanban. Take a task from the {name} column on the {board} board and complete it', { name: column.name, board: board.name })
         : t('Kanban. Take a task from the {name} column and complete it', { name: column.name }),
+      exit,
+      Math.max(1, count - 1),
     )
-    useTabsStore.getState().setActiveProject(parentTabKey(tab.project))
-    useTabsStore.getState().activateSession(tab.project)
-    useSessionsStore.getState().setActive(ref.hostId)
   }
 
   const renderCards = (columnId: string, cards: KanbanCard[]): React.JSX.Element[] => {

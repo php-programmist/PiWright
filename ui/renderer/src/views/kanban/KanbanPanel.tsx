@@ -2,16 +2,18 @@ import { useEffect, useRef, useState } from 'react'
 import { parentTabKey, useCenterProject, useTabsStore } from '../../stores/tabs'
 import { isPhone } from '../../api/web'
 import { useKanbanStore } from '../../stores/kanban'
-import { projectKey } from '../../stores/sessions'
+import { projectKey, useSessionsStore } from '../../stores/sessions'
 import { useT } from '../../lib/i18n'
 import { persistPanel } from '../../stores/panels-prefs'
 import { confirmDialog } from '../../components/ConfirmDialog'
 import { kanbanThemeAccent } from '../../../../shared/kanban-theme'
+import { advancedFlag } from '../../../../shared/advanced'
 import { kanbanThemeVars } from '../../lib/appearance'
 import type { KanbanBoard, KanbanCard, KanbanColumn } from '../../../../shared/kanban'
 import type { KanbanBoardSummary, ProjectEntry } from '../../../../shared/ipc-contracts'
 import { BADGE_CLASS, DOT_LABEL, cardDotOf, useCardDotInputs, type CardDotInputs } from '../../lib/kanban-card-dot'
 import { CardDot } from './CardDot'
+import { startKanbanLoop } from '../../lib/kanban-loop'
 import {
   setColumnsCollapsed,
   toggleBoardExpanded,
@@ -38,16 +40,28 @@ function countCardDots(cards: KanbanCard[], boardId: string, inputs: CardDotInpu
 function ColumnRow({
   project,
   boardId,
+  boardName,
+  multiBoard,
+  loopsEnabled,
   column,
   index,
   cards,
+  otherColumns,
+  onReload,
+  onOpen,
   onOpenCard,
 }: {
   project: ProjectEntry
   boardId: string
+  boardName: string
+  multiBoard: boolean
+  loopsEnabled: boolean
   column: KanbanColumn
   index: number
   cards: KanbanCard[]
+  otherColumns: { id: string; name: string }[]
+  onReload: () => void
+  onOpen?: () => void
   onOpenCard: (cardId: string, title: string) => void
 }): React.JSX.Element {
   const t = useT()
@@ -56,6 +70,56 @@ function ColumnRow({
   const inputs = useCardDotInputs(project)
   const accent = theme === null ? undefined : kanbanThemeAccent(theme, index)
   const dots = collapsed ? countCardDots(cards, boardId, inputs) : null
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [moveTargets, setMoveTargets] = useState(false)
+  const menuRef = useRef<HTMLSpanElement | null>(null)
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const onDown = (e: MouseEvent): void => {
+      if (menuRef.current !== null && !menuRef.current.contains(e.target as HTMLElement)) {
+        setMenuOpen(false)
+        setMoveTargets(false)
+      }
+    }
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        setMenuOpen(false)
+        setMoveTargets(false)
+      }
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [menuOpen])
+
+  const moveCards = (targetColumnId: string): void => {
+    void window.piwright.kanbanColumnCardsMove(project, boardId, { id: column.id, targetColumnId }).then(() => {
+      setMenuOpen(false)
+      setMoveTargets(false)
+      onReload()
+    })
+  }
+
+  const startLoop = async (mode: 'while' | 'count'): Promise<void> => {
+    setMenuOpen(false)
+    setMoveTargets(false)
+    const prompt = multiBoard
+      ? t('Kanban. Take a task from the {name} column on the {board} board and complete it', { name: column.name, board: boardName })
+      : t('Kanban. Take a task from the {name} column and complete it', { name: column.name })
+    const exit =
+      mode === 'while'
+        ? multiBoard
+          ? t('The kanban column {name} on the {board} board has no tasks', { name: column.name, board: boardName })
+          : t('The kanban column {name} has no tasks', { name: column.name })
+        : ''
+    await startKanbanLoop(project, prompt, exit, Math.max(1, cards.length - 1))
+    onOpen?.()
+  }
+
   return (
     <div className="kanban-tree-group">
       <div className="kanban-tree-col">
@@ -77,6 +141,46 @@ function ColumnRow({
             </span>
           ))}
         <span className="kanban-board-count">{cards.length}</span>
+        <span className="menu-wrap" ref={menuOpen ? menuRef : undefined}>
+          <button
+            className="kanban-col-action"
+            title={t('Column menu')}
+            onClick={() => {
+              setMenuOpen((open) => !open)
+              setMoveTargets(false)
+            }}
+          >
+            ⋯
+          </button>
+          {menuOpen && (
+            <div className="project-menu">
+              {moveTargets ? (
+                otherColumns.map((target) => (
+                  <button key={target.id} className="project-menu-item" onClick={() => moveCards(target.id)}>
+                    {target.name}
+                  </button>
+                ))
+              ) : (
+                <>
+                  {loopsEnabled && (
+                    <>
+                      <button className="project-menu-item" onClick={() => void startLoop('while')}>
+                        {t('Loop: while there are tasks')}
+                      </button>
+                      <button className="project-menu-item" onClick={() => void startLoop('count')}>
+                        {t('Loop: exact count')}
+                      </button>
+                      <div className="project-menu-sep" />
+                    </>
+                  )}
+                  <button className="project-menu-item" disabled={otherColumns.length === 0} onClick={() => setMoveTargets(true)}>
+                    {t('Move tasks to...')}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </span>
       </div>
       {!collapsed &&
         cards.map((card) => (
@@ -93,15 +197,24 @@ function ColumnRow({
 function BoardTree({
   project,
   boardId,
+  boardName,
+  multiBoard,
+  loopsEnabled,
   rev,
   onOpenCard,
+  onOpen,
 }: {
   project: ProjectEntry
   boardId: string
+  boardName: string
+  multiBoard: boolean
+  loopsEnabled: boolean
   rev: number
   onOpenCard: (cardId: string, title: string) => void
+  onOpen?: () => void
 }): React.JSX.Element {
   const [data, setData] = useState<KanbanBoard | null>(null)
+  const [tick, setTick] = useState(0)
   useEffect(() => {
     let cancelled = false
     void window.piwright.kanbanBoardGet(project, boardId).then((result) => {
@@ -111,7 +224,7 @@ function BoardTree({
     return () => {
       cancelled = true
     }
-  }, [project, boardId, rev])
+  }, [project, boardId, rev, tick])
   if (data === null) return <div className="panel-hint">…</div>
   return (
     <div className="kanban-tree">
@@ -120,9 +233,15 @@ function BoardTree({
           key={column.id}
           project={project}
           boardId={data.id}
+          boardName={boardName}
+          multiBoard={multiBoard}
+          loopsEnabled={loopsEnabled}
           column={column}
           index={index}
           cards={data.cards.filter((card) => card.columnId === column.id).sort((a, b) => a.order - b.order)}
+          otherColumns={data.columns.filter((item) => item.id !== column.id).map((item) => ({ id: item.id, name: item.name }))}
+          onReload={() => setTick((value) => value + 1)}
+          onOpen={onOpen}
           onOpenCard={onOpenCard}
         />
       ))}
@@ -133,6 +252,8 @@ function BoardTree({
 function BoardRow({
   project,
   board,
+  multiBoard,
+  loopsEnabled,
   renaming,
   renameText,
   onRenameText,
@@ -146,6 +267,8 @@ function BoardRow({
 }: {
   project: ProjectEntry
   board: KanbanBoardSummary
+  multiBoard: boolean
+  loopsEnabled: boolean
   renaming: boolean
   renameText: string
   onRenameText: (text: string) => void
@@ -251,7 +374,18 @@ function BoardRow({
           )}
         </span>
       </div>
-      {expanded && <BoardTree project={project} boardId={board.id} rev={board.rev} onOpenCard={openCard} />}
+      {expanded && (
+        <BoardTree
+          project={project}
+          boardId={board.id}
+          boardName={board.name}
+          multiBoard={multiBoard}
+          loopsEnabled={loopsEnabled}
+          rev={board.rev}
+          onOpenCard={openCard}
+          onOpen={onOpen}
+        />
+      )}
     </div>
   )
 }
@@ -265,6 +399,8 @@ export function KanbanPanel({ fill = false, onOpen }: { fill?: boolean; onOpen?:
   const boards = useKanbanStore((s) => s.boards)
   const loading = useKanbanStore((s) => s.loading)
   const error = useKanbanStore((s) => s.error)
+  const loopsEnabled = useSessionsStore((s) => s.settings !== null && project !== null && advancedFlag(s.settings, project, 'loopsEnabled'))
+  const multiBoard = boards.length > 1
   const t = useT()
   const [adding, setAdding] = useState(false)
   const [newName, setNewName] = useState('')
@@ -395,6 +531,8 @@ export function KanbanPanel({ fill = false, onOpen }: { fill?: boolean; onOpen?:
                 key={board.id}
                 project={project}
                 board={board}
+                multiBoard={multiBoard}
+                loopsEnabled={loopsEnabled}
                 renaming={renamingId === board.id}
                 renameText={renamingId === board.id ? renameText : ''}
                 onStartRename={() => {

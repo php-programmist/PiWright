@@ -13,6 +13,7 @@ import { confirmDialog } from '../../components/ConfirmDialog'
 import { Lightbox } from '../../components/Lightbox'
 import { RichText, SessionChip } from '../../components/LinkChips'
 import { TokenField } from '../../components/TokenField'
+import { isPhone } from '../../api/web'
 
 /** dataUrl превью по пути вложения — кэш на модуль, чтобы не перечитывать файл. */
 const thumbCache = new Map<string, string>()
@@ -491,6 +492,23 @@ export function CardPanel({
           ×
         </button>
       </header>
+      {isPhone && (
+        <div className="board-modal-column">
+          <span className="board-section-label">{t('Column')}</span>
+          <select
+            className="board-column-select"
+            title={t('Move to column')}
+            value={card.columnId}
+            onChange={(e) => moveCardToColumn(e.target.value)}
+          >
+            {board.columns.map((column) => (
+              <option key={column.id} value={column.id}>
+                {column.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
       <div className="board-card-split">
         <div className="board-modal-body" ref={bodyRef}>
           <div className="board-section-label">{t('Description')}</div>
@@ -697,21 +715,23 @@ export function CardPanel({
           </div>
         </div>
         <aside className="board-card-rail">
-          <div className="board-rail-section">
-            <span className="board-section-label">{t('Column')}</span>
-            <select
-              className="board-column-select"
-              title={t('Move to column')}
-              value={card.columnId}
-              onChange={(e) => moveCardToColumn(e.target.value)}
-            >
-              {board.columns.map((column) => (
-                <option key={column.id} value={column.id}>
-                  {column.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          {!isPhone && (
+            <div className="board-rail-section">
+              <span className="board-section-label">{t('Column')}</span>
+              <select
+                className="board-column-select"
+                title={t('Move to column')}
+                value={card.columnId}
+                onChange={(e) => moveCardToColumn(e.target.value)}
+              >
+                {board.columns.map((column) => (
+                  <option key={column.id} value={column.id}>
+                    {column.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div className="board-rail-section">
             <span className="board-section-label">{t('Attachments')}</span>
             <div className="board-card-images">
