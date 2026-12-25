@@ -20,7 +20,7 @@ function seedSettings(overrides: Partial<Settings> = {}): Settings {
 
 function seed(settings: Settings | null = null) {
   useSessionsStore.setState({ active: [], activeHostId: null, settings, projects: [] })
-  useTabsStore.setState({ activeProjectKey: null, byProject: {}, mru: [], pendingActiveSession: {} })
+  useTabsStore.setState({ activeProjectKey: null, byProject: {}, mru: [], pendingActiveSession: {}, restoreFiles: {} })
 }
 
 function sessionRow(hostId: string, sessionFile: string | null): SessionRow {
@@ -109,6 +109,17 @@ describe('session active restore', () => {
     useSessionsStore.getState().applyStatus(status('h1', 's1.jsonl'))
     expect(useTabsStore.getState().pendingActiveSession[keyA]).toBe('s1.jsonl')
     useSessionsStore.getState().forgetHost('h1')
+    expect(useTabsStore.getState().pendingActiveSession[keyA]).toBeUndefined()
+  })
+
+  it('stale activeSessionFile falls back to the first restored session', async () => {
+    seed(seedSettings({ projectTabs: { [keyA]: { tabs: [], activeSessionFile: 'gone.jsonl' } }, lastProjectKey: keyA }))
+    const mock = installPiwrightMock()
+    mock.activateProjectSessions.mockResolvedValue({ sessionFiles: ['s1.jsonl'] })
+    useTabsStore.getState().setActiveProject(keyA)
+    await flush()
+    useSessionsStore.getState().applyStatus(status('h1', 's1.jsonl'))
+    expect(useSessionsStore.getState().activeHostId).toBe('h1')
     expect(useTabsStore.getState().pendingActiveSession[keyA]).toBeUndefined()
   })
 })

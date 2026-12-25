@@ -256,29 +256,24 @@ impl SessionHub {
     }
 
     /// Переключение проекта: поднять отложенные восстановленные вкладки (Electron activateProject).
-    pub async fn activate_project(self: &Arc<Self>, key: &str) {
-        let matched = {
+    /// Возвращает файлы сессий вкладок проекта — живые вкладки остаются в `openSessionTabs`.
+    pub async fn activate_project(self: &Arc<Self>, key: &str) -> Vec<String> {
+        let matched: Vec<Value> = {
             let _tabs = tabs::tabs_lock();
-            let tabs = tabs::list_tabs();
-            let mut matched = Vec::new();
-            let mut kept = Vec::new();
-            for tab in tabs {
-                let project = tab.get("project").cloned().unwrap_or(Value::Null);
-                match tabs::tab_key_of(&project) {
-                    Some(tab_key) if tab_key == key => matched.push(tab),
-                    _ => kept.push(tab),
-                }
-            }
-            if matched.is_empty() {
-                return;
-            }
-            let _ = settings::set(&json!({ "openSessionTabs": Value::Array(kept) }));
-            matched
+            tabs::list_tabs()
+                .into_iter()
+                .filter(|tab| {
+                    let project = tab.get("project").cloned().unwrap_or(Value::Null);
+                    tabs::tab_key_of(&project).as_deref() == Some(key)
+                })
+                .collect()
         };
+        let mut files = Vec::new();
         for tab in matched {
             let Some(session_file) = tab.get("sessionFile").and_then(Value::as_str) else {
                 continue;
             };
+            files.push(session_file.to_string());
             if self.find_by_file(session_file).await.is_some() {
                 continue;
             }
@@ -286,6 +281,7 @@ impl SessionHub {
             let project = tab.get("project").cloned().unwrap_or(Value::Null);
             let _ = self.open_session(project, session_file, title).await;
         }
+        files
     }
 
     pub(crate) fn is_session_file_active(&self, session_file: &str) -> bool {

@@ -1264,12 +1264,13 @@ async fn activate_project_restores_deferred_tabs() {
     again.sort();
     assert_eq!(again, hosts);
     let tabs = read_tabs(&user);
-    assert_eq!(tabs.len(), 1);
-    assert_eq!(tabs[0]["sessionFile"], json!(tab_b_file));
+    assert_eq!(tabs.len(), 2);
+    assert!(tabs.iter().any(|tab| tab["sessionFile"] == json!(tab_b_file)));
+    assert!(tabs.iter().any(|tab| tab["sessionFile"] == json!(fake.to_string_lossy().as_ref())));
     send_invoke_args(&mut socket, 6, "sessions:activate-project", json!(["native\u{0}/nowhere"])).await;
     let (result, _) = collect(&mut socket, 6, 0).await;
     assert_eq!(result["ok"], json!(true));
-    assert_eq!(read_tabs(&user).len(), 1);
+    assert_eq!(read_tabs(&user).len(), 2);
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_FAKE_STARTUP_MS");
     common::restore_user_data();

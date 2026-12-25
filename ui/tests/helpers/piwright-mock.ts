@@ -9,7 +9,7 @@ export interface PiwrightMock {
 
 export function installPiwrightMock(seed?: Partial<Settings>): PiwrightMock {
   const activateProjectSessions = vi.fn((_key: string) => {
-    return Promise.resolve()
+    return Promise.resolve({ sessionFiles: [] })
   })
   let base: Settings = { ...(seed ?? {}) } as Settings
   const setSettings = vi.fn((patch: Partial<Settings>) => {

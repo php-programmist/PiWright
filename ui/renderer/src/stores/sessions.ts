@@ -231,9 +231,13 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
     const st = get()
     const tabsStore = useTabsStore.getState()
     const key = parentTabKey(status.project)
-    if (status.sessionFile !== null && st.activeHostId === null && tabsStore.activeProjectKey === key && tabsStore.pendingActiveSession[key] === status.sessionFile) {
+    if (st.activeHostId !== null || tabsStore.activeProjectKey !== key) return
+    if (status.sessionFile !== null && tabsStore.pendingActiveSession[key] === status.sessionFile) {
       get().setActive(status.hostId)
+      return
     }
+    tabsStore.resolvePending(key)
+    if (useTabsStore.getState().pendingActiveSession[key] === undefined && get().activeHostId === null) get().setActive(status.hostId)
   },
 
   forgetHost: (hostId) => {

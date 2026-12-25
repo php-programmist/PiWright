@@ -1409,7 +1409,7 @@ export interface PiWrightApi {
   listSessions(): Promise<SessionsSnapshot>
   sessionHistory(project: ProjectEntry, limit?: number): Promise<SessionSummary[]>
   /** Подъём восстановленных вкладок сессий проекта (ленивая загрузка при переключении). */
-  activateProjectSessions(projectKey: string): Promise<void>
+  activateProjectSessions(projectKey: string): Promise<{ sessionFiles: string[] }>
   /** Транскрипт сессии без запуска pi: UiEvent-ы из JSONL (для просмотра сессии субагента). */
   sessionTranscript(project: ProjectEntry, sessionPath: string): Promise<SessionTranscriptResult>
   newSession(project: ProjectEntry): Promise<HostRef>

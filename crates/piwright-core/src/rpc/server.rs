@@ -497,7 +497,8 @@ async fn invoke_frame(
     }
     if frame.channel == "sessions:activate-project" {
         if let Some(key) = frame.args.first().and_then(Value::as_str) {
-            hub.activate_project(key).await;
+            let session_files = hub.activate_project(key).await;
+            return value_result(frame.id, json!({ "sessionFiles": session_files }));
         }
         return ServerFrame::Result { id: frame.id, ok: true, value: None, error: None };
     }

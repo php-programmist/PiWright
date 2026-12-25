@@ -191,6 +191,8 @@ interface TabsState {
   activeProjectKey: string | null
   byProject: Record<string, ProjectTabs>
   pendingActiveSession: Record<string, string>
+  /** Файлы сессий, которые ядро подняло для проекта (ответ activate-project). */
+  restoreFiles: Record<string, string[]>
   /** MRU открытых вкладок (сессии + вкладки проектов, все проекты, до MRU_LIMIT). В памяти. */
   mru: MruEntry[]
   /** Запомнить активацию сессии (hostId должен быть в sessions.active). */
@@ -220,12 +222,15 @@ interface TabsState {
   /** Закрыть канбан-вкладки (доски и задачи) во всех проектах (при выключенном kanbanEnabled). */
   purgeKanbanTabs: () => void
   forgetProject: (key: string) => void
+  /** Дожать отложенную активацию: если сохранённой вкладки нет среди восстановленных — активировать первую сессию проекта. */
+  resolvePending: (key: string) => void
 }
 
 export const useTabsStore = create<TabsState>((set, get) => ({
   activeProjectKey: null,
   byProject: {},
   pendingActiveSession: {},
+  restoreFiles: {},
   mru: [],
 
   touchSession: (hostId) => {
@@ -337,7 +342,10 @@ export const useTabsStore = create<TabsState>((set, get) => ({
     if (key !== null) {
       // Ленивая подгрузка проекта: история сессий + подъём отложенных восстановленных вкладок.
       useSessionsStore.getState().ensureHistory(key)
-      void window.piwright.activateProjectSessions(key)
+      void window.piwright.activateProjectSessions(key).then((result) => {
+        set((state) => ({ restoreFiles: { ...state.restoreFiles, [key]: result?.sessionFiles ?? [] } }))
+        get().resolvePending(key)
+      })
     }
     if (key !== null && entry.activeId !== null && entry.tabs.some((t) => tabId(t) === entry.activeId)) {
       get().touchTab(projectForKey(key), entry.activeId)
@@ -506,5 +514,17 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       delete byProject[key]
       return { byProject, activeProjectKey: state.activeProjectKey === key ? null : state.activeProjectKey }
     })
+  },
+
+  resolvePending: (key) => {
+    const pendingFile = get().pendingActiveSession[key]
+    if (pendingFile === undefined) return
+    const files = get().restoreFiles[key]
+    if (files === undefined || files.includes(pendingFile)) return
+    set((state) => ({ pendingActiveSession: withoutPending(state.pendingActiveSession, key) }))
+    const st = useSessionsStore.getState()
+    if (st.activeHostId !== null) return
+    const row = st.active.find((r) => parentTabKey(r.project) === key)
+    if (row !== undefined) st.setActive(row.hostId)
   }
 }))
