@@ -83,6 +83,30 @@ interface SessionsState {
 
 export const HISTORY_PREVIEW_LIMIT = 3
 
+/** Недавно закрытые сессии по проекту (путь файла, новые первыми): закрытая сессия остаётся
+ *  первой строкой истории и после обновления с диска. */
+const closedOrder = new Map<string, string[]>()
+/** Закрытые сессии, которых ещё не видели на диске: после обновления такие записи убираем. */
+const unconfirmedClosed = new Set<string>()
+
+/** Порядок закрытия важнее времени последней активности: закрытые сессии идут первыми,
+ *  остальные — в порядке диска. Выпавшие из превью закрытые записи берём из кэша. */
+function closedFirst(key: string, fetched: SessionSummary[], cached: SessionSummary[]): SessionSummary[] {
+  const closed = closedOrder.get(key) ?? []
+  if (closed.length === 0) return fetched
+  const pool = [...fetched]
+  for (const path of closed) {
+    if (pool.some((h) => h.path === path) || unconfirmedClosed.has(path)) continue
+    const kept = cached.find((h) => h.path === path)
+    if (kept !== undefined) pool.push(kept)
+  }
+  const rank = (summary: SessionSummary): number => {
+    const index = closed.indexOf(summary.path)
+    return index < 0 ? closed.length : index
+  }
+  return pool.sort((a, b) => rank(a) - rank(b))
+}
+
 const historyEpoch = new Map<string, number>()
 
 function bumpHistoryEpoch(key: string): number {
@@ -266,7 +290,29 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
     await window.piwright.closeSession(hostId)
     useChatStore.getState().removeHost(hostId)
     get().forgetHost(hostId)
-    if (row !== undefined) void get().refreshHistory(row.project)
+    if (row === undefined) return
+    const project = get().projects.find((p) => projectKey(p.project) === parentTabKey(row.project))?.project ?? row.project
+    const key = projectKey(project)
+    if (row.sessionId !== null && row.sessionFile !== null) {
+      const path = row.sessionFile
+      closedOrder.set(key, [path, ...(closedOrder.get(key) ?? []).filter((entry) => entry !== path)])
+      const cached = get().projects.find((p) => projectKey(p.project) === key)?.history.find((h) => h.path === path)
+      if (cached === undefined) unconfirmedClosed.add(path)
+      const summary: SessionSummary = {
+        id: row.sessionId,
+        title: row.title,
+        lastActivityEpochMs: cached?.lastActivityEpochMs ?? Date.now(),
+        cwd: project.dir,
+        path,
+        parentSession: null
+      }
+      set((state) => ({
+        projects: state.projects.map((p) =>
+          projectKey(p.project) === key ? { ...p, history: [summary, ...p.history.filter((h) => h.path !== path)] } : p
+        )
+      }))
+    }
+    void get().refreshHistory(project)
   },
 
   setActive: (hostId) => {
@@ -393,11 +439,13 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
     }))
     const activeCount = get().active.filter((r) => parentTabKey(r.project) === key && r.sessionId !== null).length
     const requestedLimit = wantFull ? undefined : HISTORY_PREVIEW_LIMIT + activeCount + 1
-    const history =
+    const fetched =
       requestedLimit === undefined
         ? await window.piwright.sessionHistory(project)
         : await window.piwright.sessionHistory(project, requestedLimit)
     if (historyEpoch.get(key) !== epoch) return
+    for (const summary of fetched) unconfirmedClosed.delete(summary.path)
+    const history = closedFirst(key, fetched, existing?.history ?? [])
     const historyTruncated = requestedLimit !== undefined && history.filter((h) => h.parentSession === null).length >= requestedLimit
     set((state) => ({
       projects: state.projects.map((p) =>
