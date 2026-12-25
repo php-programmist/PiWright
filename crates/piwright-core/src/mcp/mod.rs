@@ -2,8 +2,9 @@ mod probe;
 mod skills;
 mod ssh_copy;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
@@ -116,7 +117,12 @@ pub(crate) fn strip_wsl_unc(path: &str) -> Option<String> {
     None
 }
 
+static WSL_HOME_CACHE: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
 async fn wsl_home(distro: &str) -> Option<String> {
+    if let Some(home) = WSL_HOME_CACHE.lock().ok().and_then(|cache| cache.get(distro).cloned()) {
+        return Some(home);
+    }
     let mut command = tokio::process::Command::new("wsl.exe");
     hide_console(&mut command);
     command.args(["-d", distro, "--exec", "bash", "-lc", "printf %s \"$HOME\""]);
@@ -127,6 +133,9 @@ async fn wsl_home(distro: &str) -> Option<String> {
     let home = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if !home.starts_with('/') {
         return None;
+    }
+    if let Ok(mut cache) = WSL_HOME_CACHE.lock() {
+        cache.insert(distro.to_string(), home.clone());
     }
     Some(home)
 }

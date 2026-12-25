@@ -24,10 +24,11 @@ struct Store {
     files: BTreeMap<String, FileEntry>,
 }
 
-pub fn query(args: &[Value]) -> Value {
+pub async fn query(args: &[Value]) -> Value {
     let query = args.first().cloned().unwrap_or(Value::Null);
     let mut store = load();
-    if scan(&mut store) {
+    let roots = session_roots_all().await;
+    if scan(&mut store, &roots) {
         save(&store);
     }
     let now = now_ms();
@@ -47,10 +48,10 @@ pub fn query(args: &[Value]) -> Value {
     })
 }
 
-fn scan(store: &mut Store) -> bool {
+fn scan(store: &mut Store, roots: &[PathBuf]) -> bool {
     let mut seen = BTreeSet::new();
     let mut changed = false;
-    for root in session_roots() {
+    for root in roots {
         let Ok(dirs) = fs::read_dir(&root) else { continue };
         for dir in dirs.flatten() {
             let path = dir.path();
@@ -361,6 +362,40 @@ pub(crate) fn session_roots() -> Vec<PathBuf> {
     vec![home.join("sessions")]
 }
 
+async fn session_roots_all() -> Vec<PathBuf> {
+    if let Some(root) = std::env::var_os("PIWRIGHT_STATS_ROOT") {
+        return vec![PathBuf::from(root)];
+    }
+    let settings = crate::settings::get();
+    let projects = settings.get("projects").and_then(Value::as_array);
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for project in projects.into_iter().flatten() {
+        let root = match project.get("kind").and_then(Value::as_str) {
+            Some("native") => session_roots().into_iter().next(),
+            Some("wsl") => wsl_sessions_root(project).await,
+            _ => None,
+        };
+        if let Some(root) = root {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+    }
+    if roots.is_empty() {
+        roots.extend(session_roots().into_iter().next());
+    }
+    roots
+}
+
+async fn wsl_sessions_root(project: &Value) -> Option<PathBuf> {
+    let entry = crate::git::exec::project_of(std::slice::from_ref(project))?;
+    let distro = crate::mcp::wsl_distro(&entry).or_else(crate::git::exec::wsl_distro)?;
+    match std::env::var_os("PIWRIGHT_WSL_SESSIONS_ROOT") {
+        Some(root) => Some(PathBuf::from(root)),
+        None => Some(crate::mcp::wsl_agent_dir(&distro).await?.join("sessions")),
+    }
+}
+
 fn store_path() -> PathBuf {
     if let Some(path) = std::env::var_os("PIWRIGHT_STATS_STORE") {
         return PathBuf::from(path);
@@ -543,11 +578,14 @@ fn windows_local_to_epoch_ms(y: i32, m: u32, d: u32, h: u32, min: u32, s: u32) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
-    #[test]
-    fn rescan_replaces_file_counts() {
-        let root = std::env::temp_dir().join(format!("pwr-stats-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[tokio::test]
+    async fn rescan_replaces_file_counts() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let root = temp_root("rescan");
         let sessions = root.join("sessions").join("proj");
         fs::create_dir_all(&sessions).unwrap();
         let file = sessions.join("one.jsonl");
@@ -556,18 +594,114 @@ mod tests {
         let store_file = root.join("token-stats.json");
         std::env::set_var("PIWRIGHT_STATS_ROOT", root.join("sessions"));
         std::env::set_var("PIWRIGHT_STATS_STORE", &store_file);
-        let first = query(&[json!({ "kind": "day", "project": null, "model": null })]);
-        let again = query(&[json!({ "kind": "day", "project": null, "model": null })]);
+        let first = query(&[json!({ "kind": "day", "project": null, "model": null })]).await;
+        let again = query(&[json!({ "kind": "day", "project": null, "model": null })]).await;
         assert_eq!(sum_input(&first), 10);
         assert_eq!(sum_input(&again), 10);
         let mut text = fs::read_to_string(&file).unwrap();
         text.push_str(&sample_message(now, 5, 1, 1));
         fs::write(&file, text).unwrap();
-        let third = query(&[json!({ "kind": "day", "project": null, "model": null })]);
+        let third = query(&[json!({ "kind": "day", "project": null, "model": null })]).await;
         assert_eq!(sum_input(&third), 15);
         std::env::remove_var("PIWRIGHT_STATS_ROOT");
         std::env::remove_var("PIWRIGHT_STATS_STORE");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn wsl_project_root_is_scanned() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let root = temp_root("wsl");
+        let user_data = root.join("user-data");
+        fs::create_dir_all(&user_data).unwrap();
+        fs::write(
+            user_data.join("settings.json"),
+            r#"{"projects":[{"kind":"wsl","dir":"\\\\wsl.localhost\\Ubuntu\\home\\dev\\proj"}]}"#,
+        )
+        .unwrap();
+        let sessions = root.join("sessions").join("d");
+        fs::create_dir_all(&sessions).unwrap();
+        let now = now_ms();
+        fs::write(sessions.join("one.jsonl"), sample_with_cwd(now, "/home/dev/proj", 7, 1, 2)).unwrap();
+        let store_file = root.join("token-stats.json");
+        std::env::remove_var("PIWRIGHT_STATS_ROOT");
+        std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user_data);
+        std::env::set_var("PIWRIGHT_WSL_SESSIONS_ROOT", root.join("sessions"));
+        std::env::set_var("PIWRIGHT_STATS_STORE", &store_file);
+        let all = query(&[json!({ "kind": "day", "project": null, "model": null })]).await;
+        let keys: Vec<String> = all["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|project| project["key"].as_str().unwrap().to_string())
+            .collect();
+        assert!(keys.contains(&"/home/dev/proj".to_string()));
+        let filtered = query(&[json!({ "kind": "day", "project": "/home/dev/proj", "model": null })]).await;
+        assert_eq!(sum_input(&filtered), 7);
+        std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+        std::env::remove_var("PIWRIGHT_WSL_SESSIONS_ROOT");
+        std::env::remove_var("PIWRIGHT_STATS_STORE");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn no_projects_falls_back_to_host_root() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let root = temp_root("no-projects");
+        let user_data = root.join("user-data");
+        fs::create_dir_all(&user_data).unwrap();
+        fs::write(user_data.join("settings.json"), r#"{"projects":[]}"#).unwrap();
+        let agent = root.join("agent");
+        let sessions = agent.join("sessions").join("proj");
+        fs::create_dir_all(&sessions).unwrap();
+        let now = now_ms();
+        fs::write(sessions.join("one.jsonl"), sample(now, 4, 1, 1)).unwrap();
+        let store_file = root.join("token-stats.json");
+        std::env::remove_var("PIWRIGHT_STATS_ROOT");
+        std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user_data);
+        std::env::set_var("PIWRIGHT_RUST_AGENT_HOME", &agent);
+        std::env::set_var("PIWRIGHT_STATS_STORE", &store_file);
+        let result = query(&[json!({ "kind": "day", "project": null, "model": null })]).await;
+        assert_eq!(sum_input(&result), 4);
+        std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+        std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
+        std::env::remove_var("PIWRIGHT_STATS_STORE");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn ssh_project_root_is_skipped() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let root = temp_root("ssh");
+        let user_data = root.join("user-data");
+        fs::create_dir_all(&user_data).unwrap();
+        fs::write(
+            user_data.join("settings.json"),
+            r#"{"projects":[{"kind":"ssh","dir":"/home/dev/proj","serverId":"s1"}]}"#,
+        )
+        .unwrap();
+        let agent = root.join("agent");
+        let sessions = agent.join("sessions").join("proj");
+        fs::create_dir_all(&sessions).unwrap();
+        let now = now_ms();
+        fs::write(sessions.join("one.jsonl"), sample(now, 3, 1, 1)).unwrap();
+        let store_file = root.join("token-stats.json");
+        std::env::remove_var("PIWRIGHT_STATS_ROOT");
+        std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user_data);
+        std::env::set_var("PIWRIGHT_RUST_AGENT_HOME", &agent);
+        std::env::set_var("PIWRIGHT_STATS_STORE", &store_file);
+        let result = query(&[json!({ "kind": "day", "project": null, "model": null })]).await;
+        assert_eq!(sum_input(&result), 3);
+        std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+        std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
+        std::env::remove_var("PIWRIGHT_STATS_STORE");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("pwr-stats-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        root
     }
 
     fn sum_input(result: &Value) -> i64 {
@@ -575,8 +709,12 @@ mod tests {
     }
 
     fn sample(ts: i64, input: i64, output: i64, cache: i64) -> String {
+        sample_with_cwd(ts, "D:\\\\proj\\\\.pi\\\\worktrees\\\\wt", input, output, cache)
+    }
+
+    fn sample_with_cwd(ts: i64, cwd: &str, input: i64, output: i64, cache: i64) -> String {
         format!(
-            "{{\"type\":\"session\",\"cwd\":\"D:\\\\proj\\\\.pi\\\\worktrees\\\\wt\"}}\n{}",
+            "{{\"type\":\"session\",\"cwd\":\"{cwd}\"}}\n{}",
             sample_message(ts, input, output, cache)
         )
     }

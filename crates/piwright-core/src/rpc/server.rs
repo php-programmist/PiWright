@@ -648,7 +648,7 @@ async fn local_session_frame(frame: &ClientFrame, hub: &Arc<SessionHub>, phone: 
                 Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
             }
         }
-        "stats:query" => value_result(frame.id, crate::stats::query(&frame.args)),
+        "stats:query" => value_result(frame.id, crate::stats::query(&frame.args).await),
         "session:schedule" => value_result(frame.id, hub.schedule_prompt(frame.args.first().unwrap_or(&Value::Null))),
         "session:scheduled-list" => value_result(frame.id, hub.scheduled_list()),
         "session:scheduled-cancel" => {
