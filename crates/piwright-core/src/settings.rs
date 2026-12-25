@@ -631,9 +631,6 @@ fn sanitize_open_tabs(value: &Value) -> Value {
     let mut out: Vec<Value> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for item in list {
-        if out.len() >= OPEN_SESSION_TABS_MAX {
-            break;
-        }
         let Some(project) = item.get("project").filter(|project| project.is_object()) else {
             continue;
         };
@@ -676,6 +673,9 @@ fn sanitize_open_tabs(value: &Value) -> Value {
             continue;
         }
         out.push(entry);
+        if out.len() > OPEN_SESSION_TABS_MAX {
+            out.remove(0);
+        }
     }
     Value::Array(out)
 }
@@ -865,4 +865,43 @@ pub fn write_json_atomic(path: &Path, value: &Value, backup: bool) -> std::io::R
         fs::remove_file(path)?;
     }
     fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_open_tabs;
+    use serde_json::{json, Value};
+
+    fn tab(dir: &str, file: &str) -> Value {
+        json!({ "project": { "kind": "native", "dir": dir }, "sessionFile": file })
+    }
+
+    #[test]
+    fn sanitize_open_tabs_drops_invalid_and_normalizes() {
+        let kept = sanitize_open_tabs(&json!([
+            { "project": { "kind": "ftp", "dir": "/x" }, "sessionFile": "/s1" },
+            { "project": { "kind": "native", "dir": "" }, "sessionFile": "/s2" },
+            { "project": { "kind": "native", "dir": "/x" }, "sessionFile": "" },
+            { "project": { "kind": "native", "dir": "/x" }, "sessionFile": "/s4", "title": "New Chat" },
+            { "project": { "kind": "native", "dir": "/x", "name": "X" }, "sessionFile": "/s5", "title": "Kept" },
+            tab("/x", "/s5")
+        ]));
+        let tabs = kept.as_array().expect("tabs array");
+        assert_eq!(tabs.len(), 2);
+        assert_eq!(tabs[0]["sessionFile"], json!("/s4"));
+        assert!(tabs[0].get("title").is_none());
+        assert_eq!(tabs[1]["sessionFile"], json!("/s5"));
+        assert_eq!(tabs[1]["title"], json!("Kept"));
+        assert_eq!(tabs[1]["project"]["name"], json!("X"));
+    }
+
+    #[test]
+    fn sanitize_open_tabs_evicts_oldest_over_cap() {
+        let list: Vec<Value> = (0..40).map(|index| tab("/x", &format!("/m{index}"))).collect();
+        let kept = sanitize_open_tabs(&Value::Array(list));
+        let tabs = kept.as_array().expect("tabs array");
+        assert_eq!(tabs.len(), 32);
+        assert_eq!(tabs[0]["sessionFile"], json!("/m8"));
+        assert_eq!(tabs[31]["sessionFile"], json!("/m39"));
+    }
 }

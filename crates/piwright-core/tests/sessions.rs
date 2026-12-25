@@ -11,7 +11,10 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+mod common;
+
 fn fresh_dir(tag: &str) -> std::path::PathBuf {
+    common::isolate_user_data();
     let dir = std::env::temp_dir().join(format!("pwr-sessions-{tag}-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).expect("dir");
@@ -277,14 +280,14 @@ async fn delete_history_refuses_active_session_file() {
     let _ = collect_events(&mut socket, 1).await;
     let project = json!({ "kind": "native", "dir": dir.to_string_lossy() });
     send_invoke_args(&mut socket, 2, "sessions:delete-history", json!([project, session_path.to_string_lossy()])).await;
-    let result = next_frame(&mut socket).await;
+    let (result, _) = collect(&mut socket, 2, 0).await;
     assert_eq!(result["value"]["error"], json!("Session is active — close it first"));
     assert!(session_path.exists(), "active session file must survive");
     send_invoke_args(&mut socket, 3, "sessions:close", json!([host])).await;
-    let closed = next_frame(&mut socket).await;
+    let (closed, _) = collect(&mut socket, 3, 0).await;
     assert_eq!(closed["value"]["ok"], json!(true), "{closed:?}");
     send_invoke_args(&mut socket, 4, "sessions:delete-history", json!([project, session_path.to_string_lossy()])).await;
-    let result = next_frame(&mut socket).await;
+    let (result, _) = collect(&mut socket, 4, 0).await;
     assert_eq!(result["value"], json!({ "ok": true, "error": null }));
     assert!(!session_path.exists(), "closed session file must be deleted");
     drop_server(server).await;
@@ -656,7 +659,7 @@ async fn set_model_updates_status_and_rejects_empty_key() {
     .expect("valid json");
     assert_eq!(saved["lastModel"], json!("other/model"));
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_PI_BIN");
     std::env::remove_var("PIWRIGHT_PI_ARGS");
     std::env::remove_var("PIWRIGHT_FAKE_SESSION");
@@ -767,7 +770,7 @@ async fn set_thinking_updates_status_and_persists_choice() {
     let active_again = listed_again["value"]["active"].as_array().expect("active").clone();
     assert_eq!(active_again[0]["thinkingLevel"], json!("high"));
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_FAKE_THINKING_LEVELS");
     std::env::remove_var("PIWRIGHT_PI_BIN");
     std::env::remove_var("PIWRIGHT_PI_ARGS");
@@ -802,7 +805,7 @@ async fn new_session_seeds_thinking_from_settings() {
     .expect("valid json");
     assert_eq!(saved["thinkingLevelByModel"], json!({}));
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_FAKE_THINKING_LEVELS");
     std::env::remove_var("PIWRIGHT_PI_BIN");
     std::env::remove_var("PIWRIGHT_PI_ARGS");
@@ -841,7 +844,7 @@ async fn new_session_inherits_last_model_and_its_thinking_level() {
     assert_eq!(active[0]["model"], json!("other/model"));
     assert_eq!(active[0]["thinkingLevel"], json!("low"));
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_FAKE_THINKING_LEVELS");
     std::env::remove_var("PIWRIGHT_FAKE_MODELS");
     std::env::remove_var("PIWRIGHT_PI_BIN");
@@ -880,7 +883,7 @@ async fn set_model_restores_thinking_for_new_model() {
     assert_eq!(active[0]["model"], json!("other/model"));
     assert_eq!(active[0]["thinkingLevel"], json!("low"));
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_FAKE_THINKING_LEVELS");
     std::env::remove_var("PIWRIGHT_PI_BIN");
     std::env::remove_var("PIWRIGHT_PI_ARGS");
@@ -1153,7 +1156,7 @@ async fn new_session_seeds_models_from_cache_before_handshake() {
     let ready = wait_ready_status(&mut socket, &host).await;
     assert_eq!(ready["models"][0]["provider"], json!("live"));
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_FAKE_STARTUP_MS");
     std::env::remove_var("PIWRIGHT_FAKE_MODELS");
     std::env::remove_var("PIWRIGHT_PI_BIN");
@@ -1193,7 +1196,7 @@ async fn open_tabs_persist_rename_and_close() {
     assert_eq!(result["value"]["ok"], json!(true));
     assert!(read_tabs(&user).is_empty());
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_PI_BIN");
     std::env::remove_var("PIWRIGHT_PI_ARGS");
     std::env::remove_var("PIWRIGHT_FAKE_SESSION");
@@ -1269,7 +1272,7 @@ async fn activate_project_restores_deferred_tabs() {
     assert_eq!(read_tabs(&user).len(), 1);
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_FAKE_STARTUP_MS");
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_PI_BIN");
     std::env::remove_var("PIWRIGHT_PI_ARGS");
     std::env::remove_var("PIWRIGHT_FAKE_SESSION");
@@ -1300,7 +1303,7 @@ async fn agent_rename_updates_title_and_status() {
     );
     assert_eq!(statuses[0]["title"], json!("Agent Named"));
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_PI_BIN");
     std::env::remove_var("PIWRIGHT_PI_ARGS");
     std::env::remove_var("PIWRIGHT_FAKE_SESSION");
@@ -1333,7 +1336,7 @@ async fn auto_session_rename_applies_generated_title() {
     let log = std::fs::read_to_string(user.join("pi.log")).expect("pi log");
     assert!(log.contains("set_session_name"), "rename must reach pi: {log}");
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
     std::env::remove_var("PIWRIGHT_FAKE_NAME");
     std::env::remove_var("PIWRIGHT_FAKE_LOG");
@@ -1374,7 +1377,7 @@ async fn auto_session_rename_does_not_block_prompt() {
     wait_title(&mut socket, &host, "Auto Title", &[]).await;
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_FAKE_STARTUP_MS");
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
     std::env::remove_var("PIWRIGHT_FAKE_NAME");
     std::env::remove_var("PIWRIGHT_FAKE_LOG");
@@ -1417,7 +1420,7 @@ async fn title_spawn_loads_provider_extensions() {
     assert!(argv.contains(&prov), "title spawn must load provider extension: {argv}");
     assert!(!argv.contains("plain.ts"), "non-provider extension must stay out: {argv}");
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
     std::env::remove_var("PIWRIGHT_FAKE_NAME");
     std::env::remove_var("PIWRIGHT_FAKE_LOG");
@@ -1458,7 +1461,7 @@ async fn auto_session_rename_disabled_keeps_seed_title() {
     let log = std::fs::read_to_string(user.join("pi.log")).expect("pi log");
     assert!(!log.contains("set_session_name"), "no rename without the flag: {log}");
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
     std::env::remove_var("PIWRIGHT_FAKE_NAME");
     std::env::remove_var("PIWRIGHT_FAKE_LOG");
@@ -1957,7 +1960,7 @@ async fn usage_probe_fires_for_xai_providers_once_per_visit() {
     assert_eq!(result["value"], json!({ "ok": true, "error": null }));
     assert_eq!(count_usage_prompts(&log3), 1, "once per provider");
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_PI_BIN");
     std::env::remove_var("PIWRIGHT_PI_ARGS");
     std::env::remove_var("PIWRIGHT_FAKE_SESSION");

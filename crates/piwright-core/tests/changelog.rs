@@ -23,7 +23,10 @@ const GITHUB_FEED_URL: &str = "https://github.com/foo/bar/releases/latest/downlo
 static ENV_MUTEX: Mutex<()> = Mutex::new(());
 static DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
+mod common;
+
 fn fresh_dir(tag: &str) -> PathBuf {
+    common::isolate_user_data();
     let n = DIR_COUNTER.fetch_add(1, Ordering::SeqCst);
     let dir = std::env::temp_dir().join(format!("pwr-changelog-{tag}-{}-{n}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
@@ -427,7 +430,7 @@ async fn rpc_app_changelog_reports_non_github_feed() {
     };
     assert_eq!(result["value"]["ok"], json!(false));
     assert_eq!(result["value"]["error"], json!("update feed is not a GitHub repository"));
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
     drop_server(server).await;
 }

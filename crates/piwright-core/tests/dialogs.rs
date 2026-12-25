@@ -9,6 +9,8 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
+mod common;
+
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -33,7 +35,7 @@ impl Env {
 
 impl Drop for Env {
     fn drop(&mut self) {
-        std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+        common::restore_user_data();
         std::env::remove_var("PIWRIGHT_PI_BIN");
         std::env::remove_var("PIWRIGHT_PI_ARGS");
         std::env::remove_var("PIWRIGHT_FAKE_SESSION");

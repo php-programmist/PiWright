@@ -36,7 +36,10 @@ fn install_logger() -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
     lines.clone()
 }
 
+mod common;
+
 fn temp_dir(tag: &str) -> std::path::PathBuf {
+    common::isolate_user_data();
     std::env::temp_dir().join(format!("pwr-{tag}-{}", std::process::id()))
 }
 
@@ -394,7 +397,7 @@ async fn settings_reveal_uses_user_data_dir_without_creating_settings_json() {
     assert_eq!(calls[0], format!("reveal:{}", dir.to_string_lossy()));
     assert!(dir.exists());
     assert!(!dir.join("settings.json").exists());
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
     drop_server(server).await;
 }
@@ -416,7 +419,7 @@ async fn settings_get_returns_defaults_without_creating_file() {
     assert_eq!(value["selectorPlacement"], json!("top"));
     assert!(value.get("projects").is_some());
     assert!(!dir.join("settings.json").exists());
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
     drop_server(server).await;
 }
@@ -436,7 +439,7 @@ async fn settings_set_clamps_chat_font_size_and_persists() {
     let saved: Value = serde_json::from_str(&text).expect("valid json");
     assert_eq!(saved["chatFontSize"], json!(24));
     assert!(text.ends_with('\n'));
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
     drop_server(server).await;
 }
@@ -476,7 +479,7 @@ async fn settings_set_never_touches_production_piwright_dir() {
         Some(value) => std::env::set_var("APPDATA", value),
         None => std::env::remove_var("APPDATA"),
     }
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&fake_appdata).ok();
     std::fs::remove_dir_all(&other).ok();
     drop_server(server).await;
@@ -511,7 +514,7 @@ async fn settings_get_overlays_project_file() {
     assert_eq!(value["projectGitRepos"][key.as_str()], json!("repo"));
     assert_eq!(value["pinnedBranches"][key.as_str()], json!(["main"]));
     assert_eq!(value["projectDbConnections"][key.as_str()][0]["id"], json!("c1"));
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&project).ok();
     std::fs::remove_dir_all(&user).ok();
     drop_server(server).await;
@@ -551,7 +554,7 @@ async fn ssh_secrets_are_encrypted_and_survive_settings_set() {
     let captured = lines.lock().unwrap().join("\n");
     assert!(!captured.contains("pw-one"));
     assert!(!captured.contains("kp-one"));
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
     drop_server(server).await;
 }
@@ -583,7 +586,7 @@ async fn telegram_token_is_encrypted_and_clearable() {
     assert_eq!(invalid["value"]["ok"], json!(false));
     let captured = lines.lock().unwrap().join("\n");
     assert!(!captured.contains("tok-abc-123"));
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
     drop_server(server).await;
 }
@@ -626,7 +629,7 @@ async fn models_save_and_list_roundtrip_with_native_home() {
     assert_eq!(remote["value"]["error"], json!("Cannot resolve models.json path"));
     let captured = lines.lock().unwrap().join("\n");
     assert!(!captured.contains("sk-test-unique-key"));
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_RUST_MODELS_HOME");
     std::fs::remove_dir_all(&user).ok();
     std::fs::remove_dir_all(&home).ok();
@@ -728,7 +731,7 @@ async fn settings_project_maps_roundtrip() {
     let global_saved: Value = serde_json::from_str(&std::fs::read_to_string(user.join("settings.json")).expect("global settings")).expect("valid json");
     assert_eq!(global_saved["projectKanbanTheme"]["ssh\u{0}//srv/share"], json!("mint"), "ssh keys stay in the global map");
 
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&project).ok();
     std::fs::remove_dir_all(&user).ok();
     drop_server(server).await;
@@ -784,7 +787,7 @@ async fn kanban_theme_project_scope_writes_project_file() {
     assert_eq!(deleted["value"]["themes"].as_array().expect("themes").len(), 0);
     assert!(!user.join("kanban-themes.json").exists());
 
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&user).ok();
     std::fs::remove_dir_all(&repo).ok();
     drop_server(server).await;
@@ -1215,16 +1218,14 @@ async fn settings_set_filters_open_session_tabs() {
     let result = next_frame(&mut socket).await;
     let kept = result["value"]["openSessionTabs"].as_array().expect("tabs array");
     assert_eq!(kept.len(), 32);
-    assert_eq!(kept[0]["sessionFile"], json!("/s4"));
-    assert!(kept[0].get("title").is_none());
-    assert_eq!(kept[1]["sessionFile"], json!("/s5"));
-    assert_eq!(kept[1]["title"], json!("Kept"));
-    assert_eq!(kept[1]["project"]["name"], json!("X"));
-    assert_eq!(kept[31]["sessionFile"], json!("/m29"));
+    assert_eq!(kept[0]["sessionFile"], json!("/m8"));
+    assert_eq!(kept[31]["sessionFile"], json!("/m39"));
+    assert!(kept.iter().all(|tab| tab["sessionFile"] != json!("/s4")));
+    assert!(kept.iter().all(|tab| tab["sessionFile"] != json!("/s5")));
     let text = std::fs::read_to_string(dir.join("settings.json")).expect("settings file");
     let saved: Value = serde_json::from_str(&text).expect("valid json");
     assert_eq!(saved["openSessionTabs"].as_array().expect("saved tabs").len(), 32);
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
     drop_server(server).await;
 }
@@ -1296,7 +1297,7 @@ async fn app_update_info_consumes_previous_version_once() {
     send_invoke(&mut socket, 2, "app:update-info").await;
     assert_eq!(next_frame(&mut socket).await["value"], json!({ "updatedFrom": Value::Null }));
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -1327,7 +1328,7 @@ async fn app_update_status_reports_newer_feed_version() {
     assert!(events.iter().any(|event| event["channel"] == json!("app:update-event") && event["value"]["availableVersion"] == json!("99.0.0")), "update event must be broadcast: {events:?}");
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_UPDATE_CHECK");
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -1350,7 +1351,7 @@ async fn app_update_status_feed_404_stays_idle() {
     }
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_UPDATE_CHECK");
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -1377,7 +1378,7 @@ async fn app_update_status_dismissed_version_stays_idle() {
     }
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_UPDATE_CHECK");
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -1415,7 +1416,7 @@ async fn fs_list_dir_returns_sorted_dirs_with_parent() {
     assert_eq!(value["path"], json!(dir.to_string_lossy()));
     assert_eq!(value["parent"], json!(dir.parent().unwrap().to_string_lossy()));
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
     std::fs::remove_dir_all(&user).ok();
 }
@@ -1443,7 +1444,7 @@ async fn fs_list_dir_rejects_relative_and_missing() {
     assert_eq!(missing["value"]["ok"], json!(false));
     assert!(missing["value"]["error"].as_str().is_some_and(|e| !e.is_empty()));
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&user).ok();
 }
 
@@ -1468,7 +1469,7 @@ async fn fs_list_dir_empty_arg_browses_home() {
         assert_eq!(path, home.to_string_lossy());
     }
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&user).ok();
 }
 
@@ -1490,7 +1491,7 @@ async fn fs_list_dir_trailing_separators_and_dot() {
     assert!(!path.ends_with('/') && !path.ends_with('\\'), "{path}");
     assert_eq!(path, dir.to_string_lossy());
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
     std::fs::remove_dir_all(&user).ok();
 }
@@ -1797,7 +1798,7 @@ async fn db_connection_save_sanitizes_and_never_stores_secrets() {
     assert_eq!(connections.len(), 1, "same id must replace, not append");
     assert_eq!(connections[0]["host"], json!("second.example"));
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -1832,6 +1833,6 @@ async fn db_connection_save_rejects_invalid_and_caps_at_twenty() {
     assert_eq!(connections.len(), 20, "DB_CONNECTIONS_MAX must cap the list");
     assert!(connections.iter().all(|item| item["id"] != json!("c20")), "the 21st must not be stored");
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
 }

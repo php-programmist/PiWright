@@ -35,7 +35,10 @@ fn logger() -> Arc<Mutex<Vec<String>>> {
     lines
 }
 
+mod common;
+
 fn fresh_dir(tag: &str) -> std::path::PathBuf {
+    common::isolate_user_data();
     let dir = std::env::temp_dir().join(format!("pwr-remote-{tag}-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).expect("dir");
@@ -237,7 +240,7 @@ async fn remote_off_does_not_bind_external_interface() {
     }
     assert!(running, "remote should listen after enable");
     assert!(std::net::TcpListener::bind(("0.0.0.0", port)).is_err());
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
     drop_server(server).await;
 }
@@ -338,7 +341,7 @@ async fn pin_opens_same_ui_and_bad_pin_does_not() {
     assert_eq!(event["channel"], json!("pi:event"));
     assert_eq!(event["value"]["event"]["type"], json!("session_unshared"));
     std::env::remove_var("PIWRIGHT_UI_DIST");
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
     drop_server(server).await;
 }
@@ -359,7 +362,7 @@ async fn sounds_read_returns_file_bytes() {
     assert_eq!(result["value"]["base64"], json!("UklGRg=="));
     let rejected = invoke(&mut socket, 2, "sounds:read", json!(["note.txt"])).await;
     assert_eq!(rejected["value"]["ok"], json!(false));
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
     drop_server(server).await;
 }
@@ -419,7 +422,7 @@ async fn telegram_token_never_reaches_the_log_and_owner_sends() {
     assert!(logged.iter().all(|line| !line.contains(&token)));
     notify::clear_phone();
     std::env::remove_var("PIWRIGHT_TELEGRAM_API");
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
     drop_server(server).await;
 }
@@ -517,7 +520,7 @@ async fn share_session_requires_valid_arguments() {
         );
     }
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -532,7 +535,7 @@ async fn share_unknown_session_not_found() {
     let result = invoke_result(&mut socket, 1, "remote:share-session", json!(["nope", true])).await;
     assert_eq!(result["value"], json!({ "ok": false, "error": "Session not found" }));
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -549,7 +552,7 @@ async fn telegram_toggle_errors_parity() {
     let missing = invoke_result(&mut socket, 2, "telegram:toggle-session", json!(["nope", true])).await;
     assert_eq!(missing["value"], json!({ "ok": false, "error": "Session not found" }));
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -636,7 +639,7 @@ async fn share_session_sets_flag_persists_and_restores() {
 
     drop_server(server).await;
     clear_pi_env();
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&project).ok();
     std::fs::remove_dir_all(&user).ok();
 }
@@ -680,7 +683,7 @@ async fn remote_check_port_reports_own_listener_free() {
     assert_eq!(foreign["value"], json!({ "busy": true }), "foreign listener must report busy");
     drop(holder);
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -720,7 +723,7 @@ async fn settings_save_keeps_remote_running_on_same_port() {
     );
     assert!(page.contains("<form"), "port must stay reachable: {page:?}");
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -746,7 +749,7 @@ async fn remote_retries_busy_port_and_binds_after_release() {
     let bound = wait_remote(&mut socket, 150, |v| v["running"] == json!(true)).await;
     assert_eq!(bound["running"], json!(true), "backoff retry must bind after the port frees");
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -772,7 +775,7 @@ async fn remote_retry_now_binds_immediately_after_port_free() {
     let bound = wait_remote(&mut socket, 15, |v| v["running"] == json!(true)).await;
     assert_eq!(bound["running"], json!(true), "remote:retry must attempt immediately");
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -809,7 +812,7 @@ async fn remote_disable_kills_server_and_retries() {
     assert_eq!(still_off["running"], json!(false), "disabled remote must not resurrect");
     assert!(std::net::TcpListener::bind(("0.0.0.0", port)).is_ok(), "port must stay free");
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -832,7 +835,7 @@ async fn remote_retry_when_disabled_binds_nothing() {
     assert_eq!(status["running"], json!(false));
     assert!(std::net::TcpListener::bind(("0.0.0.0", port)).is_ok());
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -951,7 +954,7 @@ async fn phone_sees_shared_session_and_prompts_it() {
 
     drop_server(server).await;
     clear_pi_env();
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&project).ok();
     std::fs::remove_dir_all(&user).ok();
 }
@@ -1011,7 +1014,7 @@ async fn phone_loop_on_brand_new_session_runs_first_turn() {
     drop_server(server).await;
     clear_pi_env();
     std::env::remove_var("PIWRIGHT_FAKE_LOG");
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&project).ok();
     std::fs::remove_dir_all(&user).ok();
 }
@@ -1064,7 +1067,7 @@ async fn phone_cannot_see_or_prompt_unshared_session() {
 
     drop_server(server).await;
     clear_pi_env();
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&project).ok();
     std::fs::remove_dir_all(&user).ok();
 }
@@ -1159,7 +1162,7 @@ async fn phone_unshare_removes_session_and_notifies_only_phone() {
 
     drop_server(server).await;
     clear_pi_env();
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&project).ok();
     std::fs::remove_dir_all(&user).ok();
 }
@@ -1240,7 +1243,7 @@ async fn phone_history_and_transcript_gated_by_shared() {
 
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&home).ok();
     std::fs::remove_dir_all(&user).ok();
 }
@@ -1342,7 +1345,7 @@ async fn phone_history_on_connect() {
 
     drop_server(server).await;
     clear_pi_env();
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&project).ok();
     std::fs::remove_dir_all(&user).ok();
 }
@@ -1376,7 +1379,7 @@ async fn phone_status_on_connect() {
 
     drop_server(server).await;
     clear_pi_env();
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&project).ok();
     std::fs::remove_dir_all(&user).ok();
 }
@@ -1410,7 +1413,7 @@ async fn phone_history_on_share() {
 
     drop_server(server).await;
     clear_pi_env();
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::fs::remove_dir_all(&project).ok();
     std::fs::remove_dir_all(&user).ok();
 }

@@ -37,7 +37,10 @@ while ($true) {
 
 const TIMEOUT_SCRIPT: &str = "[Console]::Error.WriteLine('probe-timeout-marker')\nStart-Sleep -Seconds 30\n";
 
+mod common;
+
 fn fresh_dir(tag: &str) -> std::path::PathBuf {
+    common::isolate_user_data();
     let dir = std::env::temp_dir().join(format!("pwr-mcp-{tag}-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).expect("dir");
@@ -135,7 +138,7 @@ async fn mcp_list_and_save_roundtrip() {
     let raw_after = std::fs::read_to_string(proj.join(".pi").join("mcp.json")).expect("read");
     assert_eq!(raw, raw_after);
 
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
     std::fs::remove_dir_all(&user_data).ok();
     std::fs::remove_dir_all(&agent).ok();
@@ -164,7 +167,7 @@ async fn mcp_list_missing_file() {
         "servers": []
     }));
 
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
     std::fs::remove_dir_all(&user_data).ok();
     std::fs::remove_dir_all(&agent).ok();
@@ -197,7 +200,7 @@ async fn mcp_probe_stdio_success() {
     assert_eq!(probed["toolCount"], json!(2));
     assert_eq!(probed["serverError"], json!(Value::Null));
 
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
     std::fs::remove_dir_all(&user_data).ok();
     std::fs::remove_dir_all(&agent).ok();
@@ -244,7 +247,7 @@ async fn mcp_probe_stdio_timeout_kills_child() {
     }
     assert!(count <= before, "leftover powershell processes: {count} > {before}");
 
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
     std::env::remove_var("PIWRIGHT_MCP_PROBE_TIMEOUT_MS");
     std::fs::remove_dir_all(&user_data).ok();
@@ -362,7 +365,7 @@ async fn mcp_probe_http_carries_session_id() {
     assert_eq!(probed["serverError"], json!(Value::Null));
     assert_eq!(*session_seen.lock().unwrap(), Some("abc".to_string()));
 
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
     std::fs::remove_dir_all(&user_data).ok();
     std::fs::remove_dir_all(&agent).ok();
@@ -425,7 +428,7 @@ async fn skills_list_and_toggle() {
 
     assert!(!user_data.join("settings.json").exists());
 
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
     std::fs::remove_dir_all(&user_data).ok();
     std::fs::remove_dir_all(&agent).ok();
@@ -670,7 +673,7 @@ fn stdio_override(lines: Vec<String>, recorded: Option<Arc<Mutex<Vec<String>>>>)
 fn cleanup_ssh(user_data: &std::path::Path, agent: &std::path::Path) {
     set_ssh_exec_override(None);
     set_ssh_stdio_override(None);
-    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    common::restore_user_data();
     std::env::remove_var("PIWRIGHT_RUST_AGENT_HOME");
     std::fs::remove_dir_all(user_data).ok();
     std::fs::remove_dir_all(agent).ok();

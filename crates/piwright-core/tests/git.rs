@@ -14,7 +14,10 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 static HOOK_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+mod common;
+
 fn fresh_dir(tag: &str) -> std::path::PathBuf {
+    common::isolate_user_data();
     let dir = std::env::temp_dir().join(format!("pwr-git-{tag}-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).expect("dir");

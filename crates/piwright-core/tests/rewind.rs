@@ -12,7 +12,10 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+mod common;
+
 fn fresh_dir(tag: &str) -> PathBuf {
+    common::isolate_user_data();
     let dir = std::env::temp_dir().join(format!("pwr-rewind-{tag}-{}", std::process::id()));
     std::fs::remove_dir_all(&dir).ok();
     std::fs::create_dir_all(&dir).expect("dir");

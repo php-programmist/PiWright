@@ -6,6 +6,8 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
+mod common;
+
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 const FIRST_OUTPUT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -142,6 +144,7 @@ fn wsl_available() -> bool {
 
 #[tokio::test]
 async fn conpty_powershell_is_not_a_pipe_and_resizes_and_kills() {
+    common::isolate_user_data();
     let server = RpcServer::start().expect("start");
     let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
     next_frame(&mut socket).await;
@@ -182,6 +185,7 @@ async fn conpty_powershell_is_not_a_pipe_and_resizes_and_kills() {
 
 #[tokio::test]
 async fn wsl_profile_echoes_marker_or_skips() {
+    common::isolate_user_data();
     if !wsl_available() {
         eprintln!("skipping wsl test: wsl.exe -l -q returned no distro");
         return;
@@ -213,6 +217,7 @@ async fn wsl_profile_echoes_marker_or_skips() {
 
 #[tokio::test]
 async fn ssh_missing_server_is_logical_error_not_not_ported() {
+    common::isolate_user_data();
     let server = RpcServer::start().expect("start");
     let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
     next_frame(&mut socket).await;
