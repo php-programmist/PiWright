@@ -109,6 +109,37 @@ describe('connectWsRpc', () => {
     expect(seen).toEqual([{ hostId: 'h1' }])
   })
 
+  it('buffers events emitted before the first subscriber and flushes them in order', async () => {
+    const socket = fakeSocket()
+    const pending = connectWsRpc('ws://x/rpc', () => socket)
+    socket.serverSend(hello())
+    const { transport } = await pending
+    socket.serverSend(JSON.stringify({ t: 'event', channel: 'pi:status', value: { hostId: 'h1' } }))
+    socket.serverSend(JSON.stringify({ t: 'event', channel: 'pi:status', value: { hostId: 'h2' } }))
+    const seen: unknown[] = []
+    transport.subscribe('pi:status', (value) => seen.push(value))
+    expect(seen).toEqual([{ hostId: 'h1' }, { hostId: 'h2' }])
+    socket.serverSend(JSON.stringify({ t: 'event', channel: 'pi:status', value: { hostId: 'h3' } }))
+    expect(seen).toEqual([{ hostId: 'h1' }, { hostId: 'h2' }, { hostId: 'h3' }])
+    const second: unknown[] = []
+    transport.subscribe('pi:status', (value) => second.push(value))
+    expect(second).toEqual([])
+  })
+
+  it('caps the pre-subscribe buffer at 100 frames, dropping the oldest', async () => {
+    const socket = fakeSocket()
+    const pending = connectWsRpc('ws://x/rpc', () => socket)
+    socket.serverSend(hello())
+    const { transport } = await pending
+    for (let i = 0; i < 101; i += 1) {
+      socket.serverSend(JSON.stringify({ t: 'event', channel: 'pi:event', value: i }))
+    }
+    const seen: unknown[] = []
+    transport.subscribe('pi:event', (value) => seen.push(value))
+    expect(seen).toHaveLength(100)
+    expect(seen[0]).toBe(1)
+  })
+
   it('rejects pending and new invokes after the connection drops', async () => {
     const socket = fakeSocket()
     const pending = connectWsRpc('ws://x/rpc', () => socket)

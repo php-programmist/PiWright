@@ -69,6 +69,7 @@ export function connectWsRpc(
   return new Promise((resolve, reject) => {
     const pending = new Map<number, { resolve: (value: unknown) => void; reject: (err: Error) => void; channel: string }>()
     const subscribers = new Map<string, Set<(value: unknown) => void>>()
+    const buffered = new Map<string, unknown[]>()
     const encoder = new TextEncoder()
     let socket: WsLike | null = null
     let connection: WsRpcConnection | null = null
@@ -100,7 +101,13 @@ export function connectWsRpc(
 
     const emit = (channel: string, value: unknown): void => {
       const set = subscribers.get(channel)
-      if (set === undefined) return
+      if (set === undefined) {
+        const queue = buffered.get(channel) ?? []
+        queue.push(value)
+        if (queue.length > 100) queue.shift()
+        buffered.set(channel, queue)
+        return
+      }
       for (const cb of set) cb(value)
     }
 
@@ -300,11 +307,19 @@ export function connectWsRpc(
         }),
       subscribe: (channel, cb) => {
         let set = subscribers.get(channel)
+        const isFirst = set === undefined
         if (set === undefined) {
           set = new Set()
           subscribers.set(channel, set)
         }
         set.add(cb)
+        if (isFirst) {
+          const queue = buffered.get(channel)
+          if (queue !== undefined) {
+            buffered.delete(channel)
+            for (const value of queue) cb(value)
+          }
+        }
         return () => {
           set.delete(cb)
         }
