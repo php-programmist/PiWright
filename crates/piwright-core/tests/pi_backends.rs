@@ -30,7 +30,7 @@ async fn fake_pi_echoes_request_line() {
 }
 
 #[test]
-fn native_plan_on_windows_wraps_pi_in_cmd_exe() {
+fn native_plan_wraps_pi_in_cmd_exe_on_windows_only() {
     let plan = native_plan(
         Path::new("C:\\tools\\pi.cmd"),
         &[String::from("--mode"), String::from("rpc")],
@@ -44,14 +44,20 @@ fn native_plan_on_windows_wraps_pi_in_cmd_exe() {
             raw_tail,
             ..
         } => {
-            assert!(program.ends_with("cmd.exe"));
-            assert!(args.iter().any(|arg| arg == "/d"));
-            assert!(args.iter().any(|arg| arg == "/s"));
-            assert!(args.iter().any(|arg| arg == "/c"));
-            let tail = raw_tail.expect("verbatim tail");
-            assert!(tail.starts_with('"') && tail.ends_with('"'));
-            assert!(tail.contains("\"C:\\tools\\pi.cmd\""));
-            assert!(tail.contains("\"--mode\""));
+            if cfg!(windows) {
+                assert!(program.ends_with("cmd.exe"));
+                assert!(args.iter().any(|arg| arg == "/d"));
+                assert!(args.iter().any(|arg| arg == "/s"));
+                assert!(args.iter().any(|arg| arg == "/c"));
+                let tail = raw_tail.expect("verbatim tail");
+                assert!(tail.starts_with('"') && tail.ends_with('"'));
+                assert!(tail.contains("\"C:\\tools\\pi.cmd\""));
+                assert!(tail.contains("\"--mode\""));
+            } else {
+                assert_eq!(program, "C:\\tools\\pi.cmd");
+                assert_eq!(args, vec!["--mode".to_string(), "rpc".to_string()]);
+                assert!(raw_tail.is_none());
+            }
         }
         _ => panic!("expected native plan"),
     }

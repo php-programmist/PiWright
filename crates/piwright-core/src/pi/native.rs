@@ -165,21 +165,26 @@ mod tests {
     #[test]
     fn env_keeps_single_path_key_and_overlays_extra() {
         let base = vec![
-            ("Path".to_string(), "C:\\win".to_string()),
-            ("USERPROFILE".to_string(), "C:\\Users\\dev".to_string()),
+            ("Path".to_string(), "/usr/bin".to_string()),
+            ("HOME".to_string(), "/home/dev".to_string()),
         ];
+        let (pi_path, separator, expected_path) = if cfg!(windows) {
+            ("C:\\tools\\pi.cmd", ';', "C:\\tools;/usr/bin")
+        } else {
+            ("/opt/pi/bin/pi", ':', "/opt/pi/bin:/usr/bin")
+        };
         let env = build_native_env(
             &base,
-            "C:\\tools\\pi.cmd",
+            pi_path,
             &[("PI_MODE".to_string(), "rpc".to_string())],
-            ';',
+            separator,
         );
         let path_keys: Vec<&(String, String)> = env
             .iter()
             .filter(|(key, _)| key.eq_ignore_ascii_case("path"))
             .collect();
         assert_eq!(path_keys.len(), 1);
-        assert_eq!(path_keys[0].1, "C:\\tools;C:\\win");
+        assert_eq!(path_keys[0].1, expected_path);
         assert!(env.contains(&("PI_MODE".to_string(), "rpc".to_string())));
     }
 

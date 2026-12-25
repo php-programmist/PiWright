@@ -2402,16 +2402,21 @@ fn safe_attachment_name(name: &str) -> bool {
 }
 
 fn filter_settings_pi_path(kind: &str, raw: &str) -> Option<String> {
+    filter_settings_pi_path_on(kind, raw, cfg!(windows))
+}
+
+fn filter_settings_pi_path_on(kind: &str, raw: &str, windows: bool) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
     }
     let posix = trimmed.starts_with('/') || trimmed.starts_with("~/");
     if kind == "native" {
-        if posix {
-            None
+        let windows_path = trimmed.contains('\\') || trimmed.as_bytes().get(1) == Some(&b':');
+        if windows {
+            (!posix).then(|| trimmed.to_string())
         } else {
-            Some(trimmed.to_string())
+            (!windows_path).then(|| trimmed.to_string())
         }
     } else if posix {
         Some(trimmed.to_string())
@@ -2697,10 +2702,10 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_pi_model, filter_settings_pi_path, pi_args, split_args, status_dot, STATE_ERROR,
-        STATE_IDLE, STATE_READY, STATE_STREAMING, STATE_WAITING,
+        decode_pi_model, filter_settings_pi_path, filter_settings_pi_path_on, pi_args, split_args,
+        status_dot, STATE_ERROR, STATE_IDLE, STATE_READY, STATE_STREAMING, STATE_WAITING,
     };
-    use crate::pi::native::{resolve_local_pi, windows_pi_candidates};
+    use crate::pi::native::{posix_pi_candidates, resolve_local_pi, windows_pi_candidates};
     use serde_json::json;
 
     #[test]
@@ -2733,10 +2738,38 @@ mod tests {
         let resolved = resolve_local_pi(empty.as_deref(), &dirs, &names, &candidates, &exists);
         assert_eq!(resolved.as_deref(), Some("C:\\tools\\pi.cmd"));
 
-        let posix = filter_settings_pi_path("native", "/usr/bin/pi");
+        let posix = filter_settings_pi_path_on("native", "/usr/bin/pi", true);
         assert_eq!(posix, None);
         let resolved = resolve_local_pi(posix.as_deref(), &dirs, &names, &candidates, &exists);
         assert_eq!(resolved.as_deref(), Some("C:\\tools\\pi.cmd"));
+    }
+
+    #[test]
+    fn native_pi_path_follows_host_flavor() {
+        assert_eq!(
+            filter_settings_pi_path_on("native", "/usr/local/bin/pi", false).as_deref(),
+            Some("/usr/local/bin/pi")
+        );
+        assert_eq!(
+            filter_settings_pi_path_on("native", "~/.local/bin/pi", false).as_deref(),
+            Some("~/.local/bin/pi")
+        );
+        assert_eq!(filter_settings_pi_path_on("native", "C:\\tools\\pi.cmd", false), None);
+        assert_eq!(filter_settings_pi_path_on("native", "D:\\pi\\pi.cmd", true).as_deref(), Some("D:\\pi\\pi.cmd"));
+        assert_eq!(filter_settings_pi_path_on("native", "/usr/local/bin/pi", true), None);
+        assert_eq!(filter_settings_pi_path_on("wsl", "/usr/bin/pi", false).as_deref(), Some("/usr/bin/pi"));
+        assert_eq!(filter_settings_pi_path_on("ssh", "C:\\pi", false), None);
+    }
+
+    #[test]
+    fn native_pi_path_resolves_posix_on_linux_host() {
+        let dirs = vec!["/usr/local/bin".to_string()];
+        let candidates = posix_pi_candidates("/home/dev");
+        let exists = |path: &str| path == "/home/dev/.local/bin/pi";
+        let from_settings = filter_settings_pi_path_on("native", "/opt/pi/bin/pi", false);
+        assert_eq!(from_settings.as_deref(), Some("/opt/pi/bin/pi"));
+        let resolved = resolve_local_pi(from_settings.as_deref(), &dirs, &["pi"], &candidates, &exists);
+        assert_eq!(resolved.as_deref(), Some("/home/dev/.local/bin/pi"));
     }
 
     #[test]

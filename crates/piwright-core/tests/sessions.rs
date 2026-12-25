@@ -266,7 +266,10 @@ async fn delete_history_refuses_active_session_file() {
     let dir = fresh_dir("delete-active");
     let agent_home = fresh_dir("delete-active-home");
     std::env::set_var("PIWRIGHT_RUST_AGENT_HOME", &agent_home);
-    let encoded = dir.to_string_lossy().replace([':', '\\', '/'], "-");
+    let encoded = dir
+        .to_string_lossy()
+        .trim_start_matches(['/', '\\'])
+        .replace([':', '\\', '/'], "-");
     let session_path = agent_home.join("sessions").join(format!("--{encoded}--")).join("s.jsonl");
     std::fs::create_dir_all(session_path.parent().expect("parent")).expect("dir");
     std::fs::write(&session_path, "{\"type\":\"session\",\"id\":\"s\",\"cwd\":\"x\"}\n").expect("file");
@@ -329,6 +332,39 @@ async fn prompt_go_streams_turn_and_deltas() {
     std::env::remove_var("PIWRIGHT_PI_ARGS");
     std::env::remove_var("PIWRIGHT_FAKE_SESSION");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn native_session_starts_from_pi_path_setting() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("native-path");
+    let user = fresh_dir("native-path-user");
+    let agent = fresh_dir("native-path-agent");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    std::env::set_var("PIWRIGHT_RUST_AGENT_HOME", &agent);
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::set_var("PIWRIGHT_PI_ARGS", "--rpc");
+    std::env::set_var("PIWRIGHT_FAKE_SESSION", dir.join("fake.jsonl"));
+    piwright_core::settings::set(&json!({ "piPathNative": env!("CARGO_BIN_EXE_pi_fake") })).expect("settings");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    assert_eq!(created["ok"], json!(true), "{created:?}");
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let _ = collect_events(&mut socket, 1).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "go", [], null])).await;
+    let (result, events) = collect(&mut socket, 2, 4).await;
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    assert!(turn_bodies(&events).iter().any(|body| body["type"] == json!("turn_end")));
+    drop_server(server).await;
+    common::restore_user_data();
+    for name in ["PIWRIGHT_RUST_AGENT_HOME", "PIWRIGHT_PI_ARGS", "PIWRIGHT_FAKE_SESSION"] {
+        std::env::remove_var(name);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&user).ok();
+    std::fs::remove_dir_all(&agent).ok();
 }
 
 #[tokio::test]

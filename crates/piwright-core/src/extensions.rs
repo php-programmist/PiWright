@@ -374,12 +374,16 @@ mod tests {
 
     #[test]
     fn extension_paths_native_and_wsl_forms() {
-        let root = Path::new("C:\\Users\\dev\\.pi\\agent");
+        let (root, expected) = if cfg!(windows) {
+            (
+                Path::new("C:\\Users\\dev\\.pi\\agent"),
+                "C:\\Users\\dev\\.pi\\agent\\piwright\\kanban",
+            )
+        } else {
+            (Path::new("/home/dev/.pi/agent"), "/home/dev/.pi/agent/piwright/kanban")
+        };
         let target = root.join("piwright").join("kanban");
-        assert_eq!(
-            extension_path("native", &target),
-            "C:\\Users\\dev\\.pi\\agent\\piwright\\kanban"
-        );
+        assert_eq!(extension_path("native", &target), expected);
 
         let unc = Path::new("\\\\wsl.localhost\\Ubuntu\\home\\dev\\.pi\\agent\\piwright\\kanban");
         assert_eq!(extension_path("wsl", &unc), "/home/dev/.pi/agent/piwright/kanban");
