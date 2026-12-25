@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::{Arc, OnceLock};
 
@@ -256,6 +257,19 @@ async fn handle_socket<S>(
     // (git fetch, старт pi) не должен блокировать сокет — иначе события и другие запросы
     // встают в очередь за ним.
     let (replies_tx, mut replies_rx) = mpsc::channel::<ServerFrame>(REPLY_BUFFER);
+    let (catchup_tx, mut catchup_rx) = mpsc::unbounded_channel();
+    let mut phone_feed = phone.then(|| PhoneFeed {
+        hold_all: true,
+        pending: HashSet::new(),
+        held: Vec::new(),
+    });
+    if phone {
+        let hub = hub.clone();
+        let catchup_tx = catchup_tx.clone();
+        tokio::spawn(async move {
+            let _ = catchup_tx.send(PhoneCatchup::All(hub.shared_replay_frames().await));
+        });
+    }
     loop {
         tokio::select! {
             incoming = socket.next() => {
@@ -300,12 +314,26 @@ async fn handle_socket<S>(
                         if !event_allowed(&frame, phone, &hub) {
                             continue;
                         }
+                        if let Some(feed) = phone_feed.as_mut() {
+                            if queue_phone_frame(&mut socket, frame, feed, &catchup_tx, &hub).await.is_err() {
+                                break;
+                            }
+                            continue;
+                        }
                         if send_frame(&mut socket, &frame).await.is_err() {
                             break;
                         }
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            catchup = catchup_rx.recv() => {
+                let (Some(msg), Some(feed)) = (catchup, phone_feed.as_mut()) else {
+                    continue;
+                };
+                if apply_phone_catchup(&mut socket, msg, feed, &catchup_tx, &hub).await.is_err() {
+                    break;
                 }
             }
             reply = replies_rx.recv() => {
@@ -532,10 +560,155 @@ fn is_session_channel(channel: &str) -> bool {
     )
 }
 
+enum PhoneCatchup {
+    All(Vec<ServerFrame>),
+    Host { host_id: String, frame: Option<ServerFrame> },
+}
+
+struct PhoneFeed {
+    hold_all: bool,
+    pending: HashSet<String>,
+    held: Vec<ServerFrame>,
+}
+
+async fn queue_phone_frame<S>(
+    socket: &mut WebSocketStream<S>,
+    frame: ServerFrame,
+    feed: &mut PhoneFeed,
+    catchup_tx: &mpsc::UnboundedSender<PhoneCatchup>,
+    hub: &Arc<SessionHub>,
+) -> Result<(), ()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    if feed.hold_all || phone_hold_host(&frame, feed) {
+        feed.held.push(frame);
+        return Ok(());
+    }
+    if let Some(host) = phone_catchup_host(&frame) {
+        arm_phone_replay(feed, host, catchup_tx, hub);
+        return Ok(());
+    }
+    send_frame(socket, &frame).await.map_err(|_| ())
+}
+
+async fn apply_phone_catchup<S>(
+    socket: &mut WebSocketStream<S>,
+    msg: PhoneCatchup,
+    feed: &mut PhoneFeed,
+    catchup_tx: &mpsc::UnboundedSender<PhoneCatchup>,
+    hub: &Arc<SessionHub>,
+) -> Result<(), ()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    match msg {
+        PhoneCatchup::All(frames) => {
+            feed.hold_all = false;
+            let skip: HashSet<String> = frames.iter().filter_map(frame_host).map(str::to_string).collect();
+            for frame in &frames {
+                send_frame(socket, frame).await.map_err(|_| ())?;
+            }
+            flush_phone_held(socket, feed, &skip, catchup_tx, hub).await
+        }
+        PhoneCatchup::Host { host_id, frame } => {
+            feed.pending.remove(&host_id);
+            if let Some(frame) = frame.as_ref() {
+                send_frame(socket, frame).await.map_err(|_| ())?;
+            }
+            flush_phone_held(socket, feed, &HashSet::new(), catchup_tx, hub).await
+        }
+    }
+}
+
+async fn flush_phone_held<S>(
+    socket: &mut WebSocketStream<S>,
+    feed: &mut PhoneFeed,
+    skip: &HashSet<String>,
+    catchup_tx: &mpsc::UnboundedSender<PhoneCatchup>,
+    hub: &Arc<SessionHub>,
+) -> Result<(), ()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let batch = std::mem::take(&mut feed.held);
+    for frame in &batch {
+        if let Some(host) = phone_catchup_host(frame) {
+            if !skip.contains(host) {
+                arm_phone_replay(feed, host, catchup_tx, hub);
+            }
+        }
+    }
+    let mut keep = Vec::new();
+    for frame in batch {
+        if phone_catchup_host(&frame).is_some() {
+            continue;
+        }
+        if feed.hold_all || phone_hold_host(&frame, feed) {
+            keep.push(frame);
+            continue;
+        }
+        send_frame(socket, &frame).await.map_err(|_| ())?;
+    }
+    feed.held = keep;
+    Ok(())
+}
+
+fn arm_phone_replay(
+    feed: &mut PhoneFeed,
+    host_id: &str,
+    catchup_tx: &mpsc::UnboundedSender<PhoneCatchup>,
+    hub: &Arc<SessionHub>,
+) {
+    if !feed.pending.insert(host_id.to_string()) {
+        return;
+    }
+    let hub = Arc::clone(hub);
+    let catchup_tx = catchup_tx.clone();
+    let host_id = host_id.to_string();
+    tokio::spawn(async move {
+        let frame = hub.replay_frame_for(&host_id).await;
+        let _ = catchup_tx.send(PhoneCatchup::Host { host_id, frame });
+    });
+}
+
+fn phone_hold_host(frame: &ServerFrame, feed: &PhoneFeed) -> bool {
+    let ServerFrame::Event { channel, value } = frame else {
+        return false;
+    };
+    if channel != "pi:event" && channel != "pi:status" {
+        return false;
+    }
+    value
+        .get("hostId")
+        .and_then(Value::as_str)
+        .is_some_and(|host| feed.pending.contains(host))
+}
+
+fn phone_catchup_host(frame: &ServerFrame) -> Option<&str> {
+    let ServerFrame::Event { channel, value } = frame else {
+        return None;
+    };
+    if channel != "phone:catchup" {
+        return None;
+    }
+    value.get("hostId").and_then(Value::as_str)
+}
+
+fn frame_host(frame: &ServerFrame) -> Option<&str> {
+    let ServerFrame::Event { value, .. } = frame else {
+        return None;
+    };
+    value.get("hostId").and_then(Value::as_str)
+}
+
 fn event_allowed(frame: &ServerFrame, phone: bool, hub: &SessionHub) -> bool {
     let ServerFrame::Event { channel, value } = frame else {
         return true;
     };
+    if channel == "phone:catchup" {
+        return phone;
+    }
     if channel == "pi:event"
         && value
             .get("event")

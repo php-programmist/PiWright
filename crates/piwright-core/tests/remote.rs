@@ -1244,3 +1244,124 @@ async fn phone_history_and_transcript_gated_by_shared() {
     std::fs::remove_dir_all(&home).ok();
     std::fs::remove_dir_all(&user).ok();
 }
+
+fn is_replay_batch(frame: &Value) -> bool {
+    frame["t"].as_str() == Some("event")
+        && frame["channel"].as_str() == Some("pi:event")
+        && frame["value"]["event"]["type"].as_str() == Some("replay_batch")
+}
+
+async fn next_replay(socket: &mut Socket, host: &str) -> Value {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_frame(socket))
+            .await
+            .unwrap_or_else(|_| panic!("replay_batch timeout"));
+        if is_replay_batch(&frame) && frame["value"]["hostId"] == json!(host) {
+            return frame["value"].clone();
+        }
+    }
+}
+
+async fn share_without_replay(socket: &mut Socket, id: u64, host: &str) {
+    let frame = json!({ "t": "invoke", "id": id, "channel": "remote:share-session", "args": json!([host, true]) });
+    socket.send(Message::text(frame.to_string())).await.expect("send");
+    socket.flush().await.expect("flush");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_frame(socket))
+            .await
+            .expect("share timeout");
+        assert!(!is_replay_batch(&frame), "desktop replay_batch: {frame}");
+        if frame["t"] == json!("result") && frame["id"] == json!(id) {
+            assert_eq!(frame["value"], json!({ "ok": true, "error": null }));
+            return;
+        }
+    }
+}
+
+async fn assert_no_replay(socket: &mut Socket) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(400);
+    loop {
+        match tokio::time::timeout_at(deadline, next_frame(socket)).await {
+            Ok(frame) => assert!(!is_replay_batch(&frame), "desktop replay_batch: {frame}"),
+            Err(_) => return,
+        }
+    }
+}
+
+fn pin_remote(user: &std::path::Path, port: u16) {
+    std::fs::write(
+        user.join("settings.json"),
+        serde_json::to_string(&json!({ "notifications": notifications(true, port, "123456", "") })).unwrap(),
+    )
+    .unwrap();
+}
+
+#[tokio::test]
+async fn phone_history_on_connect() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let project = fresh_dir("hist-connect");
+    let user = fresh_dir("hist-connect-user");
+    let session_file = project.join("fake.jsonl");
+    std::fs::write(&session_file, "").unwrap();
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    set_pi_env(&session_file.to_string_lossy());
+    let port = free_port();
+    pin_remote(&user, port);
+    let server = RpcServer::start().expect("start");
+    let mut rpc = connect_async(server.client_url()).await.expect("rpc").0;
+    next_frame(&mut rpc).await;
+    let running = wait_remote(&mut rpc, 50, |v| v["running"] == json!(true)).await;
+    assert_eq!(running["running"], json!(true));
+
+    let created = invoke_result(&mut rpc, 1, "sessions:new", json!([{ "kind": "native", "dir": project }])).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut rpc, &host).await;
+    share_without_replay(&mut rpc, 2, &host).await;
+
+    let mut phone = phone_socket(port, "123456").await;
+    let batch = next_replay(&mut phone, &host).await;
+    assert_eq!(batch["event"]["events"][0]["text"], json!("one"), "{batch}");
+    assert_no_replay(&mut rpc).await;
+
+    drop_server(server).await;
+    clear_pi_env();
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&project).ok();
+    std::fs::remove_dir_all(&user).ok();
+}
+
+#[tokio::test]
+async fn phone_history_on_share() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let project = fresh_dir("hist-share");
+    let user = fresh_dir("hist-share-user");
+    let session_file = project.join("fake.jsonl");
+    std::fs::write(&session_file, "").unwrap();
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    set_pi_env(&session_file.to_string_lossy());
+    let port = free_port();
+    pin_remote(&user, port);
+    let server = RpcServer::start().expect("start");
+    let mut rpc = connect_async(server.client_url()).await.expect("rpc").0;
+    next_frame(&mut rpc).await;
+    let running = wait_remote(&mut rpc, 50, |v| v["running"] == json!(true)).await;
+    assert_eq!(running["running"], json!(true));
+
+    let mut phone = phone_socket(port, "123456").await;
+    let created = invoke_result(&mut rpc, 1, "sessions:new", json!([{ "kind": "native", "dir": project }])).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut rpc, &host).await;
+    share_without_replay(&mut rpc, 2, &host).await;
+
+    let batch = next_replay(&mut phone, &host).await;
+    assert_eq!(batch["event"]["events"][0]["text"], json!("one"), "{batch}");
+    assert_no_replay(&mut rpc).await;
+
+    drop_server(server).await;
+    clear_pi_env();
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&project).ok();
+    std::fs::remove_dir_all(&user).ok();
+}

@@ -821,7 +821,13 @@ impl SessionHub {
 
     pub async fn set_shared(&self, host_id: &str, enabled: bool) -> Result<(), String> {
         let entry = self.entry(host_id).await.ok_or_else(|| "Session not found".to_string())?;
-        entry.shared.store(enabled, Ordering::SeqCst);
+        let was = entry.shared.swap(enabled, Ordering::SeqCst);
+        if enabled && !was {
+            let _ = self.events.send(ServerFrame::Event {
+                channel: "phone:catchup".to_string(),
+                value: json!({ "hostId": entry.host_id }),
+            });
+        }
         self.emit_status(&entry).await;
         if !enabled {
             emit_event(&self.events, &entry.host_id, json!({ "type": "session_unshared" }));
@@ -1332,31 +1338,72 @@ impl SessionHub {
         let _ = self.call(entry, "prompt", Some(&json!({ "message": message }))).await;
     }
 
+    pub async fn shared_replay_frames(&self) -> Vec<ServerFrame> {
+        let entries: Vec<Arc<Session>> = self
+            .sessions
+            .lock()
+            .expect("sessions lock")
+            .values()
+            .filter(|entry| entry.shared.load(Ordering::SeqCst))
+            .cloned()
+            .collect();
+        let mut frames = Vec::new();
+        for entry in entries {
+            if !replayable(&entry) {
+                continue;
+            }
+            if let Some(frame) = self.replay_frame(&entry).await {
+                frames.push(frame);
+            }
+        }
+        frames
+    }
+
+    pub async fn replay_frame_for(&self, host_id: &str) -> Option<ServerFrame> {
+        let entry = self.entry(host_id).await?;
+        if !entry.shared.load(Ordering::SeqCst) || !replayable(&entry) {
+            return None;
+        }
+        self.replay_frame(&entry).await
+    }
+
     async fn replay(&self, entry: &Session) {
+        if let Some(frame) = self.replay_frame(entry).await {
+            let _ = self.events.send(frame);
+        }
+    }
+
+    async fn replay_frame(&self, entry: &Session) -> Option<ServerFrame> {
         let Ok(response) = self.call(entry, "get_messages", None).await else {
-            return;
+            return None;
         };
         let Some(messages) = response
             .get("data")
             .and_then(|data| data.get("messages"))
             .and_then(Value::as_array)
         else {
-            return;
+            return None;
         };
-        // Тот же свиток, что у офлайн-транскрипта (`sessions:transcript`) — общий код в transcript.rs.
         let batch = transcript::replay_session_events(messages);
         if batch.is_empty() {
-            return;
+            return None;
         }
-        let _ = self.events.send(ServerFrame::Event {
+        Some(ServerFrame::Event {
             channel: "pi:event".to_string(),
             value: json!({ "hostId": entry.host_id, "event": { "type": "replay_batch", "events": batch } }),
-        });
+        })
     }
 
     async fn emit_status(&self, entry: &Session) {
         push_status(&self.events, entry);
     }
+}
+
+fn replayable(entry: &Session) -> bool {
+    if entry.closed.load(Ordering::SeqCst) {
+        return false;
+    }
+    !matches!(entry.state.load(Ordering::SeqCst), STATE_STARTING | STATE_DISCONNECTED)
 }
 
 impl Session {
