@@ -19,9 +19,6 @@ export function isLocalHost(): boolean {
   return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]'
 }
 
-export function phoneLayout(web: boolean, host: string): boolean {
-  if (!web) return false
-  return host !== 'localhost' && host !== '127.0.0.1' && host !== '::1' && host !== '[::1]'
-}
-
-export const isPhone: boolean = phoneLayout(isWeb, location.hostname)
+// SSH tunnel serves this same page on localhost, so the host is not a phone signal.
+// The Tauri window injects __piwrightRpc and never sets __piwrightWeb.
+export const isPhone: boolean = isWeb
