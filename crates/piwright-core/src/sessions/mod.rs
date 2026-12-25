@@ -28,6 +28,7 @@ use crate::settings;
 use crate::win_spawn::hide_console;
 
 mod breakdown;
+mod catalog;
 mod checkpoints;
 mod dialogs;
 pub(crate) mod history;
@@ -90,6 +91,7 @@ pub struct SessionHub {
     plan_rx: std::sync::Mutex<Option<mpsc::UnboundedReceiver<plan::Msg>>>,
     loops: std::sync::Mutex<plan::LoopBook>,
     schedule: std::sync::Mutex<plan::ScheduleBook>,
+    catalogs: catalog::CatalogCache,
 }
 
 struct Session {
@@ -195,6 +197,7 @@ impl SessionHub {
             plan_rx: std::sync::Mutex::new(Some(plan_rx)),
             loops: std::sync::Mutex::new(plan::LoopBook::default()),
             schedule: std::sync::Mutex::new(plan::ScheduleBook::load()),
+            catalogs: catalog::CatalogCache::load(),
         }
     }
 
@@ -862,6 +865,7 @@ impl SessionHub {
             .map(|list| list.iter().filter_map(decode_pi_model).collect())
             .unwrap_or_default();
         entry.meta.lock().expect("meta lock").models = models;
+        self.remember_catalog(entry);
         self.emit_status(entry).await;
         Ok(())
     }
@@ -977,6 +981,10 @@ impl SessionHub {
         let host_id = hex(&bytes);
         let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_BUFFER);
         let (startup_tx, _startup_rx) = watch::channel(false);
+        let (seed_models, seed_thinking_levels) = match self.catalogs.get(&catalog::key_for(&project)) {
+            Some((models, thinking_levels)) => (models, thinking_levels),
+            None => (Vec::new(), Vec::new()),
+        };
         let entry = Arc::new(Session {
             host_id: host_id.clone(),
             project: project.clone(),
@@ -1020,8 +1028,8 @@ impl SessionHub {
                 session_id: None,
                 session_file: session_file.map(str::to_string),
                 thinking_level: None,
-                thinking_levels: Vec::new(),
-                models: Vec::new(),
+                thinking_levels: seed_thinking_levels,
+                models: seed_models,
                 commands: Vec::new(),
             }),
         });
@@ -1268,6 +1276,7 @@ impl SessionHub {
                 _ => {}
             }
         }
+        self.remember_catalog(entry);
         Ok(())
     }
 
@@ -1392,6 +1401,17 @@ impl SessionHub {
             channel: "pi:event".to_string(),
             value: json!({ "hostId": entry.host_id, "event": { "type": "replay_batch", "events": batch } }),
         })
+    }
+
+    fn remember_catalog(&self, entry: &Session) {
+        let (key, models, thinking_levels) = {
+            let meta = entry.meta.lock().expect("meta lock");
+            if meta.models.is_empty() {
+                return;
+            }
+            (catalog::key_for(&entry.project), meta.models.clone(), meta.thinking_levels.clone())
+        };
+        self.catalogs.set(&key, models, thinking_levels);
     }
 
     async fn emit_status(&self, entry: &Session) {

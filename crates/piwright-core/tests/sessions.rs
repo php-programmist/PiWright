@@ -1005,6 +1005,41 @@ async fn session_context_breakdown_unknown_host_fails() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+async fn collect_result_and_first_status(socket: &mut Socket, id: u64) -> (Value, Value) {
+    let mut result = None;
+    let mut status = None;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    while result.is_none() || status.is_none() {
+        let frame = tokio::time::timeout_at(deadline, next_frame(socket))
+            .await
+            .expect("frame timeout");
+        match frame["t"].as_str() {
+            Some("result") if frame["id"].as_u64() == Some(id) => result = Some(frame),
+            Some("event") if frame["channel"].as_str() == Some("pi:status") && status.is_none() => {
+                status = Some(frame["value"].clone());
+            }
+            _ => {}
+        }
+    }
+    (result.expect("result"), status.expect("status"))
+}
+
+async fn wait_ready_status(socket: &mut Socket, host: &str) -> Value {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_frame(socket))
+            .await
+            .expect("ready timeout");
+        if frame["t"].as_str() == Some("event")
+            && frame["channel"].as_str() == Some("pi:status")
+            && frame["value"]["hostId"].as_str() == Some(host)
+            && frame["value"]["state"].as_str() == Some("ready")
+        {
+            return frame["value"].clone();
+        }
+    }
+}
+
 async fn collect_result_and_status(socket: &mut Socket, id: u64) -> (Value, Option<Value>) {
     let mut result = None;
     let mut status = None;
@@ -1079,6 +1114,55 @@ async fn models_refresh_without_command_still_reloads_models() {
     std::env::remove_var("PIWRIGHT_FAKE_SESSION");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[tokio::test]
+async fn new_session_seeds_models_from_cache_before_handshake() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("cache-seed");
+    let user = fresh_dir("cache-seed-user");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    std::env::set_var("PIWRIGHT_FAKE_STARTUP_MS", "1500");
+    std::env::set_var("PIWRIGHT_FAKE_MODELS", r#"[{"provider":"live","id":"m2","name":"live"}]"#);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs();
+    std::fs::write(
+        user.join("models-cache.json"),
+        json!({
+            "version": 1,
+            "entries": {
+                "native": {
+                    "updatedAt": now,
+                    "sourceMtime": null,
+                    "models": [{ "provider": "cached", "id": "m1", "name": "cached", "contextWindow": 0, "imageInput": false, "thinkingLevels": ["off"] }],
+                    "thinkingLevels": ["off"]
+                }
+            }
+        })
+        .to_string(),
+    )
+    .expect("cache file");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, first) = collect_result_and_first_status(&mut socket, 1).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    assert_eq!(first["models"][0]["provider"], json!("cached"));
+    let ready = wait_ready_status(&mut socket, &host).await;
+    assert_eq!(ready["models"][0]["provider"], json!("live"));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::env::remove_var("PIWRIGHT_FAKE_STARTUP_MS");
+    std::env::remove_var("PIWRIGHT_FAKE_MODELS");
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&user).ok();
+}
+
 #[tokio::test]
 async fn open_tabs_persist_rename_and_close() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
