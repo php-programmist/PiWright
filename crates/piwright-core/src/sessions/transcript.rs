@@ -112,7 +112,8 @@ pub(crate) fn replay_session_events(messages: &[Value]) -> Vec<Value> {
                     "result": {
                         "text": content_text(message.get("content")),
                         "isError": message.get("isError").and_then(Value::as_bool).unwrap_or(false),
-                        "patch": message.get("details").and_then(|details| details.get("patch")).and_then(Value::as_str)
+                        "patch": message.get("details").and_then(|details| details.get("patch")).and_then(Value::as_str),
+                        "durationMs": message.get("durationMs").and_then(Value::as_u64)
                     }
                 }));
             }

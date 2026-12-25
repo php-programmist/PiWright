@@ -171,7 +171,7 @@ fn rpc_loop() {
                 { "role": "user", "content": "two", "timestamp": 1700000050000i64 },
                 { "role": "assistant", "content": [{ "type": "text", "text": "pong" }] },
                 { "role": "assistant", "content": [{ "type": "toolCall", "id": "r1", "name": "bash", "arguments": { "command": "ls" } }] },
-                { "role": "toolResult", "toolCallId": "r1", "toolName": "bash", "content": [{ "type": "text", "text": "listed" }], "isError": false, "details": { "patch": "--- a\n+++ b" } },
+                { "role": "toolResult", "toolCallId": "r1", "toolName": "bash", "content": [{ "type": "text", "text": "listed" }], "isError": false, "durationMs": 42, "details": { "patch": "--- a\n+++ b" } },
                 { "role": "assistant", "content": [{ "type": "thinking", "thinking": "deep thought" }, { "type": "text", "text": "after" }], "usage": { "input": 30, "output": 12, "cacheRead": 4, "cacheWrite": 1, "totalTokens": 44 }, "durationMs": 2000, "timestamp": 1700000100000i64, "stopReason": "stop" },
                 { "role": "compactionSummary", "tokensBefore": 1234 }
             ] })),
@@ -194,7 +194,7 @@ fn rpc_loop() {
                         emit(&json!({ "type": "agent_start" }));
                         emit(&json!({ "type": "tool_execution_start", "toolCallId": "t1", "toolName": "bash", "args": {} }));
                         emit(&json!({ "type": "tool_execution_update", "toolCallId": "t1", "partialResult": { "content": [{ "type": "text", "text": "partial output" }] } }));
-                        emit(&json!({ "type": "tool_execution_end", "toolCallId": "t1", "toolName": "bash", "isError": true, "result": { "content": [{ "type": "text", "text": "done output" }], "details": { "patch": "--- a\n+++ b" } } }));
+                        emit(&json!({ "type": "tool_execution_end", "toolCallId": "t1", "toolName": "bash", "isError": true, "durationMs": 1234, "result": { "content": [{ "type": "text", "text": "done output" }], "details": { "patch": "--- a\n+++ b" } } }));
                         emit(&json!({ "type": "agent_end" }));
                     }
                     ("prompt", "sub-hold") => {

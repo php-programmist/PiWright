@@ -1115,7 +1115,7 @@ async fn sessions_transcript_replays_closed_session() {
     assert_eq!(events[4], json!({
         "type": "tool_end",
         "call": { "id": "r1", "name": "bash", "args": { "command": "ls" }, "parentToolCallId": null },
-        "result": { "text": "listed", "isError": false, "patch": "--- a\n+++ b" }
+        "result": { "text": "listed", "isError": false, "patch": "--- a\n+++ b", "durationMs": 1000 }
     }));
     // Форма turn_result — как в канонических replay_batch_* тестах (sessions.rs).
     assert_eq!(events[5]["type"], json!("turn_result"));

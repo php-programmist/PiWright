@@ -529,7 +529,7 @@ async fn tool_update_and_end_reach_ui_events() {
     assert_eq!(events[3], json!({
         "type": "tool_end",
         "call": { "id": "t1", "name": "bash", "args": {}, "parentToolCallId": null },
-        "result": { "text": "done output", "isError": true, "patch": "--- a\n+++ b" }
+        "result": { "text": "done output", "isError": true, "patch": "--- a\n+++ b", "durationMs": 1234 }
     }));
     assert_eq!(events[4]["type"], json!("turn_end"));
     drop_server(server).await;
@@ -569,7 +569,7 @@ async fn replay_batches_stay_one_per_open() {
     assert_eq!(batch["events"][4], json!({
         "type": "tool_end",
         "call": { "id": "r1", "name": "bash", "args": { "command": "ls" }, "parentToolCallId": null },
-        "result": { "text": "listed", "isError": false, "patch": "--- a\n+++ b" }
+        "result": { "text": "listed", "isError": false, "patch": "--- a\n+++ b", "durationMs": 42 }
     }));
     send_invoke_args(&mut socket, 3, "sessions:open", json!([{ "kind": "native", "dir": dir }, session_file.to_string_lossy(), null])).await;
     let (opened_again, events_again) = collect(&mut socket, 3, 1).await;

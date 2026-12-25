@@ -1741,7 +1741,8 @@ fn translate(
                     "result": {
                         "text": content_text(value.get("result").and_then(|result| result.get("content"))),
                         "isError": value.get("isError").and_then(Value::as_bool).unwrap_or(false),
-                        "patch": value.get("result").and_then(|result| result.get("details")).and_then(|details| details.get("patch")).and_then(Value::as_str)
+                        "patch": value.get("result").and_then(|result| result.get("details")).and_then(|details| details.get("patch")).and_then(Value::as_str),
+                        "durationMs": value.get("durationMs").and_then(Value::as_u64)
                     }
                 }),
             );
