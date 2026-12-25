@@ -1290,6 +1290,21 @@ async fn assert_no_replay(socket: &mut Socket) {
     }
 }
 
+async fn next_phone_status(socket: &mut Socket, host: &str) -> Value {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_frame(socket))
+            .await
+            .unwrap_or_else(|_| panic!("phone status timeout"));
+        if frame["t"].as_str() == Some("event")
+            && frame["channel"].as_str() == Some("pi:status")
+            && frame["value"]["hostId"] == json!(host)
+        {
+            return frame["value"].clone();
+        }
+    }
+}
+
 fn pin_remote(user: &std::path::Path, port: u16) {
     std::fs::write(
         user.join("settings.json"),
@@ -1324,6 +1339,40 @@ async fn phone_history_on_connect() {
     let batch = next_replay(&mut phone, &host).await;
     assert_eq!(batch["event"]["events"][0]["text"], json!("one"), "{batch}");
     assert_no_replay(&mut rpc).await;
+
+    drop_server(server).await;
+    clear_pi_env();
+    std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+    std::fs::remove_dir_all(&project).ok();
+    std::fs::remove_dir_all(&user).ok();
+}
+
+#[tokio::test]
+async fn phone_status_on_connect() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let project = fresh_dir("status-connect");
+    let user = fresh_dir("status-connect-user");
+    let session_file = project.join("fake.jsonl");
+    std::fs::write(&session_file, "").unwrap();
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &user);
+    set_pi_env(&session_file.to_string_lossy());
+    let port = free_port();
+    pin_remote(&user, port);
+    let server = RpcServer::start().expect("start");
+    let mut rpc = connect_async(server.client_url()).await.expect("rpc").0;
+    next_frame(&mut rpc).await;
+    let running = wait_remote(&mut rpc, 50, |v| v["running"] == json!(true)).await;
+    assert_eq!(running["running"], json!(true));
+
+    let created = invoke_result(&mut rpc, 1, "sessions:new", json!([{ "kind": "native", "dir": project }])).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(&mut rpc, &host).await;
+    share_without_replay(&mut rpc, 2, &host).await;
+
+    let mut phone = phone_socket(port, "123456").await;
+    let status = next_phone_status(&mut phone, &host).await;
+    assert_eq!(status["state"], json!("ready"), "{status}");
+    assert_eq!(status["shared"], json!(true), "{status}");
 
     drop_server(server).await;
     clear_pi_env();

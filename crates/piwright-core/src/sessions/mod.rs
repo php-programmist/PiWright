@@ -1361,6 +1361,10 @@ impl SessionHub {
             if !replayable(&entry) {
                 continue;
             }
+            frames.push(ServerFrame::Event {
+                channel: "pi:status".to_string(),
+                value: entry.status_json(),
+            });
             if let Some(frame) = self.replay_frame(&entry).await {
                 frames.push(frame);
             }
