@@ -989,15 +989,22 @@ fn short_circuit(times: &[i64]) -> bool {
 }
 
 fn resolve_project(name: &str) -> Option<Value> {
-    let query = name.trim().to_lowercase().replace('\\', "/");
     let settings = settings::get();
     let projects = settings.get("projects").and_then(Value::as_array)?;
+    find_project(projects, name)
+}
+
+fn find_project(projects: &[Value], name: &str) -> Option<Value> {
+    let query = settings::normalize_dir(name.trim()).to_lowercase();
     let dir_of = |project: &Value| {
-        project.get("dir").and_then(Value::as_str).unwrap_or("").to_lowercase().replace('\\', "/").trim_end_matches('/').to_string()
+        settings::normalize_dir(project.get("dir").and_then(Value::as_str).unwrap_or("")).to_lowercase()
     };
-    projects.iter().find(|project| project.get("name").and_then(Value::as_str).unwrap_or("").to_lowercase() == query).cloned().or_else(|| {
-        projects.iter().find(|project| dir_of(project) == query).cloned()
-    }).or_else(|| projects.iter().find(|project| dir_of(project).ends_with(&format!("/{query}"))).cloned())
+    projects
+        .iter()
+        .find(|project| project.get("name").and_then(Value::as_str).unwrap_or("").to_lowercase() == query)
+        .cloned()
+        .or_else(|| projects.iter().find(|project| dir_of(project) == query).cloned())
+        .or_else(|| projects.iter().find(|project| dir_of(project).ends_with(&format!("/{query}"))).cloned())
 }
 
 fn string_list(value: Option<&Value>) -> Vec<String> {
@@ -1023,4 +1030,30 @@ fn schedule_path() -> PathBuf {
         return PathBuf::from(path);
     }
     user_data_dir().join("scheduled-prompts.json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_project_matches_wsl_posix_path() {
+        let projects = vec![
+            json!({ "name": "core", "kind": "wsl", "dir": "\\\\wsl.localhost\\Ubuntu\\home\\akostin\\projects\\overseer\\core" }),
+            json!({ "name": "app", "kind": "native", "dir": "D:\\Projects\\app" }),
+        ];
+        assert_eq!(
+            find_project(&projects, "/home/akostin/projects/overseer/core").and_then(|project| project.get("name").cloned()),
+            Some(json!("core"))
+        );
+        assert_eq!(
+            find_project(&projects, "core").and_then(|project| project.get("name").cloned()),
+            Some(json!("core"))
+        );
+        assert!(find_project(&projects, "/home/akostin/projects/other").is_none());
+        assert_eq!(
+            find_project(&projects, "D:\\Projects\\app").and_then(|project| project.get("name").cloned()),
+            Some(json!("app"))
+        );
+    }
 }
