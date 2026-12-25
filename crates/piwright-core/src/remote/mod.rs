@@ -44,15 +44,17 @@ struct Auth {
     cookies: Mutex<HashSet<String>>,
     fails: Mutex<HashMap<String, (u32, Instant)>>,
     static_root: Arc<Mutex<Option<PathBuf>>>,
+    headless: Option<String>,
 }
 
 pub struct RemoteHub {
     tx: mpsc::UnboundedSender<Cmd>,
     snap: Arc<Mutex<Snap>>,
     root: Arc<Mutex<Option<PathBuf>>>,
+    allow_bind: bool,
 }
 
-pub(crate) fn spawn(conn: Arc<Conn>) -> Arc<RemoteHub> {
+pub(crate) fn spawn(conn: Arc<Conn>, allow_bind: bool) -> Arc<RemoteHub> {
     let (tx, rx) = mpsc::unbounded_channel();
     let snap = Arc::new(Mutex::new(Snap {
         running: false,
@@ -67,11 +69,13 @@ pub(crate) fn spawn(conn: Arc<Conn>) -> Arc<RemoteHub> {
         cookies: Mutex::new(HashSet::new()),
         fails: Mutex::new(HashMap::new()),
         static_root: root.clone(),
+        headless: None,
     });
     let hub = Arc::new(RemoteHub {
         tx,
         snap: snap.clone(),
         root,
+        allow_bind,
     });
     let task_auth = auth.clone();
     if conn.remote.set(hub.clone()).is_err() {
@@ -86,10 +90,16 @@ pub(crate) fn spawn(conn: Arc<Conn>) -> Arc<RemoteHub> {
 
 impl RemoteHub {
     pub fn sync(&self) {
+        if !self.allow_bind {
+            return;
+        }
         let _ = self.tx.send(Cmd::Sync);
     }
 
     pub fn retry(&self) {
+        if !self.allow_bind {
+            return;
+        }
         let _ = self.tx.send(Cmd::Retry);
     }
 
@@ -167,7 +177,7 @@ async fn run(
                     let auth = auth.clone();
                     let conn = conn.clone();
                     tokio::spawn(async move {
-                        let _ = handle_conn(stream, peer, auth, conn).await;
+                        let _ = handle_conn(stream, peer, auth, conn, true).await;
                     });
                 }
             }
@@ -312,6 +322,28 @@ fn random_token() -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+pub(crate) fn headless_accept(listener: TcpListener, conn: Arc<Conn>, secret: String) {
+    let auth = Arc::new(Auth {
+        pin: Mutex::new(String::new()),
+        cookies: Mutex::new(HashSet::new()),
+        fails: Mutex::new(HashMap::new()),
+        static_root: conn.remote.get().expect("remote hub").root.clone(),
+        headless: Some(secret),
+    });
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, peer)) = listener.accept().await else {
+                return;
+            };
+            let auth = auth.clone();
+            let conn = conn.clone();
+            tokio::spawn(async move {
+                let _ = handle_conn(stream, peer, auth, conn, false).await;
+            });
+        }
+    });
+}
+
 fn bind_error(error: &std::io::Error) -> String {
     match error.kind() {
         std::io::ErrorKind::AddrInUse => "EADDRINUSE".to_string(),
@@ -339,6 +371,7 @@ async fn handle_conn(
     peer: SocketAddr,
     auth: Arc<Auth>,
     conn: Arc<Conn>,
+    phone: bool,
 ) -> std::io::Result<()> {
     let (head, extra) = read_head(&mut stream).await?;
     let request = match parse_request(&head) {
@@ -380,7 +413,7 @@ async fn handle_conn(
             .max_message_size(Some(RPC_MAX_MESSAGE_BYTES))
             .max_frame_size(Some(RPC_MAX_MESSAGE_BYTES));
         let socket = WebSocketStream::from_raw_socket(wrapped, Role::Server, Some(config)).await;
-        adopt(conn, socket, true);
+        adopt(conn, socket, phone);
         return Ok(());
     }
     if !same_origin(&request) && request.method == "POST" {
@@ -461,7 +494,21 @@ fn cookie_ok(auth: &Auth, request: &Request) -> bool {
     let Some(token) = cookie_value(cookie, COOKIE) else {
         return false;
     };
+    if let Some(secret) = auth.headless.as_deref() {
+        return ct_eq(secret, token);
+    }
     auth.cookies.lock().expect("cookies").iter().any(|stored| ct_eq(stored, token))
+}
+
+fn query_value(query: &str, name: &str) -> Option<String> {
+    for part in query.split('&') {
+        if let Some((key, value)) = part.split_once('=') {
+            if key == name {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn cookie_value<'a>(cookie: &'a str, name: &str) -> Option<&'a str> {
@@ -495,6 +542,25 @@ async fn route(
     peer: SocketAddr,
     auth: &Auth,
 ) -> std::io::Result<()> {
+    if let Some(secret) = auth.headless.as_deref() {
+        match (request.method.as_str(), request.path.as_str()) {
+            ("GET", "/login") => return write_text(stream, 404, "Not Found", &[], "not found").await,
+            ("GET", path) => {
+                if let Some(given) = query_value(&request.query, "s") {
+                    if !ct_eq(&given, secret) {
+                        return write_text(stream, 401, "Unauthorized", &[], "unauthorized").await;
+                    }
+                    let cookie = format!("{COOKIE}={secret}; HttpOnly; SameSite=Strict; Path=/");
+                    return redirect(stream, path, Some(&cookie)).await;
+                }
+                if !cookie_ok(auth, request) {
+                    return write_text(stream, 401, "Unauthorized", &[], "unauthorized").await;
+                }
+                return serve(stream, path, auth).await;
+            }
+            _ => {}
+        }
+    }
     match (request.method.as_str(), request.path.as_str()) {
         ("GET", "/login") => {
             let error = request

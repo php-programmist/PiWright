@@ -63,10 +63,18 @@ pub struct RpcServer {
 
 impl RpcServer {
     pub fn start() -> Result<Self, std::io::Error> {
-        let runtime = Builder::new_multi_thread().enable_all().build()?;
-        let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        Self::start_at(SocketAddr::from(([127, 0, 0, 1], 0)), false)
+    }
+
+    pub fn start_headless(host: std::net::IpAddr, port: u16) -> Result<Self, std::io::Error> {
+        Self::start_at(SocketAddr::new(host, port), true)
+    }
+
+    fn start_at(addr: SocketAddr, headless: bool) -> Result<Self, std::io::Error> {
+        let std_listener = std::net::TcpListener::bind(addr)?;
         std_listener.set_nonblocking(true)?;
         let local_addr = std_listener.local_addr()?;
+        let runtime = Builder::new_multi_thread().enable_all().build()?;
         let listener = {
             let _guard = runtime.enter();
             TokioListener::from_std(std_listener)?
@@ -98,9 +106,14 @@ impl RpcServer {
         let remote = {
             let _guard = runtime.enter();
             hub.bind();
-            remote::spawn(conn.clone())
+            remote::spawn(conn.clone(), !headless)
         };
-        runtime.spawn(accept_loop(listener, conn, secret.clone(), remote.clone()));
+        if headless {
+            let _guard = runtime.enter();
+            remote::headless_accept(listener, conn.clone(), secret.clone());
+        } else {
+            runtime.spawn(accept_loop(listener, conn, secret.clone(), remote.clone()));
+        }
         {
             let _guard = runtime.enter();
             crate::deploy::watch::init(events.clone());
@@ -140,6 +153,10 @@ impl RpcServer {
 
     pub fn client_url(&self) -> String {
         format!("ws://127.0.0.1:{}/rpc?s={}", self.local_addr.port(), self.secret)
+    }
+
+    pub fn headless_url(&self) -> String {
+        format!("http://{}/?s={}", self.local_addr, self.secret)
     }
 
     pub fn bootstrap_script(&self) -> String {

@@ -13,6 +13,7 @@ pub mod notify;
 pub mod provider_extensions;
 pub mod git;
 pub mod gitlab;
+pub mod headless;
 pub mod http_client;
 pub mod kanban;
 pub mod mcp;
