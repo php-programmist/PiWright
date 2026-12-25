@@ -7,6 +7,7 @@ use serde_json::{json, Map, Value};
 use crate::settings::write_json_atomic;
 use crate::window_state::user_data_dir;
 
+#[cfg(windows)]
 const DPAPI_PREFIX: &str = "dpapi:";
 const ENC1_PREFIX: &str = "enc1:";
 const ENC1_KEY_LEN: usize = 32;
@@ -24,6 +25,7 @@ pub fn encrypt(value: &str) -> Result<String, String> {
 }
 
 pub fn decrypt(blob: &str) -> Result<String, String> {
+    #[cfg(windows)]
     if let Some(rest) = blob.strip_prefix(DPAPI_PREFIX) {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(rest)
