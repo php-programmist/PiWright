@@ -8770,6 +8770,45 @@ tr.md-flash > th {
   overflow-y: visible;
 }
 
+.app.phone main.transcript {
+  overflow-x: hidden;
+}
+
+.app.phone .user-entry,
+.app.phone .assistant-message,
+.app.phone .tool-block,
+.app.phone .thinking {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.app.phone .markdown {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.app.phone .user-message,
+.app.phone .thinking pre {
+  overflow-wrap: anywhere;
+}
+
+.app.phone .markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.app.phone .markdown pre:not(.shiki):not(.code-block) {
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.app.phone .user-edit-area {
+  min-width: 0;
+}
+
 .phone-read-exit {
   display: none;
 }
