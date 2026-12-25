@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { parentTabKey, useCenterProject, useTabsStore } from '../../stores/tabs'
+import { isPhone } from '../../api/web'
 import { useKanbanStore } from '../../stores/kanban'
 import { projectKey } from '../../stores/sessions'
 import { useT } from '../../lib/i18n'
@@ -47,7 +48,7 @@ function ColumnRow({
   column: KanbanColumn
   index: number
   cards: KanbanCard[]
-  onOpenCard: (cardId: string) => void
+  onOpenCard: (cardId: string, title: string) => void
 }): React.JSX.Element {
   const t = useT()
   const theme = useBoardTheme(project)
@@ -79,7 +80,7 @@ function ColumnRow({
       </div>
       {!collapsed &&
         cards.map((card) => (
-          <div key={card.id} className="kanban-tree-card" title={card.title} onClick={() => onOpenCard(card.id)}>
+          <div key={card.id} className="kanban-tree-card" title={card.title} onClick={() => onOpenCard(card.id, card.title)}>
             <CardDot card={card} boardId={boardId} inputs={inputs} />
             <span className="kanban-tree-card-title">{card.title}</span>
           </div>
@@ -98,7 +99,7 @@ function BoardTree({
   project: ProjectEntry
   boardId: string
   rev: number
-  onOpenCard: (cardId: string) => void
+  onOpenCard: (cardId: string, title: string) => void
 }): React.JSX.Element {
   const [data, setData] = useState<KanbanBoard | null>(null)
   useEffect(() => {
@@ -173,9 +174,14 @@ function BoardRow({
     void useKanbanStore.getState().remove(project, board.id)
   }
 
-  const openCard = (cardId: string): void => {
+  const openCard = (cardId: string, title: string): void => {
     const tabs = useTabsStore.getState()
     tabs.setActiveProject(parentTabKey(project))
+    if (isPhone) {
+      tabs.openTab(project, { kind: 'task', boardId: board.id, title, taskId: cardId })
+      onOpen?.()
+      return
+    }
     tabs.openTab(project, { kind: 'kanban', boardId: board.id, title: board.name })
     useKanbanStore.getState().setOpenCard(`${projectKey(project)}\u0000${board.id}`, cardId)
     onOpen?.()
@@ -207,6 +213,10 @@ function BoardRow({
           className="kanban-board-name"
           title={t('Open board')}
           onClick={() => {
+            if (isPhone) {
+              toggleBoardExpanded(project, board.id)
+              return
+            }
             useTabsStore.getState().openTab(project, { kind: 'kanban', boardId: board.id, title: board.name })
             onOpen?.()
           }}

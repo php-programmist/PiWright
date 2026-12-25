@@ -8725,7 +8725,16 @@ tr.md-flash > th {
 }
 
 .app.phone .composer {
+  flex-wrap: wrap;
   padding-bottom: calc(10px + env(safe-area-inset-bottom));
+}
+
+.app.phone .composer-fields {
+  flex: 1 1 100%;
+}
+
+.app.phone .composer .send-wrap {
+  margin-left: auto;
 }
 
 .app.phone .composer button.attach,
@@ -8741,6 +8750,24 @@ tr.md-flash > th {
   min-width: 0;
   min-height: 0;
   border-left: none;
+}
+
+.app.phone .board-card-split {
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.app.phone .board-card-split .board-modal-body {
+  flex: none;
+  overflow-y: visible;
+}
+
+.app.phone .board-card-rail {
+  width: auto;
+  flex: none;
+  border-left: none;
+  border-top: 1px solid var(--border);
+  overflow-y: visible;
 }
 
 .phone-read-exit {

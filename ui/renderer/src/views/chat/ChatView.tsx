@@ -340,7 +340,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
   const t = useT()
   const status = chat?.status ?? null
   const entries = useMemo(() => chat?.entries ?? [], [chat])
-  const streaming = chat?.streaming ?? false
+  const streaming = (chat?.streaming ?? false) || status?.state === 'streaming' || status?.state === 'waiting'
   const turnStartedAt = chat?.turnStartedAt ?? null
   const queue = chat?.queue ?? { steering: [], followUp: [] }
   const retry = chat?.retry ?? null

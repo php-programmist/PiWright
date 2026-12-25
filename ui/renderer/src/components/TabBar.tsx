@@ -342,7 +342,7 @@ export function TabBar({
   }
 
   const allTabs = entry?.tabs ?? []
-  const kanbanTabs = allTabs.filter((tab) => tab.kind === 'kanban' || tab.kind === 'task')
+  const kanbanTabs = allTabs.filter((tab) => tab.kind === 'task' || (tab.kind === 'kanban' && !isPhone))
   const otherTabs = allTabs.filter((tab) => tab.kind !== 'kanban' && tab.kind !== 'task')
 
   // Порядок для «слева/справа»: канбан, обычные сессии, worktree-сессии, затем остальные вкладки.

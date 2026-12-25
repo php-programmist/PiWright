@@ -636,9 +636,9 @@ export function App(): React.JSX.Element {
                 />
                 {isPhone && phoneBoards ? (
                   <KanbanPanel fill onOpen={() => setPhoneBoards(false)} />
-                ) : sessionActive || (isPhone && activeHostId !== null && activeTab !== null && activeTab.kind !== 'kanban' && activeTab.kind !== 'task') ? (
+                ) : sessionActive || (isPhone && activeHostId !== null && activeTab !== null && activeTab.kind !== 'task') ? (
                   <ChatView key={activeHostId ?? 'none'} chat={chat ?? null} />
-                ) : activeTab === null || (isPhone && activeTab.kind !== 'kanban' && activeTab.kind !== 'task') ? (
+                ) : activeTab === null || (isPhone && activeTab.kind !== 'task') ? (
                   <div className="center-empty" />
                 ) : activeTab.kind === 'file' ? (
                   <FileViewer key={activeTab.path} tab={activeTab} />
