@@ -162,6 +162,7 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
   openProjectSettings: (project) => set({ settingsOpen: true, settingsProject: project }),
   closeSettings: () => set({ settingsOpen: false, settingsProject: null }),
   load: async () => {
+    const before = new Set(get().active.map((r) => r.hostId))
     const [snapshot, settings] = await Promise.all([window.piwright.listSessions(), window.piwright.getSettings()])
     const coldStart = get().settings === null
     const saved = settings.lastProjectKey ?? null
@@ -177,17 +178,20 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
           : null
     const startupExpanded = coldStart ? startupExpandedProjects(settings.projects, initialKey) : null
     set((state) => ({
-      active: snapshot.active.map((s) => ({
-        hostId: s.hostId,
-        project: s.project,
-        title: s.title,
-        dot: s.dot,
-        state: s.state,
-        sessionId: s.sessionId,
-        sessionFile: s.sessionFile,
-        telegram: s.telegram ?? false,
-        shared: s.shared ?? false
-      })),
+      active: [
+        ...snapshot.active.map((s) => ({
+          hostId: s.hostId,
+          project: s.project,
+          title: s.title,
+          dot: s.dot,
+          state: s.state,
+          sessionId: s.sessionId,
+          sessionFile: s.sessionFile,
+          telegram: s.telegram ?? false,
+          shared: s.shared ?? false
+        })),
+        ...state.active.filter((r) => !before.has(r.hostId) && !snapshot.active.some((s) => s.hostId === r.hostId))
+      ],
       activeHostId: state.activeHostId ?? snapshot.active[0]?.hostId ?? null,
       settings: startupExpanded !== null ? { ...settings, expandedProjects: startupExpanded } : settings,
       expanded: startupExpanded ?? { ...state.expanded, ...settings.expandedProjects },

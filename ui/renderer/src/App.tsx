@@ -545,7 +545,7 @@ export function App(): React.JSX.Element {
       offScheduled()
       offReconnect()
     }
-  }, [applyEvent, applyChatStatus, applySessionsStatus, load, t])
+  }, [applyEvent, applyChatStatus, applySessionsStatus, load])
 
   const backToSession = (): void => {
     setPhoneBoards(false)
