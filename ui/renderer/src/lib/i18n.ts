@@ -43,6 +43,7 @@ const RU: Record<string, string> = {
   'New session': 'Новая сессия',
   'Remove project': 'Удалить проект',
   'Project menu': 'Меню проекта',
+  'Switch project': 'Сменить проект',
   'Rename': 'Переименовать',
   'Rename session': 'Переименовать сессию',
   'Show in folder': 'Показать в папке',

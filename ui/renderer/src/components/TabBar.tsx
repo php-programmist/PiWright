@@ -3,8 +3,8 @@
  *  затем файлы/диффы/MCP/навыки/транскрипты. Контекстное меню: закрыть, закрыть другие,
  *  закрыть все: <тип>, слева/справа; для сессий сверху «Переименовать»;
  *  для вкладок с путём — копировать абсолютный и, если путь от корня проекта, относительный. */
-import { useEffect, useRef, useState } from 'react'
-import { useSessionsStore } from '../stores/sessions'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { projectKey, useSessionsStore, type SessionRow } from '../stores/sessions'
 import { useChatStore } from '../stores/chat'
 import { parentTabKey, tabId, useCenterProject, useTabsStore, type ProjectTab, type TabKind } from '../stores/tabs'
 import { advancedFlag } from '../../../shared/advanced'
@@ -216,6 +216,53 @@ function typeLabel(kind: MenuState['kind'], t: T): string {
   }
 }
 
+interface PhoneProjectOption {
+  key: string
+  name: string
+  dir: string
+  project: SessionRow['project']
+}
+
+function presentName(value: string | undefined): string | undefined {
+  const trimmed = value?.trim() ?? ''
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+function phoneSharedProjects(rows: SessionRow[], catalog: readonly SessionRow['project'][] | undefined): PhoneProjectOption[] {
+  const order: string[] = []
+  const groups = new Map<string, SessionRow[]>()
+  for (const row of rows) {
+    if (!row.shared) continue
+    const key = parentTabKey(row.project)
+    const group = groups.get(key)
+    if (group === undefined) {
+      order.push(key)
+      groups.set(key, [row])
+    } else {
+      group.push(row)
+    }
+  }
+  const named = catalog ?? []
+  const out: PhoneProjectOption[] = []
+  for (const key of order) {
+    const group = groups.get(key)
+    if (group === undefined || group.length === 0) continue
+    const root = group.find((row) => splitWorktreeHostDir(row.project.dir) === null)?.project
+    const first = group[0].project
+    let project: SessionRow['project']
+    if (root !== undefined) {
+      project = root
+    } else {
+      const wt = splitWorktreeHostDir(first.dir)
+      if (wt === null) project = first
+      else project = first.name !== undefined ? { kind: first.kind, dir: wt.root, name: first.name } : { kind: first.kind, dir: wt.root }
+    }
+    const name = presentName(named.find((entry) => projectKey(entry) === key)?.name) ?? presentName(project.name) ?? baseName(project.dir)
+    out.push({ key, name, dir: project.dir, project })
+  }
+  return out
+}
+
 export function TabBar({
   phoneBoards = false,
   onPhoneShowBoards,
@@ -231,29 +278,37 @@ export function TabBar({
   const activeProjectKey = useTabsStore((s) => s.activeProjectKey)
   const activeHostId = useSessionsStore((s) => s.activeHostId)
   const activeAll = useSessionsStore((s) => s.active)
-  const settingsProjects = useSessionsStore((s) => s.settings?.projects)
-  const projectList = useSessionsStore((s) => s.projects)
   const settings = useSessionsStore((s) => s.settings)
   const chatHosts = useChatStore((s) => s.hosts)
   const deploySyncStates = useDeploySyncStore((s) => s.byTab)
   const gitlabLoading = useGitLabTabLoadStore((s) => s.loadingIds)
   const entry = useTabsStore((s) => (s.activeProjectKey !== null ? s.byProject[s.activeProjectKey] : undefined))
   const [menu, setMenu] = useState<MenuState | null>(null)
+  const [phoneProjectsOpen, setPhoneProjectsOpen] = useState(false)
   const [wtCreating, setWtCreating] = useState(false)
   const [wtName, setWtName] = useState('')
   const menuRef = useRef<HTMLDivElement | null>(null)
   const centerProject = useCenterProject()
 
+  const phoneProjects = useMemo(() => phoneSharedProjects(activeAll, settings?.projects), [activeAll, settings?.projects])
+  const phoneCurrent = isPhone ? (phoneProjects.find((p) => p.key === activeProjectKey) ?? null) : null
+
   // Фоновые сессии (вкладка закрыта, агент работает) не рисуются вкладками — только строка в панели.
-  const sessionRows = isPhone
-    ? activeAll
-    : activeProjectKey !== null
-      ? activeAll.filter((r) => parentTabKey(r.project) === activeProjectKey)
-      : []
+  const sessionRows = activeProjectKey !== null
+    ? activeAll.filter((r) => parentTabKey(r.project) === activeProjectKey)
+    : []
   const regularRows = sessionRows.filter((r) => splitWorktreeHostDir(r.project.dir) === null)
   const wtRows = sessionRows.filter((r) => splitWorktreeHostDir(r.project.dir) !== null)
   const sessionActive = sessionRows.some((r) => r.hostId === activeHostId) && (entry?.activeId ?? null) === null
   const activeTab = !sessionActive && entry !== undefined ? (entry.tabs.find((tab) => tabId(tab) === entry.activeId) ?? null) : null
+
+  useEffect(() => {
+    if (!isPhone || phoneProjects.length === 0) return
+    if (activeProjectKey !== null && phoneProjects.some((p) => p.key === activeProjectKey)) return
+    const first = phoneProjects[0]
+    if (first === undefined) return
+    useTabsStore.getState().setActiveProject(first.key)
+  }, [activeProjectKey, phoneProjects])
 
   useEffect(() => {
     if (menu === null) return
@@ -285,9 +340,8 @@ export function TabBar({
       })()
 
   const newSession = async (): Promise<void> => {
-    const activeRow = activeAll.find((r) => r.hostId === activeHostId)
     const project = isPhone
-      ? (activeRow?.project ?? settingsProjects?.[0] ?? projectList[0]?.project ?? null)
+      ? (phoneProjects.find((p) => p.key === activeProjectKey)?.project ?? null)
       : baseProject
     if (project === null) return
     const ref = await window.piwright.newSession(project)
@@ -478,6 +532,40 @@ export function TabBar({
 
   return (
     <div className="tab-bar">
+      {isPhone && phoneCurrent !== null && (
+        <div className="menu-wrap phone-project-wrap">
+          <button
+            type="button"
+            className={`phone-project${phoneProjectsOpen ? ' raised' : ''}`}
+            title={phoneProjects.length > 1 ? t('Switch project') : phoneCurrent.dir}
+            onClick={() => {
+              if (phoneProjects.length > 1) setPhoneProjectsOpen((v) => !v)
+            }}
+          >
+            <span className="phone-project-name">{phoneCurrent.name}</span>
+            {phoneProjects.length > 1 && <span className="branch-chevron">▾</span>}
+          </button>
+          {phoneProjectsOpen && phoneProjects.length > 1 && <div className="popup-overlay" onClick={() => setPhoneProjectsOpen(false)} />}
+          {phoneProjectsOpen && phoneProjects.length > 1 && (
+            <div className="project-menu phone-project-menu">
+              {phoneProjects.map((p) => (
+                <button
+                  key={p.key}
+                  type="button"
+                  className={`project-menu-item${p.key === activeProjectKey ? ' current' : ''}`}
+                  onClick={() => {
+                    setPhoneProjectsOpen(false)
+                    useTabsStore.getState().setActiveProject(p.key)
+                    onPhoneHideBoards?.()
+                  }}
+                >
+                  <span className="hdr-item-name">{p.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       {showPhoneBack && (
         <button type="button" className="icon tab-add" title={t('Back to chat')} onClick={() => onPhoneBack?.()}>
           <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">

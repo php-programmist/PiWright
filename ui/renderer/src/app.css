@@ -8701,9 +8701,67 @@ tr.md-flash > th {
 }
 
 .app.phone .tab-bar {
-  overflow-x: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  align-items: center;
+  max-height: 140px; /* 3 rows of 44px + padding/gaps */
   min-height: 44px;
-  flex-wrap: nowrap;
+}
+
+.app.phone .tab-bar:has(.phone-project-menu) {
+  overflow: visible;
+}
+
+.app.phone .tab {
+  max-width: 100%;
+  min-width: 72px;
+  min-height: 44px;
+  flex: 1 1 auto;
+}
+
+.app.phone .phone-project-wrap { flex: 0 1 auto; max-width: 46%; min-width: 0; }
+
+.app.phone .phone-project {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-height: 44px;
+  min-width: 0;
+  padding: 0 8px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.app.phone .phone-project.raised {
+  position: relative;
+  z-index: 50;
+}
+
+.app.phone .phone-project-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app.phone .phone-project-menu {
+  left: 0;
+  right: auto;
+  z-index: 50;
+  max-width: 90vw;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+.app.phone .phone-project-menu .project-menu-item {
+  min-height: 44px;
+  white-space: normal;
 }
 
 .app.phone .tab-add {
