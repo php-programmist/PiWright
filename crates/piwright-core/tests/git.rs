@@ -459,3 +459,58 @@ async fn worktree_merge_base_merges_root_and_aborts_conflict() {
     assert!(!merge_head.success(), "merge --abort left MERGE_HEAD");
     std::fs::remove_dir_all(&root).ok();
 }
+fn git_in(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git spawn");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[tokio::test]
+async fn log_graph_marks_follow_branch_push_state() {
+    let dir = fresh_dir("graph-marks");
+    init_repo(&dir);
+    std::fs::write(dir.join("a.txt"), b"hello").expect("write");
+    git_in(&dir, &["add", "a.txt"]);
+    git_in(&dir, &["commit", "-m", "first"]);
+    git_in(&dir, &["checkout", "-b", "feature"]);
+    std::fs::write(dir.join("b.txt"), b"two").expect("write");
+    git_in(&dir, &["add", "b.txt"]);
+    git_in(&dir, &["commit", "-m", "feature work"]);
+
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+
+    let log = invoke(&mut socket, 1, "git:log", json!([project(&dir), 0, {"all": true}])).await;
+    let entries = log["entries"].as_array().expect("entries").clone();
+    let feature = entries
+        .iter()
+        .find(|entry| entry["subject"] == json!("feature work"))
+        .expect("feature commit");
+    assert_eq!(feature["graph"], json!({"branch": "feature", "pushed": false}));
+
+    let remote = fresh_dir("graph-marks-remote");
+    git_in(&remote, &["init", "--bare"]);
+    git_in(&dir, &["remote", "add", "origin", remote.to_str().expect("remote path")]);
+    git_in(&dir, &["push", "-u", "origin", "main"]);
+    git_in(&dir, &["push", "-u", "origin", "feature"]);
+
+    let log2 = invoke(&mut socket, 2, "git:log", json!([project(&dir), 0, {"all": true}])).await;
+    let entries2 = log2["entries"].as_array().expect("entries").clone();
+    let feature2 = entries2
+        .iter()
+        .find(|entry| entry["subject"] == json!("feature work"))
+        .expect("feature commit");
+    assert_eq!(feature2["graph"], json!({"branch": "feature", "pushed": true}));
+
+    drop_server(server).await;
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::remove_dir_all(&remote).ok();
+}

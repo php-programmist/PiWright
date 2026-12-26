@@ -16,6 +16,18 @@ pub fn build_wsl_spawn_args(
     wsl_cwd: Option<&str>,
     bash_command: &str,
 ) -> Vec<String> {
+    spawn_args(distro, wsl_cwd, bash_command, "-lic")
+}
+
+pub fn build_wsl_spawn_args_plain(
+    distro: &str,
+    wsl_cwd: Option<&str>,
+    bash_command: &str,
+) -> Vec<String> {
+    spawn_args(distro, wsl_cwd, bash_command, "-c")
+}
+
+fn spawn_args(distro: &str, wsl_cwd: Option<&str>, bash_command: &str, shell_flag: &str) -> Vec<String> {
     let mut args = vec!["-d".to_string(), distro.to_string()];
     if let Some(cwd) = wsl_cwd {
         args.push("--cd".to_string());
@@ -24,7 +36,7 @@ pub fn build_wsl_spawn_args(
     args.extend([
         "--exec".to_string(),
         "bash".to_string(),
-        "-lic".to_string(),
+        shell_flag.to_string(),
         bash_command.to_string(),
     ]);
     args
@@ -63,7 +75,19 @@ pub fn parse_wsl_distros(buffer: &[u8]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_wsl_distros, parse_wsl_pi_path};
+    use super::{build_wsl_spawn_args, build_wsl_spawn_args_plain, parse_wsl_distros, parse_wsl_pi_path};
+
+    #[test]
+    fn spawn_args_differ_only_in_shell_flag() {
+        assert_eq!(
+            build_wsl_spawn_args("Ubuntu", Some("/srv"), "git status"),
+            vec!["-d", "Ubuntu", "--cd", "/srv", "--exec", "bash", "-lic", "git status"]
+        );
+        assert_eq!(
+            build_wsl_spawn_args_plain("Ubuntu", Some("/srv"), "git status"),
+            vec!["-d", "Ubuntu", "--cd", "/srv", "--exec", "bash", "-c", "git status"]
+        );
+    }
 
     #[test]
     fn parse_wsl_pi_path_picks_first_line_with_pi_and_ignores_noise() {

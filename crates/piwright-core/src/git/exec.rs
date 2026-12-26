@@ -12,7 +12,7 @@ use tokio::process::Command;
 use crate::deploy::{lookup_server, resolve_auth};
 use crate::pi::shell::{bash_command, shell_quote};
 use crate::pi::ssh::{ssh_exec_buffered, ssh_exec_raw, Auth, SshServer};
-use crate::pi::wsl::{build_wsl_spawn_args, parse_wsl_distros};
+use crate::pi::wsl::{build_wsl_spawn_args_plain, parse_wsl_distros};
 use crate::rpc::frames::ServerFrame;
 use crate::settings;
 use crate::win_spawn::hide_console;
@@ -373,7 +373,7 @@ async fn run_wsl(
     }
     let owned: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
     command.push_str(&bash_command(program, &owned));
-    let spawn_args = build_wsl_spawn_args(&distro, posix.as_deref(), &command);
+    let spawn_args = build_wsl_spawn_args_plain(&distro, posix.as_deref(), &command);
     let mut cmd = Command::new("wsl.exe");
     hide_console(&mut cmd);
     cmd.args(&spawn_args)
