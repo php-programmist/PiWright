@@ -92,6 +92,7 @@ fn rpc_loop() {
         .ok()
         .filter(|value| !value.is_empty());
     let mut forked = false;
+    let mut hold_dialog = false;
     let mut line = String::new();
     loop {
         line.clear();
@@ -330,7 +331,11 @@ fn rpc_loop() {
                     ("prompt", text) if text == "dlg-confirm" => {
                         emit(&json!({ "type": "extension_ui_request", "id": "d1", "method": "confirm", "title": "Confirm?", "message": "sure?" }));
                     }
-                    ("prompt", text) if text == "dlg-ask" => {
+                    ("prompt", text) if text == "dlg-ask" || text == "dlg-hold" => {
+                        if text == "dlg-hold" {
+                            hold_dialog = true;
+                            emit(&json!({ "type": "agent_start" }));
+                        }
                         let payload = json!({
                             "questions": [{
                                 "header": "H",
@@ -372,6 +377,14 @@ fn rpc_loop() {
                     (_, _) => emit(&json!({ "type": "queue_update", "steering": [message], "followUp": [] })),
                 }
                 respond(&id, command, json!({}));
+            }
+            "extension_ui_response" => {
+                if hold_dialog {
+                    hold_dialog = false;
+                    std::thread::sleep(std::time::Duration::from_millis(2500));
+                    emit(&json!({ "type": "agent_end" }));
+                    emit(&json!({ "type": "agent_settled" }));
+                }
             }
             "abort" => {
                 emit(&json!({ "type": "agent_end" }));

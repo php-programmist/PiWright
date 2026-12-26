@@ -1127,7 +1127,8 @@ async fn sessions_transcript_replays_closed_session() {
     assert_eq!(events[5]["usage"]["contextTokens"], json!(44));
     assert_eq!(events[5]["usage"]["speed"]["ttftMs"], json!(null));
     assert_eq!(events[5]["usage"]["speed"]["tokensPerSecond"].as_f64(), Some(6.0));
-    assert_eq!(events[5]["durationMs"], json!(52000));
+    assert_eq!(events[5]["usage"]["durationMs"], json!(52000));
+    assert!(events[5].get("durationMs").is_none());
 
     // Путь вне корня сессий, обход через .. и чужой каталог проекта — отказ.
     let outside = home.join("outside.jsonl");

@@ -98,13 +98,17 @@ pub(crate) fn replay_session_events(messages: &[Value]) -> Vec<Value> {
                 }
             }
             Some("toolResult") => {
+                let name = message.get("toolName").and_then(Value::as_str).unwrap_or("tool");
                 if turn.active {
+                    let duration = message.get("durationMs").and_then(Value::as_i64).unwrap_or(0);
                     if let Some(timestamp) = message.get("timestamp").and_then(Value::as_i64) {
-                        turn.end_ts = Some(timestamp + message.get("durationMs").and_then(Value::as_i64).unwrap_or(0));
+                        turn.end_ts = Some(timestamp + duration);
+                    }
+                    if name == "ask_question" {
+                        turn.ask_wait_ms += duration;
                     }
                 }
                 let Some(id) = message.get("toolCallId").and_then(Value::as_str) else { continue };
-                let name = message.get("toolName").and_then(Value::as_str).unwrap_or("tool");
                 let call = calls.remove(id).unwrap_or_else(|| json!({ "id": id, "name": name, "args": {}, "parentToolCallId": null }));
                 batch.push(json!({
                     "type": "tool_end",
@@ -150,6 +154,7 @@ struct ReplayTurn {
     reasoning: Option<u64>,
     context_tokens: Option<u64>,
     generation_ms: u64,
+    ask_wait_ms: i64,
     stop_reason: Option<String>,
 }
 
@@ -159,7 +164,7 @@ impl ReplayTurn {
             return;
         }
         let duration_ms = match (self.start_ts, self.end_ts) {
-            (Some(start), Some(end)) if end > start => Some(end - start),
+            (Some(start), Some(end)) if end > start => Some((end - start - self.ask_wait_ms).max(0)),
             _ => None,
         };
         if self.input > 0 || self.output > 0 || duration_ms.is_some() {
@@ -178,9 +183,9 @@ impl ReplayTurn {
                     "cacheWriteTokens": self.cache_write,
                     "reasoningTokens": self.reasoning,
                     "contextTokens": self.context_tokens,
-                    "speed": speed
-                },
-                "durationMs": duration_ms
+                    "speed": speed,
+                    "durationMs": duration_ms
+                }
             }));
         }
         *self = Self::default();
@@ -372,6 +377,42 @@ mod tests {
         assert_eq!(events[4]["call"]["id"], json!("t1"));
         assert_eq!(events[4]["call"]["args"], json!({ "path": "a" }), "tool_end must reuse tool_start args");
         assert_eq!(events[4]["result"]["text"], json!("data"));
+    }
+
+    #[test]
+    fn replay_turn_duration_excludes_ask_question_wait() {
+        let events = replay_session_events(&[
+            json!({"role":"user","content":[{"type":"text","text":"do it"}],"timestamp":1000}),
+            json!({"role":"assistant","timestamp":2000,"durationMs":1000,"stopReason":"toolUse",
+                "usage":{"input":1,"output":1},
+                "content":[{"type":"toolCall","id":"q1","name":"ask_question","arguments":{}}]}),
+            json!({"role":"toolResult","toolCallId":"q1","toolName":"ask_question","timestamp":30000,"durationMs":30000,
+                "content":[{"type":"text","text":"answered"}],"isError":false}),
+            json!({"role":"assistant","timestamp":61000,"durationMs":1000,"stopReason":"stop",
+                "usage":{"input":2,"output":3},
+                "content":[{"type":"text","text":"done"}]}),
+        ]);
+        let turn = events.last().expect("turn_result");
+        assert_eq!(turn["type"], json!("turn_result"));
+        assert_eq!(turn["usage"]["durationMs"], json!(31000));
+        assert!(turn.get("durationMs").is_none());
+    }
+
+    #[test]
+    fn replay_turn_duration_keeps_other_tool_time() {
+        let events = replay_session_events(&[
+            json!({"role":"user","content":[{"type":"text","text":"do it"}],"timestamp":1000}),
+            json!({"role":"assistant","timestamp":2000,"durationMs":1000,"stopReason":"toolUse",
+                "usage":{"input":1,"output":1},
+                "content":[{"type":"toolCall","id":"b1","name":"bash","arguments":{}}]}),
+            json!({"role":"toolResult","toolCallId":"b1","toolName":"bash","timestamp":30000,"durationMs":30000,
+                "content":[{"type":"text","text":"out"}],"isError":false}),
+            json!({"role":"assistant","timestamp":61000,"durationMs":1000,"stopReason":"stop",
+                "usage":{"input":2,"output":3},
+                "content":[{"type":"text","text":"done"}]}),
+        ]);
+        let turn = events.last().expect("turn_result");
+        assert_eq!(turn["usage"]["durationMs"], json!(61000));
     }
 
     #[test]

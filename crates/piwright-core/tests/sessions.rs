@@ -619,7 +619,8 @@ async fn replay_batch_reconstructs_thoughts_compaction_and_turn_result() {
     let speed = &batch[8]["usage"]["speed"];
     assert_eq!(speed["ttftMs"], json!(null));
     assert_eq!(speed["tokensPerSecond"].as_f64(), Some(6.0));
-    assert_eq!(batch[8]["durationMs"], json!(52000));
+    assert_eq!(batch[8]["usage"]["durationMs"], json!(52000));
+    assert!(batch[8].get("durationMs").is_none());
     drop_server(server).await;
     std::env::remove_var("PIWRIGHT_PI_BIN");
     std::env::remove_var("PIWRIGHT_PI_ARGS");
