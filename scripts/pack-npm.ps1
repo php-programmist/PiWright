@@ -28,7 +28,7 @@ if (-not $SkipBuild) {
 
   Push-Location $root
   try {
-    & cargo build --release -p piwright-desktop
+    & cargo build --release -p piwright-desktop --features custom-protocol
     if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
   } finally { Pop-Location }
 }

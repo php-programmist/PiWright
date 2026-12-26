@@ -26,7 +26,7 @@ host_key="$(node -p "process.platform + '-' + process.arch")"
 
 if [ "$skip_build" -eq 0 ]; then
   (cd "$root/ui" && npm run build)
-  (cd "$root" && cargo build --release -p piwright-desktop)
+  (cd "$root" && cargo build --release -p piwright-desktop --features custom-protocol)
 fi
 
 target_dir="${CARGO_TARGET_DIR:-$root/target}"
