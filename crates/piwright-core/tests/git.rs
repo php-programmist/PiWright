@@ -40,6 +40,7 @@ fn init_repo(dir: &Path) {
     run(&["init", "-b", "main"]);
     run(&["config", "user.email", "test@example.com"]);
     run(&["config", "user.name", "test"]);
+    run(&["config", "core.autocrlf", "false"]);
 }
 
 async fn next_frame(socket: &mut Socket) -> Value {

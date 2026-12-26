@@ -82,6 +82,7 @@ async fn drop_server(server: RpcServer) {
     tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
 }
 
+#[cfg(windows)]
 fn try_extract_pid(data: &str) -> Option<u32> {
     let bytes = data.as_bytes();
     let mut index = 0usize;
@@ -102,6 +103,7 @@ fn try_extract_pid(data: &str) -> Option<u32> {
     None
 }
 
+#[cfg(windows)]
 async fn collect_pid(socket: &mut Socket, id: &str, timeout: Duration) -> u32 {
     let start = Instant::now();
     let mut buffer = String::new();
@@ -126,6 +128,7 @@ async fn collect_pid(socket: &mut Socket, id: &str, timeout: Duration) -> u32 {
     }
 }
 
+#[cfg(windows)]
 fn assert_pid_not_running(pid: u32) {
     let output = std::process::Command::new("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/NH"])
@@ -142,6 +145,7 @@ fn wsl_available() -> bool {
     }
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn conpty_powershell_is_not_a_pipe_and_resizes_and_kills() {
     common::isolate_user_data();
@@ -229,4 +233,70 @@ async fn ssh_missing_server_is_logical_error_not_not_ported() {
     assert_eq!(result["value"]["error"], "Profile is not available");
     assert!(result["value"]["terminal"].is_null());
     drop_server(server).await;
+}
+
+#[cfg(not(windows))]
+#[tokio::test]
+async fn posix_shell_gives_shell_and_command_output() {
+    common::isolate_user_data();
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+
+    let dir = std::env::temp_dir().join(format!("pwr-term-posix-{}", std::process::id()));
+    std::fs::remove_dir_all(&dir).ok();
+    std::fs::create_dir_all(&dir).expect("cwd");
+
+    send_invoke_args(&mut socket, 1, "term:profiles", json!([json!({ "kind": "native", "dir": dir })])).await;
+    let listed = wait_result(&mut socket, 1).await;
+    let default_profile = listed["value"]["defaultProfileId"]
+        .as_str()
+        .expect("default profile id")
+        .to_string();
+    assert!(
+        ["bash", "zsh", "fish"].contains(&default_profile.as_str()),
+        "unexpected default profile: {default_profile}"
+    );
+
+    send_invoke_args(
+        &mut socket,
+        2,
+        "term:create",
+        json!([json!({ "kind": "native", "dir": dir }), default_profile, null]),
+    )
+    .await;
+    let created = wait_result(&mut socket, 2).await;
+    assert_eq!(created["value"]["ok"], true, "create failed: {}", created["value"]);
+    let id = created["value"]["terminal"]["id"].as_str().expect("terminal id").to_string();
+    assert_eq!(id.len(), 32);
+    assert_eq!(created["value"]["terminal"]["profileId"], default_profile);
+
+    send_invoke_args(&mut socket, 3, "term:input", json!([id, "echo POSIXMARKER\r"])).await;
+    collect_until(&mut socket, &id, "POSIXMARKER", FIRST_OUTPUT_TIMEOUT).await;
+
+    send_invoke_args(&mut socket, 4, "term:resize", json!([id, 100, 40])).await;
+    let resized = wait_result(&mut socket, 4).await;
+    assert_eq!(resized["value"], json!({ "ok": true, "error": null }));
+    send_invoke_args(&mut socket, 5, "term:input", json!([id, "stty size\r"])).await;
+    collect_until(&mut socket, &id, "40 100", FIRST_OUTPUT_TIMEOUT).await;
+
+    send_invoke_args(
+        &mut socket,
+        6,
+        "term:create",
+        json!([json!({ "kind": "native", "dir": dir }), "powershell", null]),
+    )
+    .await;
+    let rejected = wait_result(&mut socket, 6).await;
+    assert_eq!(rejected["value"]["ok"], false);
+    assert_eq!(rejected["value"]["error"], "Profile is not available");
+
+    send_invoke_args(&mut socket, 7, "term:close", json!([id])).await;
+    let closed = wait_result(&mut socket, 7).await;
+    assert_eq!(closed["value"], json!({ "ok": true, "error": null }));
+    let exit = collect_exit(&mut socket, &id, EXIT_TIMEOUT).await;
+    assert!(exit["value"]["code"].is_number());
+
+    drop_server(server).await;
+    std::fs::remove_dir_all(&dir).ok();
 }

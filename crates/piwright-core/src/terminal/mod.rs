@@ -207,16 +207,21 @@ fn wsl_cwd_for(distro: &str, dir: &str) -> Option<String> {
     wslpath_probe(distro, dir)
 }
 
-fn resolve_local_spawn(profile_id: &str, dir: &str, avail: &Availability) -> Option<(String, Vec<String>)> {
+fn resolve_local_spawn(
+    profile_id: &str,
+    dir: &str,
+    avail: &Availability,
+    is_windows: bool,
+) -> Option<(String, Vec<String>)> {
     match profile_id {
-        "powershell" => Some(("powershell.exe".to_string(), vec!["-NoLogo".to_string()])),
-        "cmd" => Some(("cmd.exe".to_string(), Vec::new())),
-        "gitbash" => avail
+        "powershell" if is_windows => Some(("powershell.exe".to_string(), vec!["-NoLogo".to_string()])),
+        "cmd" if is_windows => Some(("cmd.exe".to_string(), Vec::new())),
+        "gitbash" if is_windows => avail
             .git_bash
             .as_ref()
             .map(|path| (path.clone(), vec!["-i".to_string(), "-l".to_string()])),
         "bash" | "zsh" | "fish" => Some((profile_id.to_string(), vec!["-l".to_string()])),
-        "wsl" => {
+        "wsl" if is_windows => {
             let distro = avail.wsl_distro.as_ref()?;
             let cwd = wsl_cwd_for(distro, dir);
             Some(("wsl.exe".to_string(), wsl_args(distro, cwd.as_deref())))
@@ -447,11 +452,13 @@ fn spawn_local(
     profile_id: &str,
     dir: &str,
     avail: &Availability,
+    is_windows: bool,
     events: broadcast::Sender<ServerFrame>,
     hub: Arc<TerminalHub>,
     id: String,
 ) -> Result<(), String> {
-    let (file, args) = resolve_local_spawn(profile_id, dir, avail).ok_or_else(|| "Profile is not available".to_string())?;
+    let (file, args) = resolve_local_spawn(profile_id, dir, avail, is_windows)
+        .ok_or_else(|| "Profile is not available".to_string())?;
     let pty = native_pty_system();
     let pair = pty
         .openpty(PtySize {
@@ -648,7 +655,15 @@ async fn create(id: u64, args: &[Value], hub: Arc<TerminalHub>) -> ServerFrame {
     }
 
     let label = profile_label(&profile_id, &avail);
-    if let Err(error) = spawn_local(&profile_id, dir, &avail, hub.events.clone(), hub.clone(), terminal_id.clone()) {
+    if let Err(error) = spawn_local(
+        &profile_id,
+        dir,
+        &avail,
+        is_windows(),
+        hub.events.clone(),
+        hub.clone(),
+        terminal_id.clone(),
+    ) {
         return body(id, json!({ "ok": false, "error": error, "terminal": null }));
     }
     body(id, json!({ "ok": true, "error": null, "terminal": { "id": terminal_id, "profileId": profile_id, "label": label } }))
@@ -816,6 +831,23 @@ mod tests {
             Err(error) => assert_eq!(error, "ssh agent auth is not supported for the terminal"),
             Ok(_) => panic!("agent auth must be rejected"),
         }
+    }
+
+    #[test]
+    fn resolve_local_spawn_rejects_windows_profiles_on_posix() {
+        let avail = availability_fixture(Some("bash"), Some("Ubuntu"), None, &[("bash", "bash")]);
+        assert_eq!(resolve_local_spawn("powershell", "/tmp", &avail, false), None);
+        assert_eq!(resolve_local_spawn("cmd", "/tmp", &avail, false), None);
+        assert_eq!(resolve_local_spawn("gitbash", "/tmp", &avail, false), None);
+        assert_eq!(resolve_local_spawn("wsl", "/tmp", &avail, false), None);
+        assert_eq!(
+            resolve_local_spawn("bash", "/tmp", &avail, false),
+            Some(("bash".to_string(), vec!["-l".to_string()]))
+        );
+        assert_eq!(
+            resolve_local_spawn("powershell", "C:\\proj", &avail, true),
+            Some(("powershell.exe".to_string(), vec!["-NoLogo".to_string()]))
+        );
     }
 
     #[test]

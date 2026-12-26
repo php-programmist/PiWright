@@ -70,9 +70,14 @@ fn dir_of(args: &[Value]) -> Option<&str> {
     args.first()?.get("dir")?.as_str()
 }
 
+fn is_windows_absolute(rel: &str) -> bool {
+    let bytes = rel.as_bytes();
+    rel.starts_with('\\') || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':')
+}
+
 fn resolve_inside(root: &str, rel: &str) -> Result<PathBuf, String> {
     let candidate = Path::new(rel);
-    if candidate.is_absolute() {
+    if candidate.is_absolute() || is_windows_absolute(rel) {
         return Err(OUTSIDE_PROJECT.to_string());
     }
     let mut stack: Vec<std::ffi::OsString> = Vec::new();
