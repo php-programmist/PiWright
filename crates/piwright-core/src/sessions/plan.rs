@@ -1038,6 +1038,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn electron_userdata_schedule_is_read() {
+        let _guard = crate::secrets::ENV_MUTEX
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let dir = std::env::temp_dir().join(format!("pwr-plan-electron-userdata-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(&dir).unwrap();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("electron-userdata")
+            .join("scheduled-prompts.json");
+        fs::copy(&fixture, dir.join("scheduled-prompts.json")).unwrap();
+        let previous = std::env::var_os("PIWRIGHT_RUST_USER_DATA");
+        std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+        std::env::remove_var("PIWRIGHT_SCHEDULE_FILE");
+        let book = ScheduleBook::load();
+        assert_eq!(book.items.len(), 1);
+        assert_eq!(book.items[0].id, "sp-1");
+        assert_eq!(book.items[0].text, "hello");
+        match previous {
+            Some(value) => std::env::set_var("PIWRIGHT_RUST_USER_DATA", value),
+            None => std::env::remove_var("PIWRIGHT_RUST_USER_DATA"),
+        }
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn find_project_matches_wsl_posix_path() {
         let projects = vec![
             json!({ "name": "core", "kind": "wsl", "dir": "\\\\wsl.localhost\\Ubuntu\\home\\akostin\\projects\\overseer\\core" }),

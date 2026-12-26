@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "files": {
+    "/fixture/session.jsonl": {
+      "size": 2048,
+      "mtimeMs": 1795381200000,
+      "cwd": "/fixture",
+      "hourly": {},
+      "daily": {
+        "1795381200000|model-x": [
+          14634,
+          1194,
+          109559
+        ]
+      }
+    }
+  }
+}

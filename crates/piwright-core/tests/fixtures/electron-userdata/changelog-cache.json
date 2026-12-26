@@ -1,0 +1,10 @@
+{
+  "fetchedAt": 1797849468908,
+  "releases": [
+    {
+      "version": "0.13.0",
+      "date": "2026-12-19",
+      "body": "### Added\n- parity fixture"
+    }
+  ]
+}

@@ -698,6 +698,30 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[test]
+    fn electron_userdata_stats_store_is_read() {
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let root = temp_root("electron-userdata");
+        fs::create_dir_all(&root).unwrap();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("electron-userdata")
+            .join("token-stats.json");
+        fs::copy(&fixture, root.join("token-stats.json")).unwrap();
+        let previous = std::env::var_os("PIWRIGHT_RUST_USER_DATA");
+        std::env::set_var("PIWRIGHT_RUST_USER_DATA", &root);
+        std::env::remove_var("PIWRIGHT_STATS_STORE");
+        let store = load();
+        let entry = store.files.get("/fixture/session.jsonl").expect("fixture entry");
+        assert_eq!(entry.daily.get("1795381200000|model-x"), Some(&[14634, 1194, 109559]));
+        match previous {
+            Some(value) => std::env::set_var("PIWRIGHT_RUST_USER_DATA", value),
+            None => std::env::remove_var("PIWRIGHT_RUST_USER_DATA"),
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
     fn temp_root(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("pwr-stats-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&root);

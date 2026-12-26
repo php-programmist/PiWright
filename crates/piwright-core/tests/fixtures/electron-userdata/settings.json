@@ -1,0 +1,57 @@
+{
+  "theme": "light",
+  "updateUrl": "https://github.com/o/r/releases/latest/download/",
+  "language": "ru",
+  "chatFontSize": 18,
+  "projects": [
+    {
+      "kind": "native",
+      "dir": "D:\\Projects\\fixture"
+    }
+  ],
+  "sshServers": [
+    {
+      "id": "srv-1",
+      "name": "Fixture",
+      "host": "127.0.0.1",
+      "port": 22,
+      "user": "dev"
+    }
+  ],
+  "notifications": {
+    "sounds": {
+      "completion": "",
+      "await": "",
+      "error": "",
+      "pipelineSuccess": "",
+      "pipelineFailure": ""
+    },
+    "telegram": {
+      "chatId": "42",
+      "events": {
+        "turnEnd": true,
+        "permission": true,
+        "question": true,
+        "error": true,
+        "loopEnd": false
+      }
+    },
+    "remote": {
+      "enabled": false,
+      "port": 7690,
+      "staticPin": ""
+    }
+  },
+  "panels": {
+    "git": {
+      "open": true,
+      "width": 320
+    }
+  },
+  "backgroundSessions": true,
+  "browserAgentPanel": {
+    "open": true
+  },
+  "browserEnabled": true,
+  "singleLineTools": false
+}

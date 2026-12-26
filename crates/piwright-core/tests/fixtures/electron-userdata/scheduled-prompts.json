@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "id": "sp-1",
+      "targetHostId": "h1",
+      "targetTitle": "Session",
+      "project": null,
+      "text": "hello",
+      "images": [],
+      "model": null,
+      "thinkingLevel": null,
+      "trigger": {
+        "kind": "at",
+        "atEpochMs": 1798000000000
+      },
+      "loop": null,
+      "createdAt": 1797000000000
+    }
+  ]
+}
