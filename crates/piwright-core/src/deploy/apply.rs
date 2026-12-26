@@ -264,14 +264,14 @@ fn delete_local_item(abs: &Path) -> Result<(), String> {
     }
 }
 
-fn write_local(abs: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn write_local(abs: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = abs.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
     std::fs::write(abs, bytes).map_err(|error| error.to_string())
 }
 
-fn note_echo(key: &str, rel: &str, abs: &Path) {
+pub(super) fn note_echo(key: &str, rel: &str, abs: &Path) {
     if let Ok(meta) = std::fs::metadata(abs) {
         echo::note(key, rel, epoch_millis(meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)), meta.len());
     }
@@ -359,11 +359,14 @@ mod tests {
         async fn chmod(&mut self, _path: &str, _mode: u32) -> Result<(), String> {
             Ok(())
         }
+        async fn rename(&mut self, _from: &str, _to: &str) -> Result<(), String> {
+            Ok(())
+        }
         async fn stat(&mut self, path: &str) -> Result<RemoteStat, String> {
             self.files
                 .iter()
                 .find(|(name, _)| name == path)
-                .map(|(_, bytes)| RemoteStat { is_dir: false, size: bytes.len() as u64, mtime_ms: 0 })
+                .map(|(_, bytes)| RemoteStat { is_dir: false, size: bytes.len() as u64, mtime_ms: 0, mode: 0 })
                 .ok_or_else(|| format!("missing stat: {path}"))
         }
         async fn read_dir_meta(&mut self, _path: &str) -> Result<Vec<RemoteDirEntry>, String> {

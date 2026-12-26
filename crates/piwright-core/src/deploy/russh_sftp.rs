@@ -91,12 +91,17 @@ impl SftpOps for RusshSftp {
         self.session.set_metadata(path, attrs).await.map_err(|error| error.to_string())
     }
 
+    async fn rename(&mut self, from: &str, to: &str) -> Result<(), String> {
+        self.session.rename(from, to).await.map_err(|error| error.to_string())
+    }
+
     async fn stat(&mut self, path: &str) -> Result<RemoteStat, String> {
         let meta = self.session.metadata(path).await.map_err(|error| error.to_string())?;
         Ok(RemoteStat {
             is_dir: meta.is_dir(),
             size: meta.len(),
             mtime_ms: epoch_millis(meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)),
+            mode: meta.permissions.unwrap_or(0) & 0o7777,
         })
     }
 
