@@ -1,6 +1,11 @@
 use piwright_core::git::checkpoints::{capture, restore};
-use piwright_core::git::exec::Project;
+use piwright_core::git::exec::{ExecResult, Project, SshExecHook, SshExecRequest};
 use std::path::Path;
+use std::process::Stdio;
+use std::sync::Arc;
+use tokio::io::AsyncWriteExt;
+
+static HOOK_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn fresh_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("pwr-ckpt-{tag}-{}", std::process::id()));
@@ -32,6 +37,107 @@ fn init_repo(dir: &Path) {
 
 fn project(dir: &Path) -> Project {
     Project { kind: "native".to_string(), dir: dir.to_string_lossy().into_owned(), server_id: None }
+}
+
+async fn run_local_git(request: &SshExecRequest) -> ExecResult {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.args(&request.argv[1..])
+        .current_dir(&request.cwd)
+        .stdin(if request.stdin.is_empty() { Stdio::null() } else { Stdio::piped() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (key, value) in &request.env {
+        cmd.env(key, value);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return ExecResult {
+                code: -1,
+                stdout: String::new(),
+                stderr: error.to_string(),
+            };
+        }
+    };
+    if !request.stdin.is_empty() {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(&request.stdin).await;
+        }
+    }
+    match child.wait_with_output().await {
+        Ok(output) => ExecResult {
+            code: output.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        },
+        Err(error) => ExecResult {
+            code: -1,
+            stdout: String::new(),
+            stderr: error.to_string(),
+        },
+    }
+}
+
+fn ssh_hook() -> SshExecHook {
+    Arc::new(|request: SshExecRequest| {
+        Box::pin(async move {
+            match request.argv.first().map(String::as_str) {
+                Some("git") => run_local_git(&request).await,
+                Some("rm") => {
+                    if let Some(path) = request.argv.get(2) {
+                        let _ = std::fs::remove_file(path);
+                    }
+                    ExecResult { code: 0, stdout: String::new(), stderr: String::new() }
+                }
+                _ => ExecResult { code: 0, stdout: String::new(), stderr: String::new() },
+            }
+        })
+    })
+}
+
+#[tokio::test]
+async fn ssh_capture_and_restore_roundtrip() {
+    let _guard = HOOK_LOCK.lock().await;
+    let dir = fresh_dir("ssh-roundtrip");
+    init_repo(&dir);
+    std::fs::write(dir.join("a.txt"), "checkpoint state\n").expect("write");
+    std::fs::write(dir.join("new.txt"), "untracked at checkpoint\n").expect("write");
+    let ssh = Project {
+        kind: "ssh".to_string(),
+        dir: dir.to_string_lossy().into_owned(),
+        server_id: Some("s1".to_string()),
+    };
+    piwright_core::git::exec::set_ssh_exec_override(Some(ssh_hook()));
+
+    let captured = capture(&ssh).await;
+    assert!(captured.ok, "capture failed: {:?}", captured.error);
+    let sha = captured.sha.expect("sha");
+    assert_eq!(sha.len(), 40);
+    assert!(sha.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let leftovers: Vec<String> = std::fs::read_dir(dir.join(".git"))
+        .expect("read .git")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("piwright-ckpt-") && name.ends_with(".index"))
+        .collect();
+    assert!(leftovers.is_empty(), "temp index left behind: {leftovers:?}");
+
+    std::fs::write(dir.join("a.txt"), "changed after\n").expect("write");
+    std::fs::remove_file(dir.join("new.txt")).expect("remove");
+    std::fs::write(dir.join("other.txt"), "created after\n").expect("write");
+
+    restore(&ssh, &sha).await.expect("restore");
+
+    assert_eq!(std::fs::read_to_string(dir.join("a.txt")).expect("a.txt"), "checkpoint state\n");
+    assert_eq!(std::fs::read_to_string(dir.join("new.txt")).expect("new.txt"), "untracked at checkpoint\n");
+    assert!(!dir.join("other.txt").exists());
+    assert!(git(&dir, &["stash", "list"]).contains("PiWright rewind backup"));
+    let status = git(&dir, &["status", "--porcelain"]);
+    assert!(status.contains(" M a.txt"), "status missing ' M a.txt': {status}");
+    assert!(status.contains("?? new.txt"), "status missing '?? new.txt': {status}");
+
+    piwright_core::git::exec::set_ssh_exec_override(None);
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[tokio::test]

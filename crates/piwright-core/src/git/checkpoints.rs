@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use crate::git::exec::{error_of, run_git, wsl_distro, Project, NOT_A_REPO, SSH_ERROR};
+use crate::git::exec::{error_of, run_git, run_ssh, wsl_distro, Project, NOT_A_REPO};
 use crate::kanban::model::now_iso;
 use crate::win_spawn::hide_console;
 
@@ -63,7 +63,9 @@ async fn capture_tree(project: &Project, root: &str, index: &str) -> CheckpointC
 }
 
 async fn cleanup_index(project: &Project, index: &str) {
-    if project.kind == "wsl" {
+    if project.kind == "ssh" {
+        let _ = run_ssh(project, "rm", &["-f", index], Duration::from_secs(5), None, &[], &[]).await;
+    } else if project.kind == "wsl" {
         let Some(distro) = wsl_distro() else { return };
         let _ = hide_console(&mut tokio::process::Command::new("wsl.exe"))
             .args(["-d", &distro, "--", "rm", "-f", index])
@@ -76,9 +78,6 @@ async fn cleanup_index(project: &Project, index: &str) {
 }
 
 pub async fn capture(project: &Project) -> CheckpointCapture {
-    if project.kind == "ssh" {
-        return fail_capture(SSH_ERROR.to_string());
-    }
     let Some(root) = repo_root(project).await else {
         return fail_capture(NOT_A_REPO.to_string());
     };
@@ -89,9 +88,6 @@ pub async fn capture(project: &Project) -> CheckpointCapture {
 }
 
 pub async fn restore(project: &Project, sha: &str) -> Result<(), String> {
-    if project.kind == "ssh" {
-        return Err(SSH_ERROR.to_string());
-    }
     if !is_sha(sha) {
         return Err("Invalid checkpoint sha".to_string());
     }
