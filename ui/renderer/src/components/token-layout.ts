@@ -2,6 +2,90 @@ export const LINK_TOKEN_RE = /kanban:task:([A-Za-z0-9-]+)|session:([A-Za-z0-9-]+
 
 export const CHIP_CHAR = '\u00a0'
 
+export type LinkSegment =
+  | { kind: 'text'; text: string }
+  | { kind: 'task'; id: string }
+  | { kind: 'session'; id: string }
+
+export function markdownCodeRanges(text: string): Array<[number, number]> {
+  const ranges: Array<[number, number]> = []
+  let fence: { char: string; len: number; start: number } | null = null
+  let pos = 0
+  for (const line of text.split('\n')) {
+    const lineEnd = pos + line.length
+    const m = /^ {0,3}(`{3,}|~{3,})/.exec(line)
+    if (fence === null) {
+      if (m !== null) fence = { char: m[1][0], len: m[1].length, start: pos }
+    } else if (m !== null && m[1][0] === fence.char && m[1].length >= fence.len) {
+      ranges.push([fence.start, lineEnd])
+      fence = null
+    }
+    pos = lineEnd + 1
+  }
+  if (fence !== null) ranges.push([fence.start, text.length])
+  const gaps: Array<[number, number]> = []
+  let from = 0
+  for (const [start, end] of ranges) {
+    if (start > from) gaps.push([from, start])
+    from = end
+  }
+  if (from < text.length) gaps.push([from, text.length])
+  for (const [start, end] of gaps) inlineCodeRanges(text, start, end, ranges)
+  return ranges
+}
+
+function inlineCodeRanges(text: string, from: number, to: number, out: Array<[number, number]>): void {
+  let i = from
+  while (i < to) {
+    if (text[i] !== '`') {
+      i++
+      continue
+    }
+    let len = 0
+    while (i + len < to && text[i + len] === '`') len++
+    let close = -1
+    let j = i + len
+    while (j < to) {
+      if (text[j] !== '`') {
+        j++
+        continue
+      }
+      let run = 0
+      while (j + run < to && text[j + run] === '`') run++
+      if (run === len) {
+        close = j
+        break
+      }
+      j += run
+    }
+    if (close === -1) {
+      i += len
+      continue
+    }
+    out.push([i, close + len])
+    i = close + len
+  }
+}
+
+function inRanges(ranges: Array<[number, number]>, index: number): boolean {
+  return ranges.some(([start, end]) => index >= start && index < end)
+}
+
+export function splitLinkTokens(text: string): LinkSegment[] {
+  const parts: LinkSegment[] = []
+  const code = markdownCodeRanges(text)
+  let last = 0
+  for (const m of text.matchAll(LINK_TOKEN_RE)) {
+    const start = m.index ?? 0
+    if (inRanges(code, start)) continue
+    if (start > last) parts.push({ kind: 'text', text: text.slice(last, start) })
+    parts.push(m[1] !== undefined ? { kind: 'task', id: m[1] } : { kind: 'session', id: m[2] ?? '' })
+    last = start + m[0].length
+  }
+  if (last < text.length) parts.push({ kind: 'text', text: text.slice(last) })
+  return parts
+}
+
 export type TokenSpan = {
   raw: string
   realStart: number

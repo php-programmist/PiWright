@@ -6,7 +6,8 @@ import {
   expandDisplayRange,
   layoutLinkText,
   realIndexToDisplay,
-  realTextForDisplayRange
+  realTextForDisplayRange,
+  splitLinkTokens
 } from '../renderer/src/components/token-layout'
 
 const REAL = 'a kanban:task:c-1 b session:s-2 c'
@@ -128,5 +129,35 @@ describe('realTextForDisplayRange', () => {
 
   it('selection outside tokens is copied as-is', () => {
     expect(realTextForDisplayRange(REAL, spans, 5, 8)).toBe(' b ')
+  })
+})
+
+describe('splitLinkTokens', () => {
+  it('splits tokens outside code', () => {
+    expect(splitLinkTokens('a session:s-1 b')).toEqual([
+      { kind: 'text', text: 'a ' },
+      { kind: 'session', id: 's-1' },
+      { kind: 'text', text: ' b' }
+    ])
+  })
+
+  it('ignores tokens inside inline code spans', () => {
+    const text = '- `session:queue-clear` — clear\n- `session:queue-remove` — remove'
+    expect(splitLinkTokens(text)).toEqual([{ kind: 'text', text }])
+  })
+
+  it('ignores tokens inside fenced code blocks', () => {
+    const text = '```\nkanban:task:c-1\n```\nsession:s-2'
+    expect(splitLinkTokens(text)).toEqual([
+      { kind: 'text', text: '```\nkanban:task:c-1\n```\n' },
+      { kind: 'session', id: 's-2' }
+    ])
+  })
+
+  it('keeps a token after an unpaired backtick', () => {
+    expect(splitLinkTokens('` session:s-1')).toEqual([
+      { kind: 'text', text: '` ' },
+      { kind: 'session', id: 's-1' }
+    ])
   })
 })

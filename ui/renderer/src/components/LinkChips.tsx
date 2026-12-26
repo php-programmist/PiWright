@@ -6,25 +6,7 @@ import { advancedFlag } from '../../../shared/advanced'
 import { parentTabKey, useTabsStore } from '../stores/tabs'
 import { useErrorToastsStore } from '../stores/error-toasts'
 import { useLang, useT } from '../lib/i18n'
-import { LINK_TOKEN_RE } from './token-layout'
-
-export type LinkSegment =
-  | { kind: 'text'; text: string }
-  | { kind: 'task'; id: string }
-  | { kind: 'session'; id: string }
-
-export function splitLinkTokens(text: string): LinkSegment[] {
-  const parts: LinkSegment[] = []
-  let last = 0
-  for (const m of text.matchAll(LINK_TOKEN_RE)) {
-    const start = m.index ?? 0
-    if (start > last) parts.push({ kind: 'text', text: text.slice(last, start) })
-    parts.push(m[1] !== undefined ? { kind: 'task', id: m[1] } : { kind: 'session', id: m[2] ?? '' })
-    last = start + m[0].length
-  }
-  if (last < text.length) parts.push({ kind: 'text', text: text.slice(last) })
-  return parts
-}
+import { splitLinkTokens } from './token-layout'
 
 export function hasLinkTokens(text: string): boolean {
   return splitLinkTokens(text).some((p) => p.kind !== 'text')
