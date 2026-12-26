@@ -2,6 +2,10 @@
   "name": "@piwright/core-win32-x64",
   "version": "0.0.0",
   "description": "PiWright headless core binary for win32-x64",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/php-programmist/piwright.git"
+  },
   "os": [
     "win32"
   ],

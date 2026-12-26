@@ -1,0 +1,166 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            key: win32-x64
+            binary: piwright-desktop.exe
+            ext: .exe
+            tauri_args: --bundles nsis
+          - os: ubuntu-22.04
+            key: linux-x64
+            binary: piwright-desktop
+            ext: ''
+            tauri_args: --bundles deb,appimage
+          - os: macos-13
+            key: darwin-x64
+            binary: piwright-desktop
+            ext: ''
+            tauri_args: --no-bundle
+          - os: macos-14
+            key: darwin-arm64
+            binary: piwright-desktop
+            ext: ''
+            tauri_args: --no-bundle
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: target dir
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            echo 'CARGO_TARGET_DIR=D:\pwr-td' >> "$GITHUB_ENV"
+          else
+            echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - run: npm ci
+        working-directory: ui
+      - name: linux deps
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            cmake \
+            pkg-config \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: version matches tag
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(node -p "require('./npm/piwright/package.json').version")"
+          if [ "$tag" != "$pkg" ]; then
+            echo "tag $GITHUB_REF_NAME does not match npm/piwright/package.json version $pkg" >&2
+            exit 1
+          fi
+          echo "VERSION=$tag" >> "$GITHUB_ENV"
+      - name: build
+        shell: bash
+        run: |
+          cd apps/desktop
+          npx --yes @tauri-apps/cli@2 build ${{ matrix.tauri_args }}
+      - name: pack npm
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash scripts/pack-npm.sh --skip-build --version "$VERSION"
+      - name: pack npm
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/pack-npm.ps1 -SkipBuild -Version $env:VERSION
+      - name: stage binary
+        shell: bash
+        run: |
+          mkdir -p dist-bin
+          cp "$CARGO_TARGET_DIR/release/${{ matrix.binary }}" "dist-bin/piwright-desktop-${{ matrix.key }}${{ matrix.ext }}"
+      - name: stage installers
+        if: matrix.tauri_args != '--no-bundle'
+        shell: bash
+        run: |
+          mkdir -p dist-installers
+          find "$CARGO_TARGET_DIR/release/bundle" -type f \( -name '*.exe' -o -name '*.deb' -o -name '*.AppImage' \) -exec cp {} dist-installers/ \;
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-${{ matrix.key }}
+          path: tmp/npm-pack/dist/*.tgz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.key }}
+          path: dist-bin/*
+      - uses: actions/upload-artifact@v4
+        if: matrix.tauri_args != '--no-bundle'
+        with:
+          name: installers-${{ matrix.key }}
+          path: dist-installers/*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: npm-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: publish
+        run: |
+          for tarball in dist/*.tgz; do
+            case "$(basename "$tarball")" in
+              piwright-core-*) npm publish "$tarball" --provenance --access public ;;
+              *) npm publish "$tarball" --provenance ;;
+            esac
+          done
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  release:
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binary-*
+          path: release
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installers-*
+          path: release
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          generate_release_notes: true
