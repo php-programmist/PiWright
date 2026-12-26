@@ -3,7 +3,8 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-use crate::git::exec::{build_wsl_unc, run_git, wsl_cwd_for, wsl_distro, Project, GIT_TIMEOUT, SSH_ERROR};
+use crate::git::exec::{build_wsl_unc, run_git, wsl_cwd_for, wsl_distro, Project, GIT_TIMEOUT};
+use crate::project_fs::ProjectFs;
 
 static ROOT_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 static MIGRATED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
@@ -16,14 +17,11 @@ fn migrated() -> std::sync::MutexGuard<'static, HashSet<String>> {
     MIGRATED.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap()
 }
 
-pub fn boards_dir(root: &str) -> std::path::PathBuf {
-    Path::new(root).join(".piwright").join("kanban")
+pub fn boards_dir(fs: &ProjectFs, root: &str) -> String {
+    fs.join(&fs.join(root, ".piwright"), "kanban")
 }
 
-pub async fn kanban_root(project: &Project) -> Result<String, String> {
-    if project.kind == "ssh" {
-        return Err(SSH_ERROR.to_string());
-    }
+pub async fn kanban_root(project: &Project, fs: &mut ProjectFs) -> Result<String, String> {
     let key = format!("{}:{}", project.kind, project.dir);
     if let Some(root) = root_cache().get(&key).cloned() {
         return Ok(root);
@@ -37,13 +35,14 @@ pub async fn kanban_root(project: &Project) -> Result<String, String> {
     let root = if result.code == 0 && !out.is_empty() {
         match project.kind.as_str() {
             "wsl" => wsl_root(project, &out).unwrap_or_else(|| project.dir.clone()),
+            "ssh" => ssh_root(project, &out),
             _ => native_root(&project.dir, &out),
         }
     } else {
         project.dir.clone()
     };
     root_cache().insert(key, root.clone());
-    migrate_legacy(&root);
+    migrate_legacy(fs, &root).await;
     Ok(root)
 }
 
@@ -52,6 +51,23 @@ fn native_root(dir: &str, common_dir: &str) -> String {
     match joined.parent() {
         Some(parent) => parent.to_string_lossy().to_string(),
         None => dir.to_string(),
+    }
+}
+
+fn ssh_root(project: &Project, common_dir: &str) -> String {
+    let common = if common_dir.starts_with('/') {
+        normalize_posix(common_dir)
+    } else {
+        normalize_posix(&format!(
+            "{}/{}",
+            project.dir.replace('\\', "/").trim_end_matches('/'),
+            common_dir
+        ))
+    };
+    match common.rfind('/') {
+        Some(index) if index > 0 => common[..index].to_string(),
+        Some(_) => "/".to_string(),
+        None => project.dir.clone(),
     }
 }
 
@@ -85,48 +101,42 @@ fn normalize_posix(path: &str) -> String {
     format!("/{}", parts.join("/"))
 }
 
-fn migrate_legacy(root: &str) {
-    let root_path = Path::new(root);
+async fn migrate_legacy(fs: &mut ProjectFs, root: &str) {
     if migrated().contains(root) {
         return;
     }
-    let from = root_path.join(".pi").join("kanban");
-    if !from.exists() {
+    let from = fs.join(&fs.join(root, ".pi"), "kanban");
+    if !fs.exists(&from).await {
         migrated().insert(root.to_string());
         return;
     }
-    let to = root_path.join(".piwright").join("kanban");
-    let result: std::io::Result<()> = (|| {
-        if to.exists() {
-            merge_dir(&from, &to)?;
-        } else {
-            std::fs::create_dir_all(root_path.join(".piwright"))?;
-            std::fs::rename(&from, &to)?;
+    let to = boards_dir(fs, root);
+    let moved = if fs.exists(&to).await {
+        merge_dir(fs, &from, &to).await.is_ok()
+    } else {
+        fs.mkdir_p(&fs.join(root, ".piwright")).await.is_ok() && fs.rename(&from, &to).await.is_ok()
+    };
+    if moved {
+        let pi = fs.join(root, ".pi");
+        if fs.list(&pi).await.map(|entries| entries.is_empty()).unwrap_or(false) {
+            let _ = fs.remove(&pi).await;
         }
-        let pi = root_path.join(".pi");
-        if pi.read_dir().map(|entries| entries.count()).unwrap_or(0) == 0 {
-            let _ = std::fs::remove_dir(&pi);
-        }
-        Ok(())
-    })();
-    if result.is_ok() {
         migrated().insert(root.to_string());
     }
 }
 
-fn merge_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let src = entry.path();
-        let dst = to.join(entry.file_name());
-        if !dst.exists() {
-            std::fs::rename(&src, &dst)?;
-        } else if src.is_dir() {
-            merge_dir(&src, &dst)?;
+async fn merge_dir(fs: &mut ProjectFs, from: &str, to: &str) -> Result<(), String> {
+    for entry in fs.list(from).await? {
+        let src = fs.join(from, &entry.name);
+        let dst = fs.join(to, &entry.name);
+        if !fs.exists(&dst).await {
+            fs.rename(&src, &dst).await?;
+        } else if entry.is_dir {
+            Box::pin(merge_dir(fs, &src, &dst)).await?;
         }
     }
-    if std::fs::read_dir(from)?.count() == 0 {
-        let _ = std::fs::remove_dir(from);
+    if fs.list(from).await?.is_empty() {
+        let _ = fs.remove(from).await;
     }
     Ok(())
 }

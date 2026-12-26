@@ -1,14 +1,12 @@
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
 use crate::kanban::model::{board_json, parse_board, Board};
+use crate::project_fs::ProjectFs;
 
 const LOCK_TIMEOUT_MS: u64 = 10_000;
 const LOCK_STALE_MS: u64 = 30_000;
-const RENAME_RETRY_MAX: usize = 20;
 const CAS_MAX_ATTEMPTS: usize = 10;
 
 pub enum MutationOutcome {
@@ -23,8 +21,8 @@ enum StoreError {
     Text(String),
 }
 
-pub fn board_file(dir: &Path, board_id: &str) -> PathBuf {
-    dir.join(format!("{board_id}.json"))
+pub fn board_file(fs: &ProjectFs, dir: &str, board_id: &str) -> String {
+    fs.join(dir, &format!("{board_id}.json"))
 }
 
 fn random_hex(len_bytes: usize) -> String {
@@ -33,77 +31,56 @@ fn random_hex(len_bytes: usize) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn sleep_ms(ms: u64) {
-    std::thread::sleep(Duration::from_millis(ms));
+async fn sleep_ms(ms: u64) {
+    tokio::time::sleep(Duration::from_millis(ms)).await;
 }
 
-fn with_board_lock<T>(file: &Path, action: impl FnOnce() -> Result<T, StoreError>) -> Result<T, StoreError> {
-    let lock_file = file.with_file_name(format!("{}.lock", file_name(file)));
+async fn acquire_lock(fs: &mut ProjectFs, lock_file: &str) -> Result<(), StoreError> {
     let deadline = Instant::now() + Duration::from_millis(LOCK_TIMEOUT_MS);
     loop {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock_file) {
-            Ok(mut handle) => {
-                let _ = std::io::Write::write_all(&mut handle, std::process::id().to_string().as_bytes());
-                drop(handle);
-                let result = action();
-                let _ = std::fs::remove_file(&lock_file);
-                return result;
-            }
-            Err(error) => {
-                if error.kind() != ErrorKind::AlreadyExists {
-                    return Err(StoreError::Text(error.to_string()));
-                }
-                if let Ok(metadata) = std::fs::metadata(&lock_file) {
-                    let age = SystemTime::now().duration_since(metadata.modified().unwrap_or(UNIX_EPOCH)).unwrap_or_default();
-                    if age > Duration::from_millis(LOCK_STALE_MS) {
-                        let _ = std::fs::remove_file(&lock_file);
-                        continue;
-                    }
-                }
-                if Instant::now() >= deadline {
-                    return Err(StoreError::Text(format!("Kanban board file is locked: {}", lock_file.display())));
-                }
-                sleep_ms(25);
+        if fs.create_exclusive(lock_file, std::process::id().to_string().as_bytes()).await {
+            return Ok(());
+        }
+        if let Some(modified) = fs.modified(lock_file).await {
+            let age = SystemTime::now().duration_since(modified).unwrap_or_default();
+            if age > Duration::from_millis(LOCK_STALE_MS) {
+                let _ = fs.remove(lock_file).await;
+                continue;
             }
         }
+        if Instant::now() >= deadline {
+            return Err(StoreError::Text(format!("Kanban board file is locked: {lock_file}")));
+        }
+        sleep_ms(25).await;
     }
 }
 
-fn file_name(path: &Path) -> String {
-    path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default()
+fn store_error_text(error: StoreError) -> String {
+    match error {
+        StoreError::Text(text) => text,
+        StoreError::Conflict => "Kanban board file is locked".to_string(),
+    }
 }
 
-fn atomic_write(file: &Path, data: &str) -> Result<(), StoreError> {
-    let tmp = file.with_file_name(format!("{}.{}.{}.tmp", file_name(file), std::process::id(), random_hex(4)));
-    let result = (|| -> std::io::Result<()> {
-        let mut handle = std::fs::File::create(&tmp)?;
-        std::io::Write::write_all(&mut handle, data.as_bytes())?;
-        handle.sync_data()?;
-        drop(handle);
-        for attempt in 0.. {
-            match std::fs::rename(&tmp, file) {
-                Ok(()) => return Ok(()),
-                Err(error) => {
-                    if error.kind() != ErrorKind::PermissionDenied || attempt >= RENAME_RETRY_MAX - 1 {
-                        return Err(error);
-                    }
-                    sleep_ms(25 + attempt as u64 * 5);
-                }
-            }
-        }
-        unreachable!("rename loop returns")
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(StoreError::Text(result.unwrap_err().to_string()));
+async fn atomic_write(fs: &mut ProjectFs, file: &str, data: &str) -> Result<(), StoreError> {
+    let tmp = format!("{file}.{}.{}.tmp", std::process::id(), random_hex(4));
+    if let Err(error) = fs.write(&tmp, data.as_bytes()).await {
+        let _ = fs.remove(&tmp).await;
+        return Err(StoreError::Text(error));
+    }
+    if let Err(error) = fs.rename_overwrite(&tmp, file).await {
+        let _ = fs.remove(&tmp).await;
+        return Err(StoreError::Text(error));
     }
     Ok(())
 }
 
-fn quarantine(file: &Path, text: &str) {
+async fn quarantine(fs: &mut ProjectFs, file: &str, text: &str) {
     let rev = extract_rev(text).unwrap_or_else(|| "x".to_string());
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    let _ = std::fs::rename(file, file.with_file_name(format!("{}.corrupt-{}-{}.json", file_name(file), rev, stamp)));
+    let name = fs.basename(file);
+    let target = fs.join(&fs.dirname(file), &format!("{name}.corrupt-{rev}-{stamp}.json"));
+    let _ = fs.rename(file, &target).await;
 }
 
 fn extract_rev(text: &str) -> Option<String> {
@@ -117,20 +94,25 @@ fn extract_rev(text: &str) -> Option<String> {
     Some(text[digits_start..end].to_string())
 }
 
-pub fn read_board(dir: &Path, board_id: &str) -> Option<Board> {
-    let file = board_file(dir, board_id);
-    let text = std::fs::read_to_string(&file).ok()?;
+pub async fn read_board(fs: &mut ProjectFs, dir: &str, board_id: &str) -> Option<Board> {
+    let file = board_file(fs, dir, board_id);
+    let bytes = fs.read(&file).await.ok()?;
+    let text = String::from_utf8(bytes).ok()?;
     let board = serde_json::from_str::<Value>(&text).ok().and_then(|raw| parse_board(&raw));
     if board.is_none() {
-        quarantine(&file, &text);
+        quarantine(fs, &file, &text).await;
     }
     board
 }
 
-fn write_board_cas(dir: &Path, board: &Board) -> Result<(), StoreError> {
-    let file = board_file(dir, &board.id);
-    with_board_lock(&file, || {
-        let current_rev = std::fs::read_to_string(&file)
+async fn write_board_cas(fs: &mut ProjectFs, dir: &str, board: &Board) -> Result<(), StoreError> {
+    let file = board_file(fs, dir, &board.id);
+    let lock_file = format!("{file}.lock");
+    acquire_lock(fs, &lock_file).await?;
+    let result = async {
+        let current_rev = fs
+            .read_text(&file)
+            .await
             .ok()
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .and_then(|raw| raw.get("rev").and_then(Value::as_u64));
@@ -138,20 +120,26 @@ fn write_board_cas(dir: &Path, board: &Board) -> Result<(), StoreError> {
         if current_rev.is_some() && current_rev != previous {
             return Err(StoreError::Conflict);
         }
-        std::fs::create_dir_all(dir).map_err(|error| StoreError::Text(error.to_string()))?;
+        fs.mkdir_p(dir).await.map_err(StoreError::Text)?;
         let text = serde_json::to_string_pretty(board).map_err(|error| StoreError::Text(error.to_string()))?;
-        atomic_write(&file, &text)
-    })
+        atomic_write(fs, &file, &text).await
+    }
+    .await;
+    let _ = fs.remove(&lock_file).await;
+    result
 }
 
-pub fn cas_mutate(
-    dir: &Path,
+pub async fn cas_mutate(
+    fs: &mut ProjectFs,
+    dir: &str,
     board_id: &str,
     expected_rev: Option<u64>,
     mutate: &impl Fn(&mut Board) -> MutationOutcome,
 ) -> Result<Value, String> {
     for attempt in 0..CAS_MAX_ATTEMPTS {
-        let mut board = read_board(dir, board_id).ok_or_else(|| format!("Board not found: {board_id}"))?;
+        let mut board = read_board(fs, dir, board_id)
+            .await
+            .ok_or_else(|| format!("Board not found: {board_id}"))?;
         if let Some(expected) = expected_rev {
             if board.rev != expected {
                 return Err(format!(
@@ -165,10 +153,10 @@ pub fn cas_mutate(
             MutationOutcome::Unchanged => return Ok(board_json(&board)),
             MutationOutcome::Changed(next) => {
                 let next = Board { rev: board.rev + 1, ..next };
-                match write_board_cas(dir, &next) {
+                match write_board_cas(fs, dir, &next).await {
                     Ok(()) => return Ok(board_json(&next)),
                     Err(StoreError::Conflict) => {
-                        sleep_ms(30 + attempt as u64 * 40);
+                        sleep_ms(30 + attempt as u64 * 40).await;
                     }
                     Err(StoreError::Text(text)) => return Err(text),
                 }
@@ -186,21 +174,21 @@ pub struct BoardSummary {
     pub cards: usize,
 }
 
-pub fn list_boards(dir: &Path) -> Vec<BoardSummary> {
-    let entries = match std::fs::read_dir(dir) {
+pub async fn list_boards(fs: &mut ProjectFs, dir: &str) -> Vec<BoardSummary> {
+    let entries = match fs.list(dir).await {
         Ok(entries) => entries,
         Err(_) => return Vec::new(),
     };
     let mut boards: Vec<BoardSummary> = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
+    for entry in entries {
+        if entry.is_dir {
+            continue;
+        }
+        let name = entry.name;
         if !name.ends_with(".json") || name.contains(".corrupt-") {
             continue;
         }
-        if !entry.path().is_file() {
-            continue;
-        }
-        if let Some(board) = read_board(dir, name.strip_suffix(".json").unwrap_or(name.as_str())) {
+        if let Some(board) = read_board(fs, dir, name.strip_suffix(".json").unwrap_or(name.as_str())).await {
             boards.push(BoardSummary {
                 id: board.id.clone(),
                 name: board.name.clone(),
@@ -214,45 +202,40 @@ pub fn list_boards(dir: &Path) -> Vec<BoardSummary> {
     boards
 }
 
-pub fn quarantined_names(dir: &Path, board_id: &str) -> Vec<String> {
+pub async fn quarantined_names(fs: &mut ProjectFs, dir: &str, board_id: &str) -> Vec<String> {
     let prefix = format!("{board_id}.json.corrupt-");
-    let entries = match std::fs::read_dir(dir) {
+    let entries = match fs.list(dir).await {
         Ok(entries) => entries,
         Err(_) => return Vec::new(),
     };
     entries
-        .flatten()
-        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .into_iter()
+        .map(|entry| entry.name)
         .filter(|name| name.starts_with(&prefix))
         .collect()
 }
 
-pub fn delete_board_file(dir: &Path, board_id: &str) -> Result<(), String> {
-    let file = board_file(dir, board_id);
-    with_board_lock(&file, || {
-        match std::fs::remove_file(&file) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(StoreError::Text(error.to_string())),
-        }
-    })
-    .map_err(|error| match error {
-        StoreError::Text(text) => text,
-        StoreError::Conflict => "Kanban board file is locked".to_string(),
-    })
+pub async fn delete_board_file(fs: &mut ProjectFs, dir: &str, board_id: &str) -> Result<(), String> {
+    let file = board_file(fs, dir, board_id);
+    let lock_file = format!("{file}.lock");
+    acquire_lock(fs, &lock_file).await.map_err(store_error_text)?;
+    let result = if fs.exists(&file).await { fs.remove(&file).await } else { Ok(()) };
+    let _ = fs.remove(&lock_file).await;
+    result
 }
 
-pub fn create_board_file(dir: &Path, board: &Board) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    let file = board_file(dir, &board.id);
-    with_board_lock(&file, || {
+pub async fn create_board_file(fs: &mut ProjectFs, dir: &str, board: &Board) -> Result<(), String> {
+    fs.mkdir_p(dir).await?;
+    let file = board_file(fs, dir, &board.id);
+    let lock_file = format!("{file}.lock");
+    acquire_lock(fs, &lock_file).await.map_err(store_error_text)?;
+    let result = async {
         let text = serde_json::to_string_pretty(board).map_err(|error| StoreError::Text(error.to_string()))?;
-        atomic_write(&file, &text)
-    })
-    .map_err(|error| match error {
-        StoreError::Text(text) => text,
-        StoreError::Conflict => "Kanban board file is locked".to_string(),
-    })
+        atomic_write(fs, &file, &text).await
+    }
+    .await;
+    let _ = fs.remove(&lock_file).await;
+    result.map_err(store_error_text)
 }
 
 fn sanitize_attachment_name(name: &str) -> String {
@@ -277,7 +260,12 @@ fn split_name(base: &str) -> (String, String) {
     }
 }
 
-pub fn put_attachment(root: &Path, name: &str, base64: &str) -> Result<(String, String), String> {
+pub async fn put_attachment(
+    fs: &mut ProjectFs,
+    root: &str,
+    name: &str,
+    base64: &str,
+) -> Result<(String, String), String> {
     use base64::Engine;
     let data = base64::engine::general_purpose::STANDARD
         .decode(base64)
@@ -285,24 +273,18 @@ pub fn put_attachment(root: &Path, name: &str, base64: &str) -> Result<(String, 
     if data.len() > 32 * 1024 * 1024 {
         return Err("Attachment is too large (limit is 32 MiB)".to_string());
     }
-    let dir = root.join(".piwright").join("kanban").join("attachments");
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let dir = fs.join(&fs.join(&fs.join(root, ".piwright"), "kanban"), "attachments");
+    fs.mkdir_p(&dir).await?;
     let base = sanitize_attachment_name(name);
     let (stem, ext) = split_name(&base);
     let mut candidate = base.clone();
     for attempt in 1..1000 {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(&candidate)) {
-            Ok(mut handle) => {
-                std::io::Write::write_all(&mut handle, &data).map_err(|error| error.to_string())?;
-                let relative = format!("attachments/{candidate}");
-                return Ok((candidate, relative));
-            }
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                candidate = format!("{stem}-{attempt}{ext}");
-                continue;
-            }
-            Err(error) => return Err(error.to_string()),
+        let path = fs.join(&dir, &candidate);
+        if fs.create_exclusive(&path, &data).await {
+            let relative = format!("attachments/{candidate}");
+            return Ok((candidate, relative));
         }
+        candidate = format!("{stem}-{attempt}{ext}");
     }
     Err("No free attachment name".to_string())
 }
@@ -318,7 +300,7 @@ fn image_mime(ext: &str) -> Option<&'static str> {
     }
 }
 
-pub fn get_attachment(root: &Path, path: &str) -> Result<String, String> {
+pub async fn get_attachment(fs: &mut ProjectFs, root: &str, path: &str) -> Result<String, String> {
     if path.is_empty() || path.chars().count() > 500 || path.contains('\\') || path.starts_with('/') {
         return Err("Invalid attachment path".to_string());
     }
@@ -326,16 +308,16 @@ pub fn get_attachment(root: &Path, path: &str) -> Result<String, String> {
     if segments.iter().any(|segment| segment.is_empty() || *segment == "." || *segment == "..") {
         return Err("Invalid attachment path".to_string());
     }
-    let mut file = root.join(".piwright").join("kanban");
+    let mut file = fs.join(&fs.join(root, ".piwright"), "kanban");
     for segment in &segments {
-        file = file.join(segment);
+        file = fs.join(&file, segment);
     }
     let ext = match path.rfind('.') {
         Some(index) => &path[index + 1..],
         None => "",
     };
     let mime = image_mime(ext).ok_or("Not an image")?;
-    let data = std::fs::read(&file).map_err(|error| error.to_string())?;
+    let data = fs.read(&file).await?;
     if data.len() > 20 * 1024 * 1024 {
         return Err("Image too large".to_string());
     }
@@ -349,11 +331,13 @@ mod tests {
     use crate::kanban::model::parse_board;
     use serde_json::json;
 
-    #[test]
-    fn foreign_rev_is_not_overwritten() {
+    #[tokio::test]
+    async fn foreign_rev_is_not_overwritten() {
         let dir = std::env::temp_dir().join(format!("pwr-kanban-cas-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.to_string_lossy().into_owned();
+        let mut fs = ProjectFs::Host;
         let raw = json!({
             "version": 1,
             "id": "b-abcdef01",
@@ -372,29 +356,26 @@ mod tests {
                 "comments": []
             }]
         });
-        let file = board_file(&dir, "b-abcdef01");
-        atomic_write(&file, &serde_json::to_string_pretty(&raw).unwrap()).unwrap();
+        let file = board_file(&fs, &dir, "b-abcdef01");
+        atomic_write(&mut fs, &file, &serde_json::to_string_pretty(&raw).unwrap()).await.unwrap();
 
         let mut stale = parse_board(&raw).expect("parse");
         stale.cards[0].title = "ours".to_string();
-        assert!(matches!(write_board_cas(&dir, &stale), Err(StoreError::Conflict)));
+        assert!(matches!(write_board_cas(&mut fs, &dir, &stale).await, Err(StoreError::Conflict)));
 
-        let disk = std::fs::read_to_string(&file).unwrap();
+        let disk = fs.read_text(&file).await.unwrap();
         assert!(disk.contains("foreign-title"), "{disk}");
         assert!(disk.contains("\"rev\": 4"), "{disk}");
         assert!(!disk.contains("ours"));
 
         stale.rev = 5;
         stale.cards[0].title = "ours".to_string();
-        write_board_cas(&dir, &stale).unwrap();
-        let disk = std::fs::read_to_string(&file).unwrap();
+        write_board_cas(&mut fs, &dir, &stale).await.unwrap();
+        let disk = fs.read_text(&file).await.unwrap();
         assert!(disk.contains("\"rev\": 5"), "{disk}");
         assert!(disk.contains("ours"));
-        let names: Vec<String> = std::fs::read_dir(&dir)
-            .unwrap()
-            .flatten()
-            .map(|entry| entry.file_name().to_string_lossy().to_string())
-            .collect();
+        let mut names: Vec<String> = fs.list(&dir).await.unwrap().into_iter().map(|entry| entry.name).collect();
+        names.sort();
         assert_eq!(names, vec!["b-abcdef01.json".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
     }

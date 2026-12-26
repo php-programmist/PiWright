@@ -6,6 +6,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use serde_json::{json, Value};
 
+use crate::files::FileHub;
 use crate::git::exec::{body, fail, project_of, Project, INVALID_REQUEST};
 use crate::kanban::model::{
     apply_blocked_by_add, apply_blocked_by_remove, apply_blocks_add, apply_blocks_remove, apply_board_rename,
@@ -19,6 +20,7 @@ use crate::kanban::model::{
     COMMENT_MAX, QA_MAX, ROLE_MAX,
 };
 use crate::kanban::root::{boards_dir, kanban_root};
+use crate::project_fs::ProjectFs;
 use crate::kanban::store::{
     cas_mutate, create_board_file, delete_board_file, get_attachment, list_boards, MutationOutcome,
     put_attachment, quarantined_names, read_board,
@@ -187,7 +189,7 @@ fn themes_file() -> std::path::PathBuf {
 
 async fn scope_themes_file(project: Option<&Project>) -> std::path::PathBuf {
     match project {
-        Some(project) => match kanban_root(project).await {
+        Some(project) => match kanban_root(project, &mut ProjectFs::Host).await {
             Ok(root) => std::path::Path::new(&root).join(".piwright").join("kanban-themes.json"),
             Err(_) => themes_file(),
         },
@@ -265,15 +267,19 @@ fn shell_host(shell: &ShellSlot) -> Option<Arc<dyn ShellHost>> {
     shell.read().unwrap().clone()
 }
 
-pub async fn record_qa(project: &Project, session_id: &str, qa: Vec<(String, String)>) {
+pub async fn record_qa(project: &Project, session_id: &str, qa: Vec<(String, String)>, hub: &FileHub) {
     if session_id.is_empty() || qa.is_empty() {
         return;
     }
-    let root = match kanban_root(project).await {
+    let mut fs = match ProjectFs::open(project, hub).await {
+        Ok(fs) => fs,
+        Err(_) => return,
+    };
+    let root = match kanban_root(project, &mut fs).await {
         Ok(root) => root,
         Err(_) => return,
     };
-    let dir = boards_dir(&root);
+    let dir = boards_dir(&fs, &root);
     let at = model::now_iso();
     let entries: Vec<QaEntry> = qa
         .iter()
@@ -291,12 +297,15 @@ pub async fn record_qa(project: &Project, session_id: &str, qa: Vec<(String, Str
     if entries.is_empty() {
         return;
     }
-    let read_dir = match std::fs::read_dir(&dir) {
-        Ok(rd) => rd,
+    let listing = match fs.list(&dir).await {
+        Ok(entries) => entries,
         Err(_) => return,
     };
-    for entry in read_dir.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
+    for entry in listing {
+        if entry.is_dir {
+            continue;
+        }
+        let name = entry.name;
         if !name.ends_with(".json") || name.contains(".corrupt-") {
             continue;
         }
@@ -304,7 +313,7 @@ pub async fn record_qa(project: &Project, session_id: &str, qa: Vec<(String, Str
         if !is_valid_id(board_id, "b") {
             continue;
         }
-        let board = match read_board(&dir, board_id) {
+        let board = match read_board(&mut fs, &dir, board_id).await {
             Some(board) => board,
             None => continue,
         };
@@ -322,47 +331,48 @@ pub async fn record_qa(project: &Project, session_id: &str, qa: Vec<(String, Str
         if card_ids.is_empty() {
             continue;
         }
-        let _ = cas_mutate(&dir, board_id, None, &|board| {
+        let _ = cas_mutate(&mut fs, &dir, board_id, None, &|board| {
             for card_id in &card_ids {
                 if let Err(error) = apply_card_qa(board, card_id, &entries) {
                     return MutationOutcome::Fail(error);
                 }
             }
             MutationOutcome::Changed(board.clone())
-        });
+        })
+        .await;
     }
 }
 
-pub async fn invoke(frame: &ClientFrame, shell: ShellSlot) -> ServerFrame {
+pub async fn invoke(frame: &ClientFrame, shell: ShellSlot, hub: &FileHub) -> ServerFrame {
     let id = frame.id;
     let args = &frame.args;
     match frame.channel.as_str() {
-        "kanban:boards" => boards(id, args).await,
-        "kanban:board-get" => board_get(id, args).await,
-        "kanban:board-create" => board_create(id, args).await,
-        "kanban:board-rename" => board_rename(id, args).await,
-        "kanban:board-delete" => board_delete(id, args).await,
-        "kanban:card-create" => card_create(id, args).await,
-        "kanban:card-update" => card_update(id, args).await,
-        "kanban:card-delete" => card_delete(id, args).await,
-        "kanban:card-move" => card_move(id, args).await,
-        "kanban:card-comment" => card_comment(id, args).await,
-        "kanban:comment-update" => comment_update(id, args).await,
-        "kanban:comment-delete" => comment_delete(id, args).await,
-        "kanban:checklist-update" => checklist_update(id, args).await,
-        "kanban:blocks-update" => blocks_update(id, args).await,
-        "kanban:column-create" => column_create(id, args).await,
-        "kanban:column-rename" => column_rename(id, args).await,
-        "kanban:column-delete" => column_delete(id, args).await,
-        "kanban:column-move" => column_move(id, args).await,
-        "kanban:column-clear" => column_clear(id, args).await,
-        "kanban:column-cards-move" => column_cards_move(id, args).await,
-        "kanban:workflow-set" => workflow_set(id, args).await,
-        "kanban:workflow-delete" => workflow_delete(id, args).await,
-        "kanban:workflow-export" => workflow_export(id, args, &shell).await,
-        "kanban:workflow-import" => workflow_import(id, args, &shell).await,
-        "kanban:attachment-put" => attachment_put(id, args).await,
-        "kanban:attachment-get" => attachment_get(id, args).await,
+        "kanban:boards" => boards(id, args, hub).await,
+        "kanban:board-get" => board_get(id, args, hub).await,
+        "kanban:board-create" => board_create(id, args, hub).await,
+        "kanban:board-rename" => board_rename(id, args, hub).await,
+        "kanban:board-delete" => board_delete(id, args, hub).await,
+        "kanban:card-create" => card_create(id, args, hub).await,
+        "kanban:card-update" => card_update(id, args, hub).await,
+        "kanban:card-delete" => card_delete(id, args, hub).await,
+        "kanban:card-move" => card_move(id, args, hub).await,
+        "kanban:card-comment" => card_comment(id, args, hub).await,
+        "kanban:comment-update" => comment_update(id, args, hub).await,
+        "kanban:comment-delete" => comment_delete(id, args, hub).await,
+        "kanban:checklist-update" => checklist_update(id, args, hub).await,
+        "kanban:blocks-update" => blocks_update(id, args, hub).await,
+        "kanban:column-create" => column_create(id, args, hub).await,
+        "kanban:column-rename" => column_rename(id, args, hub).await,
+        "kanban:column-delete" => column_delete(id, args, hub).await,
+        "kanban:column-move" => column_move(id, args, hub).await,
+        "kanban:column-clear" => column_clear(id, args, hub).await,
+        "kanban:column-cards-move" => column_cards_move(id, args, hub).await,
+        "kanban:workflow-set" => workflow_set(id, args, hub).await,
+        "kanban:workflow-delete" => workflow_delete(id, args, hub).await,
+        "kanban:workflow-export" => workflow_export(id, args, &shell, hub).await,
+        "kanban:workflow-import" => workflow_import(id, args, &shell, hub).await,
+        "kanban:attachment-put" => attachment_put(id, args, hub).await,
+        "kanban:attachment-get" => attachment_get(id, args, hub).await,
         "kanban:theme-list" => theme_list(id, args).await,
         "kanban:theme-import" => theme_import(id, args, &shell).await,
         "kanban:theme-import-data" => theme_import_data(id, args).await,
@@ -378,23 +388,42 @@ pub async fn invoke(frame: &ClientFrame, shell: ShellSlot) -> ServerFrame {
     }
 }
 
-async fn boards(id: u64, args: &[Value]) -> ServerFrame {
+async fn board_root(
+    id: u64,
+    project: &Project,
+    hub: &FileHub,
+    payload: Value,
+) -> Result<(ProjectFs, String), ServerFrame> {
+    let mut fs = match ProjectFs::open(project, hub).await {
+        Ok(fs) => fs,
+        Err(error) => return Err(fail(id, &error, payload.clone())),
+    };
+    let root = match kanban_root(project, &mut fs).await {
+        Ok(root) => root,
+        Err(error) => return Err(fail(id, &error, payload)),
+    };
+    Ok((fs, root))
+}
+
+async fn boards(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, "Invalid project", json!({"boards": []})),
     };
-    let root = match kanban_root(&project).await {
-        Ok(root) => root,
-        Err(error) => return fail(id, &error, json!({"boards": []})),
+    let (mut fs, root) = match board_root(id, &project, hub, json!({"boards": []})).await {
+        Ok(pair) => pair,
+        Err(frame) => return frame,
     };
-    let boards: Vec<Value> = list_boards(&boards_dir(&root))
+    let dir = boards_dir(&fs, &root);
+    let boards: Vec<Value> = list_boards(&mut fs, &dir)
+        .await
         .into_iter()
         .map(|board| json!({"id": board.id, "name": board.name, "rev": board.rev, "columns": board.columns, "cards": board.cards}))
         .collect();
     body(id, json!({"ok": true, "error": null, "boards": boards}))
 }
 
-async fn board_get(id: u64, args: &[Value]) -> ServerFrame {
+async fn board_get(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -403,15 +432,15 @@ async fn board_get(id: u64, args: &[Value]) -> ServerFrame {
         Some(board_id) => board_id,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
     };
-    let root = match kanban_root(&project).await {
-        Ok(root) => root,
-        Err(error) => return fail(id, &error, json!({"board": null})),
+    let (mut fs, root) = match board_root(id, &project, hub, json!({"board": null})).await {
+        Ok(pair) => pair,
+        Err(frame) => return frame,
     };
-    let dir = boards_dir(&root);
-    match read_board(&dir, board_id) {
+    let dir = boards_dir(&fs, &root);
+    match read_board(&mut fs, &dir, board_id).await {
         Some(board) => body(id, json!({"ok": true, "error": null, "board": board_json(&board)})),
         None => {
-            let quarantined = quarantined_names(&dir, board_id);
+            let quarantined = quarantined_names(&mut fs, &dir, board_id).await;
             if !quarantined.is_empty() {
                 return fail(
                     id,
@@ -424,7 +453,7 @@ async fn board_get(id: u64, args: &[Value]) -> ServerFrame {
     }
 }
 
-async fn board_create(id: u64, args: &[Value]) -> ServerFrame {
+async fn board_create(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -433,21 +462,22 @@ async fn board_create(id: u64, args: &[Value]) -> ServerFrame {
         Some(name) => name,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
     };
-    let root = match kanban_root(&project).await {
-        Ok(root) => root,
-        Err(error) => return fail(id, &error, json!({"board": null})),
+    let (mut fs, root) = match board_root(id, &project, hub, json!({"board": null})).await {
+        Ok(pair) => pair,
+        Err(frame) => return frame,
     };
+    let dir = boards_dir(&fs, &root);
     let board = create_default_board(
         sanitize_name(&Value::String(name.to_string())).as_deref().unwrap_or("Default"),
         &model::new_id("b"),
     );
-    match create_board_file(&boards_dir(&root), &board) {
+    match create_board_file(&mut fs, &dir, &board).await {
         Ok(()) => body(id, json!({"ok": true, "error": null, "board": board_json(&board)})),
         Err(error) => fail(id, &error, json!({"board": null})),
     }
 }
 
-async fn board_rename(id: u64, args: &[Value]) -> ServerFrame {
+async fn board_rename(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -460,14 +490,14 @@ async fn board_rename(id: u64, args: &[Value]) -> ServerFrame {
         Some(name) => name,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
     };
-    mutate(id, &project, board_id, None, |board| match apply_board_rename(board, &Value::String(name.to_string())) {
+    mutate(id, &project, hub, board_id, None, |board| match apply_board_rename(board, &Value::String(name.to_string())) {
         Ok(()) => MutationOutcome::Changed(board.clone()),
         Err(error) => MutationOutcome::Fail(error),
     })
     .await
 }
 
-async fn board_delete(id: u64, args: &[Value]) -> ServerFrame {
+async fn board_delete(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({})),
@@ -476,11 +506,12 @@ async fn board_delete(id: u64, args: &[Value]) -> ServerFrame {
         Some(board_id) => board_id,
         None => return fail(id, INVALID_REQUEST, json!({})),
     };
-    let root = match kanban_root(&project).await {
-        Ok(root) => root,
-        Err(error) => return fail(id, &error, json!({})),
+    let (mut fs, root) = match board_root(id, &project, hub, json!({})).await {
+        Ok(pair) => pair,
+        Err(frame) => return frame,
     };
-    match delete_board_file(&boards_dir(&root), board_id) {
+    let dir = boards_dir(&fs, &root);
+    match delete_board_file(&mut fs, &dir, board_id).await {
         Ok(()) => body(id, json!({"ok": true, "error": null})),
         Err(error) => fail(id, &error, json!({})),
     }
@@ -497,21 +528,23 @@ fn expected_rev(input: &serde_json::Map<String, Value>) -> Option<u64> {
 async fn mutate(
     id: u64,
     project: &Project,
+    hub: &FileHub,
     board_id: &str,
     expected_rev: Option<u64>,
     action: impl Fn(&mut Board) -> MutationOutcome,
 ) -> ServerFrame {
-    let root = match kanban_root(project).await {
-        Ok(root) => root,
-        Err(error) => return fail(id, &error, json!({"board": null})),
+    let (mut fs, root) = match board_root(id, project, hub, json!({"board": null})).await {
+        Ok(pair) => pair,
+        Err(frame) => return frame,
     };
-    match cas_mutate(&boards_dir(&root), board_id, expected_rev, &action) {
+    let dir = boards_dir(&fs, &root);
+    match cas_mutate(&mut fs, &dir, board_id, expected_rev, &action).await {
         Ok(board) => body(id, json!({"ok": true, "error": null, "board": board})),
         Err(error) => fail(id, &error, json!({"board": null})),
     }
 }
 
-async fn card_create(id: u64, args: &[Value]) -> ServerFrame {
+async fn card_create(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -527,14 +560,14 @@ async fn card_create(id: u64, args: &[Value]) -> ServerFrame {
     let title = input.get("title").unwrap_or(&Value::Null);
     let description = input.get("description");
     let column_id = input.get("columnId").and_then(Value::as_str);
-    mutate(id, &project, board_id, None, move |board| match apply_card_create(board, title, description, column_id) {
+    mutate(id, &project, hub, board_id, None, move |board| match apply_card_create(board, title, description, column_id) {
         Ok(()) => MutationOutcome::Changed(board.clone()),
         Err(error) => MutationOutcome::Fail(error),
     })
     .await
 }
 
-async fn card_update(id: u64, args: &[Value]) -> ServerFrame {
+async fn card_update(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -555,14 +588,14 @@ async fn card_update(id: u64, args: &[Value]) -> ServerFrame {
     let title = input.get("title");
     let description = input.get("description");
     let images = input.get("images");
-    mutate(id, &project, board_id, rev, move |board| match apply_card_update(board, &card_id, title, description, images) {
+    mutate(id, &project, hub, board_id, rev, move |board| match apply_card_update(board, &card_id, title, description, images) {
         Ok(()) => MutationOutcome::Changed(board.clone()),
         Err(error) => MutationOutcome::Fail(error),
     })
     .await
 }
 
-async fn card_delete(id: u64, args: &[Value]) -> ServerFrame {
+async fn card_delete(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -575,14 +608,14 @@ async fn card_delete(id: u64, args: &[Value]) -> ServerFrame {
         Some(card_id) => card_id,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
     };
-    mutate(id, &project, board_id, None, move |board| match apply_card_delete(board, card_id) {
+    mutate(id, &project, hub, board_id, None, move |board| match apply_card_delete(board, card_id) {
         Ok(()) => MutationOutcome::Changed(board.clone()),
         Err(error) => MutationOutcome::Fail(error),
     })
     .await
 }
 
-async fn card_move(id: u64, args: &[Value]) -> ServerFrame {
+async fn card_move(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -598,14 +631,14 @@ async fn card_move(id: u64, args: &[Value]) -> ServerFrame {
     let card_id = input.get("id").and_then(Value::as_str).unwrap_or("").to_string();
     let column_id = input.get("columnId").and_then(Value::as_str).unwrap_or("").to_string();
     let index = input.get("index").and_then(Value::as_i64);
-    mutate(id, &project, board_id, None, move |board| match apply_card_move(board, &card_id, &column_id, index) {
+    mutate(id, &project, hub, board_id, None, move |board| match apply_card_move(board, &card_id, &column_id, index) {
         Ok(()) => MutationOutcome::Changed(board.clone()),
         Err(error) => MutationOutcome::Fail(error),
     })
     .await
 }
 
-async fn card_comment(id: u64, args: &[Value]) -> ServerFrame {
+async fn card_comment(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -670,14 +703,14 @@ async fn card_comment(id: u64, args: &[Value]) -> ServerFrame {
         session,
         commits: if commits.is_empty() { None } else { Some(commits) },
     };
-    mutate(id, &project, board_id, None, move |board| match apply_card_comment(board, &card_id, comment.clone()) {
+    mutate(id, &project, hub, board_id, None, move |board| match apply_card_comment(board, &card_id, comment.clone()) {
         Ok(()) => MutationOutcome::Changed(board.clone()),
         Err(error) => MutationOutcome::Fail(error),
     })
     .await
 }
 
-async fn comment_update(id: u64, args: &[Value]) -> ServerFrame {
+async fn comment_update(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -693,19 +726,19 @@ async fn comment_update(id: u64, args: &[Value]) -> ServerFrame {
     let card_id = input.get("cardId").and_then(Value::as_str).unwrap_or("").to_string();
     let comment_id = input.get("commentId").and_then(Value::as_str).unwrap_or("").to_string();
     if card_id.is_empty() || comment_id.is_empty() {
-        return unchanged(id, &project, board_id).await;
+        return unchanged(id, &project, hub, board_id).await;
     }
     let rev = expected_rev(input);
     let text = input.get("text").unwrap_or(&Value::Null);
     let images = input.get("images");
-    mutate(id, &project, board_id, rev, move |board| match apply_comment_update(board, &card_id, &comment_id, text, images) {
+    mutate(id, &project, hub, board_id, rev, move |board| match apply_comment_update(board, &card_id, &comment_id, text, images) {
         Ok(()) => MutationOutcome::Changed(board.clone()),
         Err(error) => MutationOutcome::Fail(error),
     })
     .await
 }
 
-async fn comment_delete(id: u64, args: &[Value]) -> ServerFrame {
+async fn comment_delete(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -722,14 +755,14 @@ async fn comment_delete(id: u64, args: &[Value]) -> ServerFrame {
         Some(comment_id) => comment_id,
         None => return fail(id, "Invalid request", json!({"board": null})),
     };
-    mutate(id, &project, board_id, None, move |board| match apply_comment_delete(board, &card_id, &comment_id) {
+    mutate(id, &project, hub, board_id, None, move |board| match apply_comment_delete(board, &card_id, &comment_id) {
         Ok(()) => MutationOutcome::Changed(board.clone()),
         Err(error) => MutationOutcome::Fail(error),
     })
     .await
 }
 
-async fn checklist_update(id: u64, args: &[Value]) -> ServerFrame {
+async fn checklist_update(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -749,11 +782,11 @@ async fn checklist_update(id: u64, args: &[Value]) -> ServerFrame {
         "add" => {
             let items = input.get("items").and_then(Value::as_array);
             if items.map_or(true, Vec::is_empty) {
-                return unchanged(id, &project, board_id).await;
+                return unchanged(id, &project, hub, board_id).await;
             }
             let texts: Vec<String> = items.unwrap().iter().filter_map(Value::as_str).map(String::from).collect();
             let rev = expected_rev(input);
-            mutate(id, &project, board_id, rev, move |board| match apply_checklist_add(board, &card_id, &texts) {
+            mutate(id, &project, hub, board_id, rev, move |board| match apply_checklist_add(board, &card_id, &texts) {
                 Ok(()) => MutationOutcome::Changed(board.clone()),
                 Err(error) => MutationOutcome::Fail(error),
             })
@@ -761,11 +794,11 @@ async fn checklist_update(id: u64, args: &[Value]) -> ServerFrame {
         }
         "update" => {
             if item_id.is_empty() {
-                return unchanged(id, &project, board_id).await;
+                return unchanged(id, &project, hub, board_id).await;
             }
             let text = input.get("text").unwrap_or(&Value::Null);
             let rev = expected_rev(input);
-            mutate(id, &project, board_id, rev, move |board| match apply_checklist_update(board, &card_id, &item_id, text) {
+            mutate(id, &project, hub, board_id, rev, move |board| match apply_checklist_update(board, &card_id, &item_id, text) {
                 Ok(()) => MutationOutcome::Changed(board.clone()),
                 Err(error) => MutationOutcome::Fail(error),
             })
@@ -773,9 +806,9 @@ async fn checklist_update(id: u64, args: &[Value]) -> ServerFrame {
         }
         "remove" => {
             if item_id.is_empty() {
-                return unchanged(id, &project, board_id).await;
+                return unchanged(id, &project, hub, board_id).await;
             }
-            mutate(id, &project, board_id, None, move |board| match apply_checklist_remove(board, &card_id, &item_id) {
+            mutate(id, &project, hub, board_id, None, move |board| match apply_checklist_remove(board, &card_id, &item_id) {
                 Ok(()) => MutationOutcome::Changed(board.clone()),
                 Err(error) => MutationOutcome::Fail(error),
             })
@@ -784,24 +817,24 @@ async fn checklist_update(id: u64, args: &[Value]) -> ServerFrame {
         "toggle" => {
             let done = input.get("done").and_then(Value::as_bool);
             if item_id.is_empty() || done.is_none() {
-                return unchanged(id, &project, board_id).await;
+                return unchanged(id, &project, hub, board_id).await;
             }
             let rev = expected_rev(input);
-            mutate(id, &project, board_id, rev, move |board| match apply_checklist_toggle(board, &card_id, &item_id, done.unwrap()) {
+            mutate(id, &project, hub, board_id, rev, move |board| match apply_checklist_toggle(board, &card_id, &item_id, done.unwrap()) {
                 Ok(()) => MutationOutcome::Changed(board.clone()),
                 Err(error) => MutationOutcome::Fail(error),
             })
             .await
         }
-        _ => unchanged(id, &project, board_id).await,
+        _ => unchanged(id, &project, hub, board_id).await,
     }
 }
 
-async fn unchanged(id: u64, project: &Project, board_id: &str) -> ServerFrame {
-    mutate(id, project, board_id, None, |_| MutationOutcome::Unchanged).await
+async fn unchanged(id: u64, project: &Project, hub: &FileHub, board_id: &str) -> ServerFrame {
+    mutate(id, project, hub, board_id, None, |_| MutationOutcome::Unchanged).await
 }
 
-async fn blocks_update(id: u64, args: &[Value]) -> ServerFrame {
+async fn blocks_update(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -820,15 +853,15 @@ async fn blocks_update(id: u64, args: &[Value]) -> ServerFrame {
         "add" => {
             let targets = input.get("targets").and_then(Value::as_array);
             if targets.is_none_or(Vec::is_empty) {
-                return unchanged(id, &project, board_id).await;
+                return unchanged(id, &project, hub, board_id).await;
             }
             let rev = expected_rev(input);
-            let root = match kanban_root(&project).await {
-                Ok(root) => root,
-                Err(error) => return fail(id, &error, json!({"board": null})),
+            let (mut fs, root) = match board_root(id, &project, hub, json!({"board": null})).await {
+                Ok(pair) => pair,
+                Err(frame) => return frame,
             };
-            let dir = boards_dir(&root);
-            let source_board = match read_board(&dir, board_id) {
+            let dir = boards_dir(&fs, &root);
+            let source_board = match read_board(&mut fs, &dir, board_id).await {
                 Some(board) => board,
                 None => return fail(id, &format!("Board not found: {board_id}"), json!({"board": null})),
             };
@@ -840,12 +873,13 @@ async fn blocks_update(id: u64, args: &[Value]) -> ServerFrame {
                 let target_card_id = record.get("cardId").and_then(Value::as_str).unwrap_or("").to_string();
                 let mut target_board = source_board.clone();
                 if let Some(board_ref) = record.get("board").and_then(Value::as_str) {
-                    let summary = list_boards(&dir)
+                    let summary = list_boards(&mut fs, &dir)
+                        .await
                         .into_iter()
                         .find(|board| board.id == board_ref || board.name.eq_ignore_ascii_case(board_ref));
                     match summary {
                         Some(summary) if summary.id == board_id => {}
-                        Some(summary) => match read_board(&dir, &summary.id) {
+                        Some(summary) => match read_board(&mut fs, &dir, &summary.id).await {
                             Some(board) => target_board = board,
                             None => return fail(id, &format!("Board not found: {}", summary.id), json!({"board": null})),
                         },
@@ -876,10 +910,12 @@ async fn blocks_update(id: u64, args: &[Value]) -> ServerFrame {
                 .into_iter()
                 .filter(|entry| !existing.iter().any(|item| block_key_matches(item, entry)))
                 .collect();
-            let board_json = match cas_mutate(&dir, board_id, rev, &|board| match apply_blocks_add(board, &card_id, &to_add) {
+            let board_json = match cas_mutate(&mut fs, &dir, board_id, rev, &|board| match apply_blocks_add(board, &card_id, &to_add) {
                 Ok(()) => MutationOutcome::Changed(board.clone()),
                 Err(error) => MutationOutcome::Fail(error),
-            }) {
+            })
+            .await
+            {
                 Ok(board_json) => board_json,
                 Err(error) => return fail(id, &error, json!({"board": null})),
             };
@@ -895,12 +931,14 @@ async fn blocks_update(id: u64, args: &[Value]) -> ServerFrame {
                     title: source_title.clone(),
                     at: entry.at.clone(),
                 };
-                if let Err(error) = cas_mutate(&dir, target_board_id, None, &|board| {
+                if let Err(error) = cas_mutate(&mut fs, &dir, target_board_id, None, &|board| {
                     match apply_blocked_by_add(board, &entry.card_id, std::slice::from_ref(&reverse)) {
                         Ok(()) => MutationOutcome::Changed(board.clone()),
                         Err(error) => MutationOutcome::Fail(error),
                     }
-                }) {
+                })
+                .await
+                {
                     return fail(id, &error, json!({"board": null}));
                 }
             }
@@ -909,34 +947,40 @@ async fn blocks_update(id: u64, args: &[Value]) -> ServerFrame {
         "remove" => {
             let item_id = match input.get("itemId").and_then(Value::as_str) {
                 Some(item_id) if !item_id.is_empty() => item_id.to_string(),
-                _ => return unchanged(id, &project, board_id).await,
+                _ => return unchanged(id, &project, hub, board_id).await,
             };
-            let root = match kanban_root(&project).await {
-                Ok(root) => root,
-                Err(error) => return fail(id, &error, json!({"board": null})),
+            let (mut fs, root) = match board_root(id, &project, hub, json!({"board": null})).await {
+                Ok(pair) => pair,
+                Err(frame) => return frame,
             };
-            let dir = boards_dir(&root);
-            let removed = read_board(&dir, board_id)
+            let dir = boards_dir(&fs, &root);
+            let removed = read_board(&mut fs, &dir, board_id)
+                .await
                 .and_then(|board| board.cards.into_iter().find(|card| card.id == card_id))
                 .and_then(|card| card.blocks.and_then(|blocks| blocks.into_iter().find(|item| item.id == item_id)));
-            let board_json = match cas_mutate(&dir, board_id, None, &|board| match apply_blocks_remove(board, &card_id, &item_id) {
+            let board_json = match cas_mutate(&mut fs, &dir, board_id, None, &|board| match apply_blocks_remove(board, &card_id, &item_id) {
                 Ok(()) => MutationOutcome::Changed(board.clone()),
                 Err(error) => MutationOutcome::Fail(error),
-            }) {
+            })
+            .await
+            {
                 Ok(board_json) => board_json,
                 Err(error) => return fail(id, &error, json!({"board": null})),
             };
             if let Some(removed) = removed {
                 if let Some(target_board_id) = removed.board_id.clone() {
-                    let target_has_card = read_board(&dir, &target_board_id)
+                    let target_has_card = read_board(&mut fs, &dir, &target_board_id)
+                        .await
                         .is_some_and(|board| board.cards.iter().any(|card| card.id == removed.card_id));
                     if target_has_card {
-                        if let Err(error) = cas_mutate(&dir, &target_board_id, None, &|board| {
+                        if let Err(error) = cas_mutate(&mut fs, &dir, &target_board_id, None, &|board| {
                             match apply_blocked_by_remove(board, &removed.card_id, &removed.id) {
                                 Ok(()) => MutationOutcome::Changed(board.clone()),
                                 Err(error) => MutationOutcome::Fail(error),
                             }
-                        }) {
+                        })
+                        .await
+                        {
                             return fail(id, &error, json!({"board": null}));
                         }
                     }
@@ -944,11 +988,11 @@ async fn blocks_update(id: u64, args: &[Value]) -> ServerFrame {
             }
             body(id, json!({"ok": true, "error": null, "board": board_json}))
         }
-        _ => unchanged(id, &project, board_id).await,
+        _ => unchanged(id, &project, hub, board_id).await,
     }
 }
 
-async fn column_create(id: u64, args: &[Value]) -> ServerFrame {
+async fn column_create(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -961,14 +1005,14 @@ async fn column_create(id: u64, args: &[Value]) -> ServerFrame {
         Some(name) => name,
         None => return fail(id, "Invalid request", json!({"board": null})),
     };
-    mutate(id, &project, board_id, None, move |board| match apply_column_create(board, &Value::String(name.to_string())) {
+    mutate(id, &project, hub, board_id, None, move |board| match apply_column_create(board, &Value::String(name.to_string())) {
         Ok(()) => MutationOutcome::Changed(board.clone()),
         Err(error) => MutationOutcome::Fail(error),
     })
     .await
 }
 
-async fn column_rename(id: u64, args: &[Value]) -> ServerFrame {
+async fn column_rename(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -985,14 +1029,14 @@ async fn column_rename(id: u64, args: &[Value]) -> ServerFrame {
         Some(name) => name,
         None => return fail(id, "Invalid request", json!({"board": null})),
     };
-    mutate(id, &project, board_id, None, move |board| match apply_column_rename(board, column_id, &Value::String(name.to_string())) {
+    mutate(id, &project, hub, board_id, None, move |board| match apply_column_rename(board, column_id, &Value::String(name.to_string())) {
         Ok(()) => MutationOutcome::Changed(board.clone()),
         Err(error) => MutationOutcome::Fail(error),
     })
     .await
 }
 
-async fn column_delete(id: u64, args: &[Value]) -> ServerFrame {
+async fn column_delete(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -1005,14 +1049,14 @@ async fn column_delete(id: u64, args: &[Value]) -> ServerFrame {
         Some(column_id) => column_id,
         None => return fail(id, "Invalid request", json!({"board": null})),
     };
-    mutate(id, &project, board_id, None, move |board| match apply_column_delete(board, column_id) {
+    mutate(id, &project, hub, board_id, None, move |board| match apply_column_delete(board, column_id) {
         Ok(()) => MutationOutcome::Changed(board.clone()),
         Err(error) => MutationOutcome::Fail(error),
     })
     .await
 }
 
-async fn column_move(id: u64, args: &[Value]) -> ServerFrame {
+async fn column_move(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -1029,14 +1073,14 @@ async fn column_move(id: u64, args: &[Value]) -> ServerFrame {
         Some(index) => index,
         None => return fail(id, "Invalid column index", json!({"board": null})),
     };
-    mutate(id, &project, board_id, None, move |board| match apply_column_move(board, column_id, index) {
+    mutate(id, &project, hub, board_id, None, move |board| match apply_column_move(board, column_id, index) {
         Ok(()) => MutationOutcome::Changed(board.clone()),
         Err(error) => MutationOutcome::Fail(error),
     })
     .await
 }
 
-async fn column_clear(id: u64, args: &[Value]) -> ServerFrame {
+async fn column_clear(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -1049,14 +1093,14 @@ async fn column_clear(id: u64, args: &[Value]) -> ServerFrame {
         Some(column_id) => column_id,
         None => return fail(id, "Invalid request", json!({"board": null})),
     };
-    mutate(id, &project, board_id, None, move |board| match apply_column_clear(board, column_id) {
+    mutate(id, &project, hub, board_id, None, move |board| match apply_column_clear(board, column_id) {
         Ok(()) => MutationOutcome::Changed(board.clone()),
         Err(error) => MutationOutcome::Fail(error),
     })
     .await
 }
 
-async fn column_cards_move(id: u64, args: &[Value]) -> ServerFrame {
+async fn column_cards_move(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -1071,7 +1115,7 @@ async fn column_cards_move(id: u64, args: &[Value]) -> ServerFrame {
     };
     let column_id = input.get("id").and_then(Value::as_str).unwrap_or("").to_string();
     let target_column = input.get("targetColumnId").and_then(Value::as_str).unwrap_or("").to_string();
-    mutate(id, &project, board_id, None, move |board| match apply_column_cards_move(board, &column_id, &target_column) {
+    mutate(id, &project, hub, board_id, None, move |board| match apply_column_cards_move(board, &column_id, &target_column) {
         Ok(None) => MutationOutcome::Unchanged,
         Ok(Some(())) => MutationOutcome::Changed(board.clone()),
         Err(error) => MutationOutcome::Fail(error),
@@ -1079,7 +1123,7 @@ async fn column_cards_move(id: u64, args: &[Value]) -> ServerFrame {
     .await
 }
 
-async fn workflow_set(id: u64, args: &[Value]) -> ServerFrame {
+async fn workflow_set(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -1099,14 +1143,14 @@ async fn workflow_set(id: u64, args: &[Value]) -> ServerFrame {
     if text.trim().is_empty() {
         return fail(id, "Invalid workflow text", json!({"board": null}));
     }
-    mutate(id, &project, board_id, None, move |board| match apply_workflow_set(board, column_id, text) {
+    mutate(id, &project, hub, board_id, None, move |board| match apply_workflow_set(board, column_id, text) {
         Ok(()) => MutationOutcome::Changed(board.clone()),
         Err(error) => MutationOutcome::Fail(error),
     })
     .await
 }
 
-async fn workflow_delete(id: u64, args: &[Value]) -> ServerFrame {
+async fn workflow_delete(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"board": null})),
@@ -1119,14 +1163,14 @@ async fn workflow_delete(id: u64, args: &[Value]) -> ServerFrame {
         Some(column_id) if !column_id.is_empty() => column_id,
         _ => return fail(id, "Invalid column id", json!({"board": null})),
     };
-    mutate(id, &project, board_id, None, move |board| match apply_workflow_delete(board, column_id) {
+    mutate(id, &project, hub, board_id, None, move |board| match apply_workflow_delete(board, column_id) {
         Ok(()) => MutationOutcome::Changed(board.clone()),
         Err(error) => MutationOutcome::Fail(error),
     })
     .await
 }
 
-async fn workflow_export(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
+async fn workflow_export(id: u64, args: &[Value], shell: &ShellSlot, hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, "Invalid request", json!({"path": ""})),
@@ -1135,11 +1179,12 @@ async fn workflow_export(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFr
         Some(board_id) => board_id,
         None => return fail(id, "Invalid request", json!({"path": ""})),
     };
-    let root = match kanban_root(&project).await {
-        Ok(root) => root,
-        Err(error) => return fail(id, &error, json!({"path": ""})),
+    let (mut fs, root) = match board_root(id, &project, hub, json!({"path": ""})).await {
+        Ok(pair) => pair,
+        Err(frame) => return frame,
     };
-    let board = match read_board(&boards_dir(&root), board_id) {
+    let dir = boards_dir(&fs, &root);
+    let board = match read_board(&mut fs, &dir, board_id).await {
         Some(board) => board,
         None => return fail(id, &format!("Board not found: {board_id}"), json!({"path": ""})),
     };
@@ -1163,7 +1208,7 @@ async fn workflow_export(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFr
     }
 }
 
-async fn workflow_import(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
+async fn workflow_import(id: u64, args: &[Value], shell: &ShellSlot, hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, "Invalid request", json!({"board": null})),
@@ -1193,14 +1238,14 @@ async fn workflow_import(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFr
         Ok(sections) => sections,
         Err(error) => return fail(id, &error, json!({"board": null})),
     };
-    mutate(id, &project, board_id, None, move |board| match apply_workflow_import(board, &sections) {
+    mutate(id, &project, hub, board_id, None, move |board| match apply_workflow_import(board, &sections) {
         Ok(()) => MutationOutcome::Changed(board.clone()),
         Err(error) => MutationOutcome::Fail(error),
     })
     .await
 }
 
-async fn attachment_put(id: u64, args: &[Value]) -> ServerFrame {
+async fn attachment_put(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"name": "", "path": ""})),
@@ -1213,17 +1258,17 @@ async fn attachment_put(id: u64, args: &[Value]) -> ServerFrame {
         Some(base64) => base64,
         None => return fail(id, INVALID_REQUEST, json!({"name": "", "path": ""})),
     };
-    let root = match kanban_root(&project).await {
-        Ok(root) => root,
-        Err(error) => return fail(id, &error, json!({"name": "", "path": ""})),
+    let (mut fs, root) = match board_root(id, &project, hub, json!({"name": "", "path": ""})).await {
+        Ok(pair) => pair,
+        Err(frame) => return frame,
     };
-    match put_attachment(std::path::Path::new(&root), name, base64) {
+    match put_attachment(&mut fs, &root, name, base64).await {
         Ok((name, path)) => body(id, json!({"ok": true, "error": null, "name": name, "path": path})),
         Err(error) => fail(id, &error, json!({"name": "", "path": ""})),
     }
 }
 
-async fn attachment_get(id: u64, args: &[Value]) -> ServerFrame {
+async fn attachment_get(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
     let project = match project_of(args) {
         Some(project) => project,
         None => return fail(id, INVALID_REQUEST, json!({"dataUrl": ""})),
@@ -1235,11 +1280,11 @@ async fn attachment_get(id: u64, args: &[Value]) -> ServerFrame {
     if !is_valid_image_path(path) {
         return fail(id, "Invalid attachment path", json!({"dataUrl": ""}));
     }
-    let root = match kanban_root(&project).await {
-        Ok(root) => root,
-        Err(error) => return fail(id, &error, json!({"dataUrl": ""})),
+    let (mut fs, root) = match board_root(id, &project, hub, json!({"dataUrl": ""})).await {
+        Ok(pair) => pair,
+        Err(frame) => return frame,
     };
-    match get_attachment(std::path::Path::new(&root), path) {
+    match get_attachment(&mut fs, &root, path).await {
         Ok(data_url) => body(id, json!({"ok": true, "error": null, "dataUrl": data_url})),
         Err(error) => fail(id, &error, json!({"dataUrl": ""})),
     }

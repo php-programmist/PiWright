@@ -166,6 +166,13 @@ impl ProjectFs {
         }
     }
 
+    pub async fn modified(&mut self, path: &str) -> Option<std::time::SystemTime> {
+        match self {
+            ProjectFs::Host => std::fs::metadata(path).ok()?.modified().ok(),
+            ProjectFs::Ssh(fs) => fs.metadata(path).await.ok().map(|meta| meta.mtime),
+        }
+    }
+
     pub async fn create_exclusive(&mut self, path: &str, data: &[u8]) -> bool {
         match self {
             ProjectFs::Host => {
@@ -423,6 +430,7 @@ mod tests {
         let mut fs = ssh_fs();
         fs.write("/srv/a.txt", b"hello").await.unwrap();
         assert_eq!(fs.read_text("/srv/a.txt").await.unwrap(), "hello");
+        assert!(fs.modified("/srv/a.txt").await.is_some());
 
         fs.mkdir_p("/srv/sub/deep").await.unwrap();
         assert!(fs.exists("/srv/sub/deep").await);
@@ -460,6 +468,7 @@ mod tests {
         let file = fs.join(&base, "a.txt");
         fs.write(&file, b"hello").await.unwrap();
         assert_eq!(fs.read_text(&file).await.unwrap(), "hello");
+        assert!(fs.modified(&file).await.is_some());
 
         let dir = fs.join(&base, "sub/deep");
         fs.mkdir_p(&dir).await.unwrap();

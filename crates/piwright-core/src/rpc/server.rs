@@ -440,7 +440,7 @@ async fn invoke_frame(
         return crate::gitlab::invoke(&frame, shell.clone()).await;
     }
     if frame.channel.starts_with("kanban:") {
-        return crate::kanban::invoke(&frame, shell.clone()).await;
+        return crate::kanban::invoke(&frame, shell.clone(), &files).await;
     }
     if frame.channel.starts_with("mcp:") || frame.channel.starts_with("skills:") {
         return crate::mcp::invoke(&frame, shell.clone(), &files).await;

@@ -20,7 +20,6 @@ use crate::win_spawn::hide_console;
 pub const GIT_TIMEOUT: Duration = Duration::from_secs(30);
 pub const LONG_TIMEOUT: Duration = Duration::from_secs(120);
 pub const BINARY_PLACEHOLDER: &str = "(binary file)";
-pub const SSH_ERROR: &str = "SSH git is not ported";
 pub const INVALID_REQUEST: &str = "Invalid request";
 pub const INVALID_PROJECT: &str = "Invalid project";
 pub const INVALID_REPO: &str = "Invalid repository";

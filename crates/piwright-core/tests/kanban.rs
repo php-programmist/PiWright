@@ -1,7 +1,12 @@
 use futures_util::{SinkExt, StreamExt};
+use piwright_core::files::{RemoteBoxFuture, RemoteEntry, RemoteFactory, RemoteFs, RemoteMeta};
+use piwright_core::git::exec::{set_ssh_exec_override, ExecResult, SshExecRequest};
 use piwright_core::RpcServer;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
@@ -416,7 +421,7 @@ async fn ssh_project_rejected() {
     next_frame(&mut socket).await;
     let boards = invoke(&mut socket, 1, "kanban:boards", json!([{ "kind": "ssh", "dir": "/srv" }])).await;
     assert_eq!(boards["ok"], json!(false));
-    assert_eq!(boards["error"], json!("SSH git is not ported"));
+    assert_eq!(boards["error"], json!("SSH server is not set"));
     assert!(boards["boards"].is_array());
     drop_server(server).await;
     std::fs::remove_dir_all(&dir).ok();
@@ -855,4 +860,251 @@ async fn blocks_foreign_blocked_by_parses() {
 
     drop_server(server).await;
     std::fs::remove_dir_all(&dir).ok();
+}
+
+struct MemNode {
+    bytes: Option<Vec<u8>>,
+    is_dir: bool,
+    mtime: SystemTime,
+}
+
+struct MemFs {
+    tree: Arc<Mutex<HashMap<String, MemNode>>>,
+}
+
+fn mem_tree() -> Arc<Mutex<HashMap<String, MemNode>>> {
+    let mut nodes = HashMap::new();
+    nodes.insert(
+        "/srv".to_string(),
+        MemNode { bytes: None, is_dir: true, mtime: SystemTime::now() },
+    );
+    Arc::new(Mutex::new(nodes))
+}
+
+fn mem_opener(tree: Arc<Mutex<HashMap<String, MemNode>>>) -> RemoteFactory {
+    Arc::new(move |_server_id: String| -> RemoteBoxFuture<'static, Box<dyn RemoteFs>> {
+        let tree = Arc::clone(&tree);
+        Box::pin(async move { Ok(Box::new(MemFs { tree }) as Box<dyn RemoteFs>) })
+    })
+}
+
+fn parent_of(path: &str) -> Option<String> {
+    let trimmed = path.trim_end_matches('/');
+    let index = trimmed.rfind('/')?;
+    if index == 0 {
+        Some("/".to_string())
+    } else {
+        Some(trimmed[..index].to_string())
+    }
+}
+
+fn ensure_dir(nodes: &mut HashMap<String, MemNode>, path: &str) {
+    let mut current = String::new();
+    for segment in path.split('/') {
+        if segment.is_empty() {
+            continue;
+        }
+        current.push('/');
+        current.push_str(segment);
+        nodes.entry(current.clone()).or_insert_with(|| MemNode {
+            bytes: None,
+            is_dir: true,
+            mtime: SystemTime::now(),
+        });
+    }
+}
+
+impl RemoteFs for MemFs {
+    fn metadata<'a>(&'a mut self, path: &'a str) -> RemoteBoxFuture<'a, RemoteMeta> {
+        let tree = Arc::clone(&self.tree);
+        let path = path.to_string();
+        Box::pin(async move {
+            let nodes = tree.lock().expect("tree");
+            let node = nodes.get(&path).ok_or_else(|| format!("no such file: {path}"))?;
+            Ok(RemoteMeta {
+                is_dir: node.is_dir,
+                len: node.bytes.as_ref().map(|bytes| bytes.len() as u64).unwrap_or(0),
+                mtime: node.mtime,
+            })
+        })
+    }
+
+    fn list<'a>(&'a mut self, path: &'a str) -> RemoteBoxFuture<'a, Vec<RemoteEntry>> {
+        let tree = Arc::clone(&self.tree);
+        let path = path.to_string();
+        Box::pin(async move {
+            let nodes = tree.lock().expect("tree");
+            let node = nodes.get(&path).ok_or_else(|| format!("no such file: {path}"))?;
+            if !node.is_dir {
+                return Err(format!("not a directory: {path}"));
+            }
+            let prefix = if path.ends_with('/') { path.clone() } else { format!("{path}/") };
+            let mut items = Vec::new();
+            for (key, node) in nodes.iter() {
+                if let Some(name) = key.strip_prefix(&prefix) {
+                    if name.is_empty() || name.contains('/') {
+                        continue;
+                    }
+                    items.push(RemoteEntry {
+                        name: name.to_string(),
+                        is_dir: node.is_dir,
+                        len: node.bytes.as_ref().map(|bytes| bytes.len() as u64).unwrap_or(0),
+                    });
+                }
+            }
+            Ok(items)
+        })
+    }
+
+    fn read<'a>(&'a mut self, path: &'a str) -> RemoteBoxFuture<'a, Vec<u8>> {
+        let tree = Arc::clone(&self.tree);
+        let path = path.to_string();
+        Box::pin(async move {
+            let nodes = tree.lock().expect("tree");
+            let node = nodes.get(&path).ok_or_else(|| format!("no such file: {path}"))?;
+            match &node.bytes {
+                Some(bytes) => Ok(bytes.clone()),
+                None => Err(format!("is a directory: {path}")),
+            }
+        })
+    }
+
+    fn write<'a>(&'a mut self, path: &'a str, bytes: &'a [u8]) -> RemoteBoxFuture<'a, ()> {
+        let tree = Arc::clone(&self.tree);
+        let path = path.to_string();
+        let bytes = bytes.to_vec();
+        Box::pin(async move {
+            let mut nodes = tree.lock().expect("tree");
+            if let Some(parent) = parent_of(&path) {
+                ensure_dir(&mut nodes, &parent);
+            }
+            nodes.insert(path, MemNode { bytes: Some(bytes), is_dir: false, mtime: SystemTime::now() });
+            Ok(())
+        })
+    }
+
+    fn mkdir_p<'a>(&'a mut self, path: &'a str) -> RemoteBoxFuture<'a, ()> {
+        let tree = Arc::clone(&self.tree);
+        let path = path.to_string();
+        Box::pin(async move {
+            let mut nodes = tree.lock().expect("tree");
+            ensure_dir(&mut nodes, &path);
+            Ok(())
+        })
+    }
+
+    fn rename<'a>(&'a mut self, from: &'a str, to: &'a str) -> RemoteBoxFuture<'a, ()> {
+        let tree = Arc::clone(&self.tree);
+        let from = from.to_string();
+        let to = to.to_string();
+        Box::pin(async move {
+            let mut nodes = tree.lock().expect("tree");
+            let node = nodes.remove(&from).ok_or_else(|| format!("no such file: {from}"))?;
+            if let Some(parent) = parent_of(&to) {
+                ensure_dir(&mut nodes, &parent);
+            }
+            nodes.insert(to, MemNode { mtime: SystemTime::now(), ..node });
+            Ok(())
+        })
+    }
+
+    fn remove<'a>(&'a mut self, path: &'a str) -> RemoteBoxFuture<'a, ()> {
+        let tree = Arc::clone(&self.tree);
+        let path = path.to_string();
+        Box::pin(async move {
+            let mut nodes = tree.lock().expect("tree");
+            let node = nodes.get(&path).ok_or_else(|| format!("no such file: {path}"))?;
+            if node.is_dir {
+                let prefix = if path.ends_with('/') { path.clone() } else { format!("{path}/") };
+                nodes.retain(|key, _| !key.starts_with(&prefix));
+            }
+            nodes.remove(&path);
+            Ok(())
+        })
+    }
+
+    fn create_exclusive<'a>(&'a mut self, path: &'a str, bytes: &'a [u8]) -> RemoteBoxFuture<'a, bool> {
+        let tree = Arc::clone(&self.tree);
+        let path = path.to_string();
+        let bytes = bytes.to_vec();
+        Box::pin(async move {
+            let mut nodes = tree.lock().expect("tree");
+            if nodes.contains_key(&path) {
+                return Ok(false);
+            }
+            if let Some(parent) = parent_of(&path) {
+                ensure_dir(&mut nodes, &parent);
+            }
+            nodes.insert(path, MemNode { bytes: Some(bytes), is_dir: false, mtime: SystemTime::now() });
+            Ok(true)
+        })
+    }
+}
+
+static HOOK_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test]
+async fn ssh_board_roundtrip_over_sftp() {
+    let _guard = HOOK_LOCK.lock().await;
+    let tree = mem_tree();
+    let server = RpcServer::start().expect("start");
+    server.set_files_remote_opener(mem_opener(tree.clone()));
+    set_ssh_exec_override(Some(Arc::new(|request: SshExecRequest| {
+        Box::pin(async move {
+            let common = request.argv.iter().any(|arg| arg == "--git-common-dir");
+            ExecResult {
+                code: 0,
+                stdout: if common { "/srv/repo/.git\n".to_string() } else { String::new() },
+                stderr: String::new(),
+            }
+        })
+    })));
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let project = json!({ "kind": "ssh", "dir": "/srv/repo", "serverId": "s1" });
+
+    let created = invoke(&mut socket, 1, "kanban:board-create", json!([project, "Remote"])).await;
+    assert_eq!(created["ok"], json!(true), "{created}");
+    let board_id = created["board"]["id"].as_str().expect("id").to_string();
+    let todo_id = created["board"]["columns"][1]["id"].as_str().expect("todo").to_string();
+    let board_path = format!("/srv/repo/.piwright/kanban/{board_id}.json");
+    assert!(tree.lock().expect("tree").contains_key(&board_path), "board file must live on remote");
+
+    let listed = invoke(&mut socket, 2, "kanban:boards", json!([project])).await;
+    let boards = listed["boards"].as_array().expect("boards");
+    assert_eq!(boards.len(), 1);
+    assert_eq!(boards[0]["name"], json!("Remote"));
+
+    let card = invoke(
+        &mut socket,
+        3,
+        "kanban:card-create",
+        json!([project, board_id, { "title": "remote card", "columnId": todo_id }]),
+    )
+    .await;
+    assert_eq!(card["ok"], json!(true), "{card}");
+    let card_id = card["board"]["cards"][0]["id"].as_str().expect("card").to_string();
+
+    let fetched = invoke(&mut socket, 4, "kanban:board-get", json!([project, board_id])).await;
+    assert_eq!(fetched["ok"], json!(true));
+    assert_eq!(fetched["board"]["cards"][0]["id"], json!(card_id));
+    assert_eq!(fetched["board"]["cards"][0]["title"], json!("remote card"));
+
+    use base64::Engine;
+    let png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    let encoded = base64::engine::general_purpose::STANDARD.encode(png);
+    let put = invoke(&mut socket, 5, "kanban:attachment-put", json!([project, "shot.png", encoded])).await;
+    assert_eq!(put["ok"], json!(true), "{put}");
+    let name = put["name"].as_str().expect("name");
+    assert!(
+        tree.lock().expect("tree").contains_key(&format!("/srv/repo/.piwright/kanban/attachments/{name}")),
+        "attachment must live on remote"
+    );
+
+    let deleted = invoke(&mut socket, 6, "kanban:board-delete", json!([project, board_id])).await;
+    assert_eq!(deleted, json!({ "ok": true, "error": null }));
+    assert!(!tree.lock().expect("tree").contains_key(&board_path));
+
+    drop_server(server).await;
+    set_ssh_exec_override(None);
 }

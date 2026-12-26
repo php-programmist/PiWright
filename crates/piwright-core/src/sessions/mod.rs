@@ -1015,8 +1015,9 @@ impl SessionHub {
             if let Some(session_id) = session_id {
                 if !session_id.is_empty() {
                     if let Some(project) = project_of(std::slice::from_ref(&entry.project)) {
+                        let files = Arc::clone(&self.files);
                         tokio::spawn(async move {
-                            crate::kanban::record_qa(&project, &session_id, qa_pairs).await;
+                            crate::kanban::record_qa(&project, &session_id, qa_pairs, &files).await;
                         });
                     }
                 }
