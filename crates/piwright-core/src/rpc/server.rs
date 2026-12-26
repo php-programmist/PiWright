@@ -1112,6 +1112,8 @@ async fn toggle_session_frame(frame: &ClientFrame, hub: &Arc<SessionHub>, telegr
 const CHOOSE_DIR_CHANNEL: &str = "sessions:choose-dir";
 const SOUNDS_CHOOSE_CHANNEL: &str = "sounds:choose";
 const SOUNDS_READ_CHANNEL: &str = "sounds:read";
+const SOUNDS_UPLOAD_CHANNEL: &str = "sounds:upload";
+const MAX_SOUND_BYTES: usize = 2 * 1024 * 1024;
 const OPEN_EXTERNAL_CHANNEL: &str = "shell:open-external";
 const PROJECTS_REVEAL_CHANNEL: &str = "projects:reveal";
 const PROJECTS_TRUST_STATUS_CHANNEL: &str = "projects:trust-status";
@@ -1161,6 +1163,7 @@ fn reply(frame: &ClientFrame, shell: &ShellSlot, files: &FileHub, remote: &Remot
         SETTINGS_GET_CHANNEL => value_result(frame.id, settings::get()),
         SETTINGS_SET_CHANNEL => settings_set(frame.id, &frame.args, remote),
         SOUNDS_READ_CHANNEL => sounds_read(frame.id, &frame.args),
+        SOUNDS_UPLOAD_CHANNEL => sounds_upload(frame.id, &frame.args),
         "attachments:put" => crate::attachments::put(frame.id, &frame.args),
         "attachments:choose" => crate::attachments::choose(frame.id, &frame.args, shell_host(shell)),
         "remote:status" => value_result(frame.id, remote.status_value()),
@@ -1268,17 +1271,23 @@ fn choose_dir(id: u64, args: &[Value], shell: &ShellSlot) -> ServerFrame {
     }
 }
 
+fn sound_mime(path: &std::path::Path) -> Option<&'static str> {
+    match path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase).as_deref() {
+        Some("wav") => Some("audio/wav"),
+        Some("aif") | Some("aiff") => Some("audio/aiff"),
+        Some("au") => Some("audio/basic"),
+        _ => None,
+    }
+}
+
 fn sounds_read(id: u64, args: &[Value]) -> ServerFrame {
     let empty = json!({ "ok": false, "error": "unsupported sound", "mime": "", "base64": "" });
     let Some(path) = args.first().and_then(Value::as_str) else {
         return value_result(id, empty);
     };
     let path = std::path::Path::new(path);
-    let mime = match path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase).as_deref() {
-        Some("wav") => "audio/wav",
-        Some("aif") | Some("aiff") => "audio/aiff",
-        Some("au") => "audio/basic",
-        _ => return value_result(id, empty),
+    let Some(mime) = sound_mime(path) else {
+        return value_result(id, empty);
     };
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
@@ -1286,11 +1295,48 @@ fn sounds_read(id: u64, args: &[Value]) -> ServerFrame {
             return value_result(id, json!({ "ok": false, "error": error.to_string(), "mime": "", "base64": "" }));
         }
     };
-    if bytes.len() > 2 * 1024 * 1024 {
+    if bytes.len() > MAX_SOUND_BYTES {
         return value_result(id, json!({ "ok": false, "error": "sound file is too large", "mime": "", "base64": "" }));
     }
     let base64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
     value_result(id, json!({ "ok": true, "error": null, "mime": mime, "base64": base64 }))
+}
+
+fn sounds_upload(id: u64, args: &[Value]) -> ServerFrame {
+    let failed = |error: &str| json!({ "ok": false, "error": error, "path": "" });
+    let (Some(name), Some(base64)) = (
+        args.first().and_then(Value::as_str),
+        args.get(1).and_then(Value::as_str),
+    ) else {
+        return value_result(id, failed("Invalid request"));
+    };
+    let base_name = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let safe_name: String = base_name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' })
+        .collect();
+    if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
+        return value_result(id, failed("Invalid file name"));
+    }
+    if sound_mime(std::path::Path::new(&safe_name)).is_none() {
+        return value_result(id, failed("Only wav / aif / aiff / au are supported"));
+    }
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, base64).unwrap_or_default();
+    if bytes.is_empty() {
+        return value_result(id, failed("Empty file"));
+    }
+    if bytes.len() > MAX_SOUND_BYTES {
+        return value_result(id, failed("Sound file is too large"));
+    }
+    let dir = user_data_dir().join("sounds");
+    if let Err(error) = std::fs::create_dir_all(&dir) {
+        return value_result(id, json!({ "ok": false, "error": error.to_string(), "path": "" }));
+    }
+    let target = dir.join(&safe_name);
+    match std::fs::write(&target, bytes) {
+        Ok(()) => value_result(id, json!({ "ok": true, "error": null, "path": target.to_string_lossy() })),
+        Err(error) => value_result(id, json!({ "ok": false, "error": error.to_string(), "path": "" })),
+    }
 }
 
 fn sounds_choose(id: u64, shell: &ShellSlot) -> ServerFrame {

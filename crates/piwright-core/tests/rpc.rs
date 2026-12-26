@@ -286,6 +286,37 @@ async fn sounds_choose_reports_path_or_cancel() {
     drop_server(server).await;
 }
 
+#[tokio::test]
+async fn sounds_upload_writes_file_into_user_data_sounds() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("sounds-upload");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    send_invoke_args(&mut socket, 1, "sounds:upload", json!(["../beep one.wav", "UklGRg=="])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["value"]["ok"], true);
+    assert_eq!(result["value"]["error"], Value::Null);
+    let expected = dir.join("sounds").join("beep_one.wav");
+    assert_eq!(result["value"]["path"], json!(expected.to_string_lossy()));
+    assert_eq!(std::fs::read(&expected).expect("sound file"), b"RIFF");
+    send_invoke_args(&mut socket, 2, "sounds:upload", json!(["note.txt", "UklGRg=="])).await;
+    let rejected = next_frame(&mut socket).await;
+    assert_eq!(rejected["value"]["ok"], false);
+    assert_eq!(rejected["value"]["error"], "Only wav / aif / aiff / au are supported");
+    send_invoke_args(&mut socket, 3, "sounds:upload", json!(["beep.wav", ""])).await;
+    let empty = next_frame(&mut socket).await;
+    assert_eq!(empty["value"]["error"], "Empty file");
+    send_invoke_args(&mut socket, 4, "sounds:upload", json!([7, "UklGRg=="])).await;
+    let invalid = next_frame(&mut socket).await;
+    assert_eq!(invalid["value"]["error"], "Invalid request");
+    common::restore_user_data();
+    std::fs::remove_dir_all(&dir).ok();
+    drop_server(server).await;
+}
+
 #[test]
 fn run_save_dialog_reports_path_cancel_and_error() {
     let shell = FakeShell::new();
