@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -352,18 +352,171 @@ fn bind_error(error: &std::io::Error) -> String {
     }
 }
 
-fn lan_addresses() -> Vec<String> {
-    let socket = match std::net::UdpSocket::bind("0.0.0.0:0") {
-        Ok(socket) => socket,
-        Err(_) => return Vec::new(),
+fn is_virtual_adapter_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    [
+        "vethernet",
+        "wsl",
+        "hyper-v",
+        "vmware",
+        "virtualbox",
+        "vbox",
+        "docker",
+        "veth",
+        "br-",
+        "tap",
+        "tun",
+        "utun",
+        "tailscale",
+        "zerotier",
+        "bluetooth",
+        "loopback",
+        "npcap",
+        "virtual",
+    ]
+    .iter()
+    .any(|token| lower.contains(token))
+}
+
+fn address_rank(address: &str) -> u8 {
+    if address.starts_with("192.168.") {
+        0
+    } else if address.starts_with("10.") {
+        1
+    } else if address.starts_with("172.") {
+        2
+    } else {
+        3
+    }
+}
+
+fn pick_lan_address(candidates: &[(String, String)]) -> Option<String> {
+    let real: Vec<&(String, String)> = candidates
+        .iter()
+        .filter(|(name, _)| !is_virtual_adapter_name(name))
+        .collect();
+    let pool = if real.is_empty() {
+        candidates.iter().collect()
+    } else {
+        real
     };
-    if socket.connect("8.8.8.8:80").is_err() {
-        return Vec::new();
+    pool.into_iter()
+        .min_by_key(|(_, address)| address_rank(address))
+        .map(|(_, address)| address.clone())
+}
+
+fn order_lan_addresses(candidates: &[(String, String)]) -> Vec<String> {
+    let all: Vec<String> = candidates
+        .iter()
+        .map(|(_, address)| address.clone())
+        .collect();
+    match pick_lan_address(candidates) {
+        Some(best) => {
+            let mut ordered = vec![best.clone()];
+            ordered.extend(all.into_iter().filter(|address| *address != best));
+            ordered
+        }
+        None => all,
     }
-    match socket.local_addr() {
-        Ok(addr) if !addr.ip().is_loopback() => vec![addr.ip().to_string()],
-        _ => Vec::new(),
+}
+
+#[cfg(unix)]
+fn lan_candidates() -> Vec<(String, String)> {
+    let mut result = Vec::new();
+    let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut head) } != 0 {
+        return result;
     }
+    let mut entry = head;
+    while !entry.is_null() {
+        let ifa = unsafe { &*entry };
+        if !ifa.ifa_addr.is_null()
+            && unsafe { (*ifa.ifa_addr).sa_family } as i32 == libc::AF_INET
+        {
+            let sin = ifa.ifa_addr as *const libc::sockaddr_in;
+            let ip = Ipv4Addr::from(unsafe { (*sin).sin_addr.s_addr }.to_ne_bytes());
+            if !ip.is_loopback() {
+                let name = unsafe { std::ffi::CStr::from_ptr(ifa.ifa_name) }
+                    .to_string_lossy()
+                    .into_owned();
+                result.push((name, ip.to_string()));
+            }
+        }
+        entry = ifa.ifa_next;
+    }
+    unsafe { libc::freeifaddrs(head) };
+    result
+}
+
+#[cfg(windows)]
+fn wide_to_string(value: *const u16) -> String {
+    if value.is_null() {
+        return String::new();
+    }
+    let mut len = 0;
+    while unsafe { *value.add(len) } != 0 {
+        len += 1;
+    }
+    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(value, len) })
+}
+
+#[cfg(windows)]
+fn lan_candidates() -> Vec<(String, String)> {
+    use windows_sys::Win32::Foundation::ERROR_BUFFER_OVERFLOW;
+    use windows_sys::Win32::NetworkManagement::IpHelper::{
+        GetAdaptersAddresses, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST,
+        IP_ADAPTER_ADDRESSES_LH,
+    };
+    use windows_sys::Win32::Networking::WinSock::{SOCKADDR_IN, AF_INET};
+
+    let mut result = Vec::new();
+    let mut size: u32 = 16 * 1024;
+    let mut buffer: Vec<u64> = Vec::new();
+    let mut attempts = 0;
+    loop {
+        buffer.clear();
+        buffer.resize(size as usize / 8 + 1, 0);
+        let status = unsafe {
+            GetAdaptersAddresses(
+                AF_INET as u32,
+                GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+                std::ptr::null(),
+                buffer.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                &mut size,
+            )
+        };
+        if status == 0 {
+            break;
+        }
+        attempts += 1;
+        if status != ERROR_BUFFER_OVERFLOW || attempts >= 3 {
+            return result;
+        }
+    }
+    let mut adapter = buffer.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+    while !adapter.is_null() {
+        let entry = unsafe { &*adapter };
+        let name = wide_to_string(entry.FriendlyName);
+        let mut unicast = entry.FirstUnicastAddress;
+        while !unicast.is_null() {
+            let address = unsafe { &*unicast };
+            let sockaddr = address.Address.lpSockaddr;
+            if !sockaddr.is_null() && unsafe { (*sockaddr).sa_family } == AF_INET {
+                let sin = sockaddr as *const SOCKADDR_IN;
+                let ip = Ipv4Addr::from(unsafe { (*sin).sin_addr.S_un.S_addr }.to_ne_bytes());
+                if !ip.is_loopback() {
+                    result.push((name.clone(), ip.to_string()));
+                }
+            }
+            unicast = unsafe { (*unicast).Next };
+        }
+        adapter = unsafe { (*adapter).Next };
+    }
+    result
+}
+
+fn lan_addresses() -> Vec<String> {
+    order_lan_addresses(&lan_candidates())
 }
 
 async fn handle_conn(
@@ -917,7 +1070,10 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
 
 #[cfg(test)]
 mod tests {
-    use super::{header, next_backoff, parse_request, ui_root_from};
+    use super::{
+        header, is_virtual_adapter_name, lan_addresses, next_backoff, order_lan_addresses, parse_request,
+        pick_lan_address, ui_root_from,
+    };
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -1049,6 +1205,60 @@ mod tests {
     fn parse_request_rejects_garbage() {
         assert!(parse_request("").is_none());
         assert!(parse_request("nonsense").is_none());
+    }
+
+    fn candidates(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(name, address)| (name.to_string(), address.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn virtual_adapter_names_are_skipped_for_the_phone() {
+        for name in ["docker0", "veth1a2b", "br-9f", "tun0", "tailscale0", "vEthernet (WSL)"] {
+            assert!(is_virtual_adapter_name(name), "{name}");
+        }
+        for name in ["eth0", "wlan0", "en0", "enp3s0"] {
+            assert!(!is_virtual_adapter_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn pick_lan_address_prefers_a_real_adapter_over_a_virtual_one() {
+        let list = candidates(&[("docker0", "192.168.1.5"), ("eth0", "10.0.0.7")]);
+        assert_eq!(pick_lan_address(&list), Some("10.0.0.7".to_string()));
+    }
+
+    #[test]
+    fn pick_lan_address_ranks_private_prefixes() {
+        let list = candidates(&[("eth0", "172.16.0.2"), ("wlan0", "192.168.1.9")]);
+        assert_eq!(pick_lan_address(&list), Some("192.168.1.9".to_string()));
+        let list = candidates(&[("eth0", "10.1.2.3"), ("wlan0", "172.20.0.4")]);
+        assert_eq!(pick_lan_address(&list), Some("10.1.2.3".to_string()));
+        assert_eq!(pick_lan_address(&[]), None);
+        let list = candidates(&[("docker0", "172.17.0.1"), ("tun0", "10.8.0.2")]);
+        assert_eq!(pick_lan_address(&list), Some("10.8.0.2".to_string()));
+    }
+
+    #[test]
+    fn order_lan_addresses_puts_the_best_first_and_keeps_the_rest() {
+        let list = candidates(&[
+            ("docker0", "172.17.0.1"),
+            ("eth0", "192.168.1.9"),
+            ("tun0", "10.8.0.2"),
+        ]);
+        assert_eq!(
+            order_lan_addresses(&list),
+            ["192.168.1.9", "172.17.0.1", "10.8.0.2"]
+        );
+    }
+
+    #[test]
+    fn lan_addresses_never_reports_loopback() {
+        assert!(lan_addresses()
+            .iter()
+            .all(|address| !address.starts_with("127.")));
     }
 
     #[test]

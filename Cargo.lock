@@ -3768,6 +3768,7 @@ dependencies = [
  "fancy-regex",
  "futures-util",
  "getrandom 0.4.4",
+ "libc",
  "log",
  "mysql_async",
  "notify",
