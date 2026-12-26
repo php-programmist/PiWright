@@ -6,6 +6,7 @@ import { useKanbanThemeStore } from '../../stores/kanban-theme'
 import { useSessionsStore } from '../../stores/sessions'
 import { useErrorToastsStore } from '../../stores/error-toasts'
 import { useT } from '../../lib/i18n'
+import { useEscape } from '../../lib/escape'
 import { previewSound } from '../../lib/sounds'
 import { isWindows } from '../../lib/platform'
 import { canReveal } from '../../api/web'
@@ -49,13 +50,7 @@ export function SettingsView(): React.JSX.Element {
   const closeSettings = useSessionsStore((s) => s.closeSettings)
   const t = useT()
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') closeSettings()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [closeSettings])
+  useEscape(closeSettings)
 
   return (
     <div

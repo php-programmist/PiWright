@@ -7,6 +7,7 @@ import { useSessionsStore } from '../../stores/sessions'
 import { useCenterProject } from '../../stores/tabs'
 import { persistPanel } from '../../stores/panels-prefs'
 import { useT } from '../../lib/i18n'
+import { useEscape } from '../../lib/escape'
 import { attach, detach, fit } from './term-registry'
 import type { SshServerEntry, TerminalProfileId } from '../../../../shared/ipc-contracts'
 
@@ -64,16 +65,11 @@ export function TerminalPanel(): React.JSX.Element {
     const onDown = (e: MouseEvent): void => {
       if (profileMenuRef.current !== null && !profileMenuRef.current.contains(e.target as Node)) setProfileMenu(null)
     }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setProfileMenu(null)
-    }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
+    return () => document.removeEventListener('mousedown', onDown)
   }, [profileMenu])
+
+  useEscape(() => setProfileMenu(null), profileMenu !== null)
 
   const startRename = (id: string, current: string): void => {
     setRenamingId(id)
@@ -150,7 +146,10 @@ export function TerminalPanel(): React.JSX.Element {
                   onClick={(e) => e.stopPropagation()}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') submitRename()
-                    if (e.key === 'Escape') setRenamingId(null)
+                    if (e.key === 'Escape') {
+                      e.stopPropagation()
+                      setRenamingId(null)
+                    }
                   }}
                   onChange={(e) => setRenameText(e.target.value)}
                   onBlur={submitRename}

@@ -12,6 +12,7 @@ import { toHostAbsolute } from '../../../../shared/file-paths'
 import { persistPanel } from '../../stores/panels-prefs'
 import { confirmDialog } from '../../components/ConfirmDialog'
 import { useT } from '../../lib/i18n'
+import { useEscape } from '../../lib/escape'
 import { isWindows } from '../../lib/platform'
 import { canReveal } from '../../api/web'
 import { injectIntoPrompt } from '../../lib/prompt-inject'
@@ -213,19 +214,16 @@ export function FilesPanel(): React.JSX.Element {
     useGitStore.getState().setProject(project)
   }, [project])
 
+  useEscape(() => setMenu(null), menu !== null)
+
   useEffect(() => {
     if (menu === null) return
     const onDown = (e: MouseEvent): void => {
       if (menuRef.current !== null && !menuRef.current.contains(e.target as Node)) setMenu(null)
     }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setMenu(null)
-    }
     window.addEventListener('mousedown', onDown)
-    window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('mousedown', onDown)
-      window.removeEventListener('keydown', onKey)
     }
   }, [menu])
 
@@ -473,7 +471,10 @@ export function FilesPanel(): React.JSX.Element {
               onChange={(e) => setDialog({ ...dialog, value: e.target.value })}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') void submitDialog()
-                if (e.key === 'Escape') setDialog(null)
+                if (e.key === 'Escape') {
+                  e.stopPropagation()
+                  setDialog(null)
+                }
               }}
               onFocus={(e) => e.target.select()}
             />

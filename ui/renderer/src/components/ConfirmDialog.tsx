@@ -2,6 +2,7 @@
 import { useEffect, useRef } from 'react'
 import { useConfirmStore } from '../lib/confirm'
 import { useT } from '../lib/i18n'
+import { useEscape } from '../lib/escape'
 
 export { confirmDialog, useConfirmStore } from '../lib/confirm'
 export type { ConfirmOptions } from '../lib/confirm'
@@ -16,12 +17,13 @@ export function ConfirmDialogHost(): React.JSX.Element | null {
     if (pending === null) return
     confirmRef.current?.focus()
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') answer(false)
       if (e.key === 'Enter') answer(true)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [pending, answer])
+
+  useEscape(() => answer(false), pending !== null)
 
   if (pending === null) return null
 

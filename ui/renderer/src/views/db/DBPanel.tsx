@@ -8,6 +8,7 @@ import { dbTablesKey, ensureTables, useDbStore } from '../../stores/db'
 import { persistPanel } from '../../stores/panels-prefs'
 import { useSessionsStore } from '../../stores/sessions'
 import { useT } from '../../lib/i18n'
+import { useEscape } from '../../lib/escape'
 import type { DbConnectionEntry } from '../../../../shared/ipc-contracts'
 
 const CHEVRON_CLOSED = '▸'
@@ -245,16 +246,11 @@ export function DBPanel(): React.JSX.Element {
     const onDown = (e: MouseEvent): void => {
       if (menuRef.current !== null && !menuRef.current.contains(e.target as Node)) setMenu(null)
     }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setMenu(null)
-    }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
+    return () => document.removeEventListener('mousedown', onDown)
   }, [menu])
+
+  useEscape(() => setMenu(null), menu !== null)
 
   const openEditor = (connection: DbConnectionEntry): void => {
     setMenu(null)

@@ -1,10 +1,11 @@
 /** Модальное окно статистики токенов (File → Statistics): столбчатая диаграмма in/out/cached
  *  read по всем проектам, окно (сутки/месяц/год/произвольный месяц), фильтры по проекту и
  *  модели, выбор показателей. Диаграмма — рукописный SVG (графических библиотек в проекте нет). */
-import { useEffect, useMemo } from 'react'
+import { useMemo } from 'react'
 import { useStatsStore } from '../../stores/stats'
 import { useSessionsStore } from '../../stores/sessions'
 import { useT } from '../../lib/i18n'
+import { useEscape } from '../../lib/escape'
 import type { StatsGranularity, StatsPoint } from '../../../../shared/ipc-contracts'
 
 const W = 760
@@ -53,13 +54,7 @@ export function StatsView(): React.JSX.Element {
   const stacked = useStatsStore((s) => s.stacked)
   const setStacked = useStatsStore((s) => s.setStacked)
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') close()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [close])
+  useEscape(close)
 
   const locale = language === 'ru' ? 'ru-RU' : 'en-US'
   const monthNames = useMemo(

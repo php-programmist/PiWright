@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useT } from '../lib/i18n'
+import { useEscape } from '../lib/escape'
 import { percentColor } from '../../../shared/agent-events'
 import type { ContextBreakdownData } from '../../../shared/ipc-contracts'
 
@@ -22,16 +23,13 @@ export function ContextBreakdownControl({ hostId, percent, title }: Props) {
     const onDown = (e: MouseEvent): void => {
       if (rootRef.current !== null && !rootRef.current.contains(e.target as Node)) setOpen(false)
     }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setOpen(false)
-    }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
     }
   }, [open])
+
+  useEscape(() => setOpen(false), open)
 
   // Поповер шириной 300px якорится правым краем к кнопке; у левого края экрана
   // (свернутая боковая панель) он вылезает за вьюпорт — сдвигаем его обратно.

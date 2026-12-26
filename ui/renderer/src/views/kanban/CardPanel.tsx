@@ -14,6 +14,7 @@ import { Lightbox } from '../../components/Lightbox'
 import { RichText, SessionChip } from '../../components/LinkChips'
 import { TokenField } from '../../components/TokenField'
 import { isPhone } from '../../api/web'
+import { useEscape } from '../../lib/escape'
 
 /** dataUrl превью по пути вложения — кэш на модуль, чтобы не перечитывать файл. */
 const thumbCache = new Map<string, string>()
@@ -180,18 +181,13 @@ export function CardPanel({
     setLightbox(src)
   }
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape') return
-      if (lightboxRef.current !== null) {
-        setLightboxSafe(null)
-        return
-      }
-      onRequestClose()
+  useEscape(() => {
+    if (lightboxRef.current !== null) {
+      setLightboxSafe(null)
+      return
     }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onRequestClose])
+    onRequestClose()
+  })
 
   /** Мутация карточки с авто-повтором при устаревшем rev: пока агент пишет в доску,
    *  перечитываем доску и повторяем дельту против свежей карточки (до 4 попыток).
@@ -550,6 +546,7 @@ export function CardPanel({
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') saveEditItem()
                         if (e.key === 'Escape') {
+                          e.stopPropagation()
                           setEditingItemId(null)
                           setEditItemText('')
                         }
@@ -679,7 +676,10 @@ export function CardPanel({
                         }}
                         onKeyDown={(e) => {
                           if (e.ctrlKey && e.key === 'Enter') void saveEditComment()
-                          if (e.key === 'Escape') cancelEditComment()
+                          if (e.key === 'Escape') {
+                            e.stopPropagation()
+                            cancelEditComment()
+                          }
                         }}
                       />
                       <div className="board-comment-edit-actions">

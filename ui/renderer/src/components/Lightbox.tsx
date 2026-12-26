@@ -1,14 +1,8 @@
-import { useEffect } from 'react'
+import { useEscape } from '../lib/escape'
 
 /** Просмотр картинки поверх окна: Esc или клик по оверлею закрывают. */
 export function Lightbox({ src, alt, onClose }: { src: string; alt: string; onClose: () => void }): React.JSX.Element {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  useEscape(onClose)
 
   return (
     <div

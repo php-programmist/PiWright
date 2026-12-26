@@ -4,6 +4,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { ChangelogResult } from '../../../shared/ipc-contracts'
 import { useT } from '../lib/i18n'
+import { useEscape } from '../lib/escape'
 
 export function ChangelogModal({ onClose }: { onClose: () => void }): React.JSX.Element {
   const t = useT()
@@ -19,13 +20,7 @@ export function ChangelogModal({ onClose }: { onClose: () => void }): React.JSX.
     }
   }, [])
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  useEscape(onClose)
 
   return (
     <div

@@ -7,6 +7,7 @@
  *  Кнопка отмены буфера появляется при наличии изменений. Без PK у таблицы редактирование запрещено (read-only). */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useT } from '../../lib/i18n'
+import { useEscape } from '../../lib/escape'
 import type { DbPendingChange, DbTableDataResult, DbTableOrder } from '../../../../shared/ipc-contracts'
 import type { ProjectTab } from '../../stores/tabs'
 import { dbTableKey, useDbStore } from '../../stores/db'
@@ -107,16 +108,11 @@ export function DbTableTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
   useEffect(() => {
     if (menu === null) return
     const close = (): void => setMenu(null)
-    const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setMenu(null)
-    }
     window.addEventListener('mousedown', close)
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('mousedown', close)
-      window.removeEventListener('keydown', onKeyDown)
-    }
+    return () => window.removeEventListener('mousedown', close)
   }, [menu])
+
+  useEscape(() => setMenu(null), menu !== null)
 
   const columns = useMemo(() => (data?.ok === true ? data.columns : []), [data])
   const columnNames = useMemo(() => columns.map((c) => c.name), [columns])
@@ -426,7 +422,10 @@ export function DbTableTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
                       onChange={(e) => setFilterDrafts((current) => ({ ...current, [column.name]: e.target.value }))}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') applyFilters()
-                        if (e.key === 'Escape') setFilterDrafts((current) => ({ ...current, [column.name]: filters[column.name] ?? '' }))
+                        if (e.key === 'Escape') {
+                          e.stopPropagation()
+                          setFilterDrafts((current) => ({ ...current, [column.name]: filters[column.name] ?? '' }))
+                        }
                       }}
                     />
                   </th>

@@ -9,6 +9,7 @@ import { useFindStore } from '../../stores/find'
 import { useTabsStore, useCenterProject } from '../../stores/tabs'
 import { persistPanel } from '../../stores/panels-prefs'
 import { useLang, useT } from '../../lib/i18n'
+import { useEscape } from '../../lib/escape'
 import { confirmDialog } from '../../components/ConfirmDialog'
 import { renameDialog } from '../../components/RenameDialog'
 import {
@@ -212,6 +213,14 @@ export function GitLogPanel(): React.JSX.Element {
     }
   }, [project, dockOpen])
 
+  useEscape(() => {
+    setMenu(null)
+    setResetHash(null)
+    setFileMenu(null)
+    setTagMenu(null)
+    setTagSubmenu(null)
+  }, menu !== null || fileMenu !== null || tagMenu !== null)
+
   // Закрытие контекстного меню: клик мимо или Escape.
   useEffect(() => {
     if (menu === null && fileMenu === null && tagMenu === null) return
@@ -224,20 +233,9 @@ export function GitLogPanel(): React.JSX.Element {
         setTagSubmenu(null)
       }
     }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        setMenu(null)
-        setResetHash(null)
-        setFileMenu(null)
-        setTagMenu(null)
-        setTagSubmenu(null)
-      }
-    }
     window.addEventListener('mousedown', onDown)
-    window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('mousedown', onDown)
-      window.removeEventListener('keydown', onKey)
     }
   }, [menu, fileMenu, tagMenu])
 

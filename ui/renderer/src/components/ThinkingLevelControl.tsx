@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useT } from '../lib/i18n'
+import { useEscape } from '../lib/escape'
 
 function BarsIcon({ filled }: { filled: number }) {
   return (
@@ -38,16 +39,11 @@ export function ThinkingLevelControl({ levels, current, onChange }: Props) {
     const onDown = (e: MouseEvent): void => {
       if (rootRef.current !== null && !rootRef.current.contains(e.target as Node)) setOpen(false)
     }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setOpen(false)
-    }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
+    return () => document.removeEventListener('mousedown', onDown)
   }, [open])
+
+  useEscape(() => setOpen(false), open)
 
   const last = levels.length - 1
   const index = current !== null ? levels.indexOf(current) : -1

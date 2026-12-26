@@ -16,6 +16,7 @@ import { useGitStore } from '../stores/git'
 import { useGitLabTabLoadStore } from '../stores/gitlab-tab-load'
 import { useMrDiffStore } from '../stores/mr-diff'
 import { useT } from '../lib/i18n'
+import { useEscape } from '../lib/escape'
 import { useErrorToastsStore } from '../stores/error-toasts'
 import { closeSessionAndSweepWorktree } from '../lib/worktree-cleanup'
 import { splitWorktreeHostDir } from '../../../shared/worktree'
@@ -315,16 +316,13 @@ export function TabBar({
     const onDown = (e: MouseEvent): void => {
       if (menuRef.current !== null && !menuRef.current.contains(e.target as Node)) setMenu(null)
     }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setMenu(null)
-    }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
     }
   }, [menu])
+
+  useEscape(() => setMenu(null), menu !== null)
 
   if (!isPhone && activeProjectKey === null) return null
 
@@ -603,6 +601,7 @@ export function TabBar({
           onKeyDown={(e) => {
             if (e.key === 'Enter') void createWorktree()
             if (e.key === 'Escape') {
+              e.stopPropagation()
               setWtCreating(false)
               setWtName('')
             }

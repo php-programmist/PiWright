@@ -4,12 +4,13 @@
  *  (паттерн BoardView.startCardSession), Continue/Abort. Открывается автоматически после
  *  неудачного pull/rebase с конфликтами; переоткрытие — кнопка в шапке Git-панели,
  *  пока sequencer активен. Конфликтные файлы — статус-записи с кодами DD/AU/UD/UA/DU/AA/UU. */
-import { useEffect, useMemo } from 'react'
+import { useMemo } from 'react'
 import { useGitStore } from '../stores/git'
 import { useCenterProject, useTabsStore, parentTabKey } from '../stores/tabs'
 import { useSessionsStore } from '../stores/sessions'
 import { draftMap } from '../stores/chat'
 import { useT } from '../lib/i18n'
+import { useEscape } from '../lib/escape'
 import { confirmDialog } from './ConfirmDialog'
 import type { GitFileEntry } from '../../../shared/ipc-contracts'
 
@@ -32,14 +33,7 @@ export function ResolveConflictsDialog(): React.JSX.Element | null {
     )
   }, [conflict, status])
 
-  useEffect(() => {
-    if (!conflictOpen || conflict === null) return
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') useGitStore.getState().closeConflicts()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [conflictOpen, conflict])
+  useEscape(() => useGitStore.getState().closeConflicts(), conflictOpen && conflict !== null)
 
   if (project === null || !conflictOpen || conflict === null) return null
 

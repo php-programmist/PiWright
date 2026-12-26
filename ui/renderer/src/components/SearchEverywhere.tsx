@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { TAB_ICONS } from './TabBar'
 import { fuzzyMatch } from '../lib/fuzzy'
 import { useLang, useT } from '../lib/i18n'
+import { useEscape } from '../lib/escape'
 import { projectKey, useSessionsStore } from '../stores/sessions'
 import { parentTabKey, useCenterProject, useTabsStore } from '../stores/tabs'
 import { useFilesStore } from '../stores/files'
@@ -273,13 +274,12 @@ export function SearchEverywhereHost(): React.JSX.Element | null {
     return out.slice(0, MAX_RESULTS)
   }, [data, query, lang])
 
+  useEscape(() => close(), open)
+
   useEffect(() => {
     if (!open) return
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        close()
-      } else if (e.key === 'ArrowDown') {
+      if (e.key === 'ArrowDown') {
         e.preventDefault()
         setIndex((i) => Math.min(i + 1, items.length - 1))
       } else if (e.key === 'ArrowUp') {

@@ -18,6 +18,7 @@ import { confirmDialog } from '../../components/ConfirmDialog'
 import { copyText } from '../../components/LinkChips'
 import { CardPanel } from './CardPanel'
 import { startKanbanLoop } from '../../lib/kanban-loop'
+import { useEscape } from '../../lib/escape'
 
 interface DropTarget {
   columnId: string
@@ -111,16 +112,13 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
         setColumnMenu(null)
       }
     }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setColumnMenu(null)
-    }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
     }
   }, [columnMenu])
+
+  useEscape(() => setColumnMenu(null), columnMenu !== null)
 
   useEffect(() => {
     if (cardMenu === null) return
@@ -130,25 +128,15 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
         setCardMenu(null)
       }
     }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setCardMenu(null)
-    }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
     }
   }, [cardMenu])
 
-  useEffect(() => {
-    if (moveCardsFrom === null) return
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setMoveCardsFrom(null)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [moveCardsFrom])
+  useEscape(() => setCardMenu(null), cardMenu !== null)
+
+  useEscape(() => setMoveCardsFrom(null), moveCardsFrom !== null)
 
   const reload = useCallback((): void => {
     void window.piwright.kanbanBoardGet(tab.project, boardId ?? '').then((result) => {
@@ -561,7 +549,10 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
                     onBlur={submitColumnRename}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') submitColumnRename()
-                      if (e.key === 'Escape') setRenamingColumnId(null)
+                      if (e.key === 'Escape') {
+                        e.stopPropagation()
+                        setRenamingColumnId(null)
+                      }
                     }}
                   />
                 ) : (
@@ -603,7 +594,10 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
                     onBlur={() => submitNewCard(column.id)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') submitNewCard(column.id)
-                      if (e.key === 'Escape') setAddingCardColumnId(null)
+                      if (e.key === 'Escape') {
+                        e.stopPropagation()
+                        setAddingCardColumnId(null)
+                      }
                     }}
                   />
                 ) : (
@@ -634,7 +628,10 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
               onBlur={submitNewColumn}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') submitNewColumn()
-                if (e.key === 'Escape') setAddingColumn(false)
+                if (e.key === 'Escape') {
+                  e.stopPropagation()
+                  setAddingColumn(false)
+                }
               }}
             />
           </div>
@@ -925,13 +922,7 @@ function WorkflowsModal({
 }): React.JSX.Element {
   const t = useT()
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  useEscape(onClose)
 
   const workflowOf = (columnId: string): KanbanWorkflow | undefined => board.workflows.find((item) => item.columnId === columnId)
 

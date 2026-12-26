@@ -29,6 +29,7 @@ import { PLAN_WIDGET_KEY, TODO_WIDGET_KEY, parseTodoLines } from '../../../../sh
 import { useT } from '../../lib/i18n'
 import { isPhone } from '../../api/web'
 import { formatCompactDuration } from '../../lib/duration'
+import { useEscape } from '../../lib/escape'
 import { injectIntoPrompt, onPromptInject } from '../../lib/prompt-inject'
 import { onAttachmentInject } from '../../lib/attachment-inject'
 import { sameProjectDir, splitWorktreeHostDir } from '../../../../shared/worktree'
@@ -246,6 +247,7 @@ function UserMessage({ entry, project, onEdit }: { entry: UserEntry; project: Pr
               submit()
             } else if (e.key === 'Escape') {
               e.preventDefault()
+              e.stopPropagation()
               setEditing(false)
             }
           }}
@@ -632,16 +634,10 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
     const onDown = (e: MouseEvent): void => {
       if (selMenuRef.current !== null && !selMenuRef.current.contains(e.target as Node)) setSelMenu(null)
     }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setSelMenu(null)
-    }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
+    return () => document.removeEventListener('mousedown', onDown)
   }, [selMenu])
+  useEscape(() => setSelMenu(null), selMenu !== null)
   const [copyToast, setCopyToast] = useState<{ x: number; y: number; key: number } | null>(null)
   const copyToastTimer = useRef<number | null>(null)
   useEffect(() => () => { if (copyToastTimer.current !== null) window.clearTimeout(copyToastTimer.current) }, [])
@@ -1550,6 +1546,7 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
               }
               if (e.key === 'Escape') {
                 e.preventDefault()
+                e.stopPropagation()
                 slashDismissedRef.current = slashToken
                 setSlashItems(null)
                 return

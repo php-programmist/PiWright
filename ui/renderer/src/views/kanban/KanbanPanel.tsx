@@ -14,6 +14,7 @@ import type { KanbanBoardSummary, ProjectEntry } from '../../../../shared/ipc-co
 import { BADGE_CLASS, DOT_LABEL, cardDotOf, useCardDotInputs, type CardDotInputs } from '../../lib/kanban-card-dot'
 import { CardDot } from './CardDot'
 import { startKanbanLoop } from '../../lib/kanban-loop'
+import { useEscape } from '../../lib/escape'
 import {
   setColumnsCollapsed,
   toggleBoardExpanded,
@@ -82,19 +83,16 @@ function ColumnRow({
         setMoveTargets(false)
       }
     }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        setMenuOpen(false)
-        setMoveTargets(false)
-      }
-    }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
     }
   }, [menuOpen])
+
+  useEscape(() => {
+    setMenuOpen(false)
+    setMoveTargets(false)
+  }, menuOpen)
 
   const moveCards = (targetColumnId: string): void => {
     void window.piwright.kanbanColumnCardsMove(project, boardId, { id: column.id, targetColumnId }).then(() => {
@@ -320,7 +318,10 @@ function BoardRow({
         onBlur={() => onSubmitRename(renameText)}
         onKeyDown={(e) => {
           if (e.key === 'Enter') onSubmitRename(renameText)
-          if (e.key === 'Escape') onCancelRename()
+          if (e.key === 'Escape') {
+            e.stopPropagation()
+            onCancelRename()
+          }
         }}
       />
     )
@@ -428,16 +429,13 @@ export function KanbanPanel({ fill = false, onOpen }: { fill?: boolean; onOpen?:
     const onDown = (e: MouseEvent): void => {
       if (menuRef.current !== null && !menuRef.current.contains(e.target as HTMLElement)) setMenuBoardId(null)
     }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setMenuBoardId(null)
-    }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
     }
   }, [menuBoardId])
+
+  useEscape(() => setMenuBoardId(null), menuBoardId !== null)
 
   const startResize = (down: React.MouseEvent): void => {
     down.preventDefault()
@@ -511,7 +509,10 @@ export function KanbanPanel({ fill = false, onOpen }: { fill?: boolean; onOpen?:
             onBlur={submitCreate}
             onKeyDown={(e) => {
               if (e.key === 'Enter') submitCreate()
-              if (e.key === 'Escape') setAdding(false)
+              if (e.key === 'Escape') {
+                e.stopPropagation()
+                setAdding(false)
+              }
             }}
           />
         )}

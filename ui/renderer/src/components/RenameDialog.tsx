@@ -4,6 +4,7 @@
 import { useEffect, useRef } from 'react'
 import { create } from 'zustand'
 import { useT } from '../lib/i18n'
+import { useEscape } from '../lib/escape'
 
 export interface RenameOptions {
   title: string
@@ -54,12 +55,9 @@ export function RenameDialogHost(): React.JSX.Element | null {
     if (pending === null) return
     inputRef.current?.focus()
     inputRef.current?.select()
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') finish(null)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [pending, finish])
+  }, [pending])
+
+  useEscape(() => finish(null), pending !== null)
 
   if (pending === null) return null
 

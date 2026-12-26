@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ProjectEntry } from '../../../../shared/ipc-contracts'
 import { branchArg } from '../../../../shared/gitlab-mr'
 import { useT } from '../../lib/i18n'
+import { useEscape } from '../../lib/escape'
 import { projectKey } from '../../stores/sessions'
 import { useTabsStore } from '../../stores/tabs'
 import { useGitLabStore } from '../../stores/gitlab'
@@ -92,15 +93,10 @@ function CreateMrBox({ dialog }: { dialog: DialogValue }): React.JSX.Element {
     }
   }, [ready, source, target, dialog.project, repoArg])
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || busy) return
-      event.preventDefault()
-      useGitLabStore.getState().closeCreateDialog()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [busy])
+  useEscape(() => {
+    if (busy) return
+    useGitLabStore.getState().closeCreateDialog()
+  })
 
   const close = (): void => {
     if (busy) return

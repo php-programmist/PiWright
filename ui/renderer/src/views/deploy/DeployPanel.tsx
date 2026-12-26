@@ -11,6 +11,7 @@ import { persistPanel } from '../../stores/panels-prefs'
 import { useSessionsStore } from '../../stores/sessions'
 import { confirmDialog } from '../../components/ConfirmDialog'
 import { useT } from '../../lib/i18n'
+import { useEscape } from '../../lib/escape'
 import type { DeployMode, DeployTargetEntry } from '../../../../shared/ipc-contracts'
 
 type T = (key: string, params?: Record<string, string | number>) => string
@@ -162,16 +163,11 @@ function RemoteTree({ target }: { target: DeployTargetEntry }): React.JSX.Elemen
     const onDown = (e: MouseEvent): void => {
       if (menuRef.current !== null && !menuRef.current.contains(e.target as Node)) setMenu(null)
     }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setMenu(null)
-    }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
+    return () => document.removeEventListener('mousedown', onDown)
   }, [menu])
+
+  useEscape(() => setMenu(null), menu !== null)
 
   if (root === null) return null
 
@@ -372,7 +368,10 @@ function RemoteTree({ target }: { target: DeployTargetEntry }): React.JSX.Elemen
               onChange={(e) => setDialog({ ...dialog, value: e.target.value })}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') submitRename()
-                if (e.key === 'Escape') setDialog(null)
+                if (e.key === 'Escape') {
+                  e.stopPropagation()
+                  setDialog(null)
+                }
               }}
               onFocus={(e) => e.target.select()}
             />
@@ -398,7 +397,10 @@ function RemoteTree({ target }: { target: DeployTargetEntry }): React.JSX.Elemen
               onChange={(e) => setChmod({ ...chmod, value: e.target.value })}
               onKeyDown={(e) => {
                 if (e.key === 'Enter') submitChmod()
-                if (e.key === 'Escape') setChmod(null)
+                if (e.key === 'Escape') {
+                  e.stopPropagation()
+                  setChmod(null)
+                }
               }}
               onFocus={(e) => e.target.select()}
             />
@@ -505,16 +507,11 @@ export function DeployPanel(): React.JSX.Element {
     const onDown = (e: MouseEvent): void => {
       if (menuRef.current !== null && !menuRef.current.contains(e.target as Node)) setMenu(null)
     }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setMenu(null)
-    }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
-    }
+    return () => document.removeEventListener('mousedown', onDown)
   }, [menu])
+
+  useEscape(() => setMenu(null), menu !== null)
 
   const openEditor = (target: DeployTargetEntry): void => {
     setMenu(null)

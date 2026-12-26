@@ -3,6 +3,7 @@ import { useChatStore } from '../stores/chat'
 import { HISTORY_PREVIEW_LIMIT, projectKey, useSessionsStore } from '../stores/sessions'
 import { parentTabKey, useTabsStore } from '../stores/tabs'
 import { useLang, useT } from '../lib/i18n'
+import { useEscape } from '../lib/escape'
 import { isWindows } from '../lib/platform'
 import { canReveal, isWeb } from '../api/web'
 import { closeSessionAndSweepWorktree } from '../lib/worktree-cleanup'
@@ -60,13 +61,7 @@ function AddProjectControl({ onDone }: { onDone: () => void }): React.JSX.Elemen
     }
   }
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onDone()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onDone])
+  useEscape(() => onDone())
 
   const servers = settings?.sshServers ?? []
 
@@ -387,16 +382,13 @@ function ProjectRow({
     const onDown = (e: MouseEvent): void => {
       if (menuRef.current !== null && !menuRef.current.contains(e.target as Node)) setMenuOpen(false)
     }
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setMenuOpen(false)
-    }
     document.addEventListener('mousedown', onDown)
-    document.addEventListener('keydown', onKey)
     return () => {
       document.removeEventListener('mousedown', onDown)
-      document.removeEventListener('keydown', onKey)
     }
   }, [menuOpen])
+
+  useEscape(() => setMenuOpen(false), menuOpen)
 
   if (q !== '' && activeFiltered.length === 0 && topLevel.length === 0) return <></>
 
@@ -508,6 +500,7 @@ function ProjectRow({
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') void createWorktree()
                   if (e.key === 'Escape') {
+                    e.stopPropagation()
                     setWtCreating(false)
                     setWtName('')
                   }
@@ -696,7 +689,10 @@ export function SessionsPanel(): React.JSX.Element {
           placeholder={t('Search sessions…')}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Escape') setQuery('')
+            if (e.key === 'Escape') {
+              e.stopPropagation()
+              setQuery('')
+            }
           }}
         />
       </div>

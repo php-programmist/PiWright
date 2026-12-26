@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ProjectEntry } from '../../../shared/ipc-contracts'
 import type { PiModelInfo } from '../../../shared/protocol-types'
 import { useT } from '../lib/i18n'
+import { useEscape } from '../lib/escape'
 
 export interface HandoffSubmit {
   instructions: string
@@ -49,13 +50,9 @@ export function HandoffDialog(props: {
 
   useEffect(() => {
     textRef.current?.focus()
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') props.onCancel()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEscape(props.onCancel)
 
   const selectedModel = useMemo(
     () => props.models.find((m) => `${m.provider}/${m.id}` === model) ?? null,

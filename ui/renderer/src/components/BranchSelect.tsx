@@ -96,7 +96,10 @@ export function BranchSelect({ project, branch, detached }: { project: ProjectEn
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Escape') close()
+                  if (e.key === 'Escape') {
+                    e.stopPropagation()
+                    close()
+                  }
                 }}
               />
               <button
@@ -150,6 +153,7 @@ export function BranchSelect({ project, branch, detached }: { project: ProjectEn
               onKeyDown={(e) => {
                 if (e.key === 'Enter') createBranch()
                 if (e.key === 'Escape') {
+                  e.stopPropagation()
                   setMode('list')
                   setName('')
                 }

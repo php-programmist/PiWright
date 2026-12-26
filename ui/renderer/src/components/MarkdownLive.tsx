@@ -208,6 +208,7 @@ export function MarkdownLive({ project, path, content, wordWrap }: MarkdownLiveP
             onKeyDown={(e) => {
               if (e.key === 'Escape') {
                 e.preventDefault()
+                e.stopPropagation()
                 commit()
               } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
                 e.preventDefault()

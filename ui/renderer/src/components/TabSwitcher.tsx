@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import { projectKey, useSessionsStore } from '../stores/sessions'
 import { mruAlive, mruIdent, parentTabKey, tabId, useTabsStore, type MruEntry } from '../stores/tabs'
 import { useT } from '../lib/i18n'
+import { useEscape } from '../lib/escape'
 import { TAB_ICONS, tabLabel } from './TabBar'
 
 interface SwitcherItem {
@@ -79,6 +80,12 @@ export function TabSwitcherHost(): React.JSX.Element | null {
   const indexRef = useRef(0)
   const listRef = useRef<HTMLDivElement | null>(null)
 
+  const hide = (): void => {
+    openRef.current = false
+    itemsRef.current = []
+    setItems([])
+  }
+
   useEffect(() => {
     const activeIdent = (): string | null => {
       const st = useSessionsStore.getState()
@@ -90,12 +97,6 @@ export function TabSwitcherHost(): React.JSX.Element | null {
       }
       const aid = key !== null ? (ts.byProject[key]?.activeId ?? null) : null
       return aid !== null ? `t:${key}:${aid}` : null
-    }
-
-    const hide = (): void => {
-      openRef.current = false
-      itemsRef.current = []
-      setItems([])
     }
 
     const commit = (): void => {
@@ -127,10 +128,6 @@ export function TabSwitcherHost(): React.JSX.Element | null {
         }
         return
       }
-      if (openRef.current && e.key === 'Escape') {
-        e.preventDefault()
-        hide()
-      }
     }
 
     const onKeyUp = (e: KeyboardEvent): void => {
@@ -147,6 +144,8 @@ export function TabSwitcherHost(): React.JSX.Element | null {
       window.removeEventListener('blur', onBlur)
     }
   }, [t])
+
+  useEscape(hide, items.length > 0)
 
   useEffect(() => {
     if (items.length === 0) return

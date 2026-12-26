@@ -4,6 +4,7 @@ import { pipelineAwaitsChecks } from '../../../../shared/gitlab-mr'
 import type { GitLabMrComment, GitLabMrDetail, GitLabMrDiffFile, GitLabMrViewResult } from '../../../../shared/gitlab-mr'
 import type { GitLabMrPipeline } from '../../../../shared/gitlab-lists'
 import { useT } from '../../lib/i18n'
+import { useEscape } from '../../lib/escape'
 import { useGitStore } from '../../stores/git'
 import { refreshOpenGitLog } from '../../stores/refresh-open-git-log'
 import { useGitLabTabLoadStore } from '../../stores/gitlab-tab-load'
@@ -172,17 +173,10 @@ export function GitLabMrTab({ tab }: { tab: ProjectTab }): React.JSX.Element {
     }
   }, [iid, scope])
 
-  useEffect(() => {
-    if (!mergeOpen) return
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || busy) return
-      event.preventDefault()
-      event.stopImmediatePropagation()
-      setMergeScope(null)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [mergeOpen, busy])
+  useEscape(() => {
+    if (busy) return
+    setMergeScope(null)
+  }, mergeOpen)
 
   const acceptView = (result: GitLabMrViewResult): void => {
     const fields = viewFields(result)

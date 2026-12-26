@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { GitLabCiJob, GitLabCiPipeline, GitLabCiViewResult } from '../../../../shared/gitlab-ci'
 import { useT } from '../../lib/i18n'
+import { useEscape } from '../../lib/escape'
 import { useGitLabTabLoadStore } from '../../stores/gitlab-tab-load'
 import { tabId, type ProjectTab } from '../../stores/tabs'
 import { GITLAB_TAB_FRESH_MS, readPipeline, refreshPlan, writePipeline, type PipelineCacheValue } from './gitlab-tab-cache'
@@ -177,17 +178,10 @@ export function GitLabPipelineTab({ tab }: { tab: ProjectTab }): React.JSX.Eleme
     }
   }, [pipelineId, selectedJob, logKey, logNonce, tab.project, tab.repo])
 
-  useEffect(() => {
-    if (confirm === null) return
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || busy) return
-      event.preventDefault()
-      event.stopImmediatePropagation()
-      setConfirm(null)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [confirm, busy])
+  useEscape(() => {
+    if (busy) return
+    setConfirm(null)
+  }, confirm !== null)
 
   const reload = async (): Promise<void> => {
     if (pipelineId === undefined) return

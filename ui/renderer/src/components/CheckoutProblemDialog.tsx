@@ -4,6 +4,7 @@
 import { useEffect, useRef } from 'react'
 import { useGitStore } from '../stores/git'
 import { useT } from '../lib/i18n'
+import { useEscape } from '../lib/escape'
 
 export function CheckoutProblemDialog(): React.JSX.Element | null {
   const t = useT()
@@ -14,12 +15,9 @@ export function CheckoutProblemDialog(): React.JSX.Element | null {
   useEffect(() => {
     if (problem === null) return
     smartRef.current?.focus()
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') checkoutResolve('cancel')
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [problem, checkoutResolve])
+  }, [problem])
+
+  useEscape(() => checkoutResolve('cancel'), problem !== null)
 
   if (problem === null) return null
 

@@ -5,6 +5,7 @@ import { useGitStore } from '../stores/git'
 import { useCenterProject } from '../stores/tabs'
 import { projectKey } from '../stores/sessions'
 import { useT } from '../lib/i18n'
+import { useEscape } from '../lib/escape'
 import type { GitPushPreviewResult, ProjectEntry } from '../../../shared/ipc-contracts'
 import { canConfirmPush, showDialogForcePush } from './push-confirm'
 
@@ -79,16 +80,10 @@ function PushDialogBox({ dialog }: { dialog: PushDialogValue }): React.JSX.Eleme
     if (preview?.ok && preview.commits.length > 0) pushButtonRef.current?.focus()
   }, [preview])
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape' || useGitStore.getState().busy) return
-      e.preventDefault()
-      e.stopImmediatePropagation()
-      useGitStore.setState({ pushDialog: null })
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  useEscape(() => {
+    if (useGitStore.getState().busy) return
+    useGitStore.setState({ pushDialog: null })
+  })
 
   const close = (): void => {
     if (useGitStore.getState().busy) return
