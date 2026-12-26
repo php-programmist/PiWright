@@ -16,18 +16,18 @@ const UPDATE_EVENT_CHANNEL: &str = "app:update-event";
 pub struct Updates {
     update_info: Value,
     status: Arc<Mutex<Value>>,
-    task: Option<Option<JoinHandle<()>>>,
+    task: Option<JoinHandle<()>>,
 }
 
 impl Updates {
-    pub fn new(update_info: Value, events: broadcast::Sender<ServerFrame>, runtime: &tokio::runtime::Runtime) -> Self {
+    pub fn new(update_info: Value, events: broadcast::Sender<ServerFrame>, runtime: &tokio::runtime::Runtime, check: bool) -> Self {
         let status = Arc::new(Mutex::new(idle_status()));
-        let task = if cfg!(debug_assertions) && std::env::var("PIWRIGHT_UPDATE_CHECK").as_deref() != Ok("1") {
-            None
-        } else {
+        let task = if check {
             Some(runtime.spawn(check_loop(events, status.clone())))
+        } else {
+            None
         };
-        Self { update_info, status, task: Some(task) }
+        Self { update_info, status, task }
     }
 
     pub fn update_info_value(&self) -> Value {
@@ -39,7 +39,7 @@ impl Updates {
     }
 
     pub fn shutdown(&self) {
-        if let Some(Some(task)) = self.task.as_ref() {
+        if let Some(task) = self.task.as_ref() {
             task.abort();
         }
     }

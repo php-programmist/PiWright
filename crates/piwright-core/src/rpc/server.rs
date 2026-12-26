@@ -61,16 +61,24 @@ pub struct RpcServer {
     updates: Arc<crate::updates::Updates>,
 }
 
+fn update_check_from_env() -> bool {
+    !cfg!(debug_assertions) || std::env::var("PIWRIGHT_UPDATE_CHECK").as_deref() == Ok("1")
+}
+
 impl RpcServer {
     pub fn start() -> Result<Self, std::io::Error> {
-        Self::start_at(SocketAddr::from(([127, 0, 0, 1], 0)), false)
+        Self::start_at(SocketAddr::from(([127, 0, 0, 1], 0)), false, update_check_from_env())
     }
 
     pub fn start_headless(host: std::net::IpAddr, port: u16) -> Result<Self, std::io::Error> {
-        Self::start_at(SocketAddr::new(host, port), true)
+        Self::start_at(SocketAddr::new(host, port), true, update_check_from_env())
     }
 
-    fn start_at(addr: SocketAddr, headless: bool) -> Result<Self, std::io::Error> {
+    pub fn start_with_update_check(check: bool) -> Result<Self, std::io::Error> {
+        Self::start_at(SocketAddr::from(([127, 0, 0, 1], 0)), false, check)
+    }
+
+    fn start_at(addr: SocketAddr, headless: bool, update_check: bool) -> Result<Self, std::io::Error> {
         let std_listener = std::net::TcpListener::bind(addr)?;
         std_listener.set_nonblocking(true)?;
         let local_addr = std_listener.local_addr()?;
@@ -92,7 +100,7 @@ impl RpcServer {
         let hub = Arc::new(SessionHub::new(events.clone(), files.clone()));
         let terminal = Arc::new(TerminalHub::new(events.clone()));
         let update_info = crate::updates::consume_update_info(&user_data_dir(), env!("CARGO_PKG_VERSION"));
-        let updates = Arc::new(crate::updates::Updates::new(update_info, events.clone(), &runtime));
+        let updates = Arc::new(crate::updates::Updates::new(update_info, events.clone(), &runtime, update_check));
         let conn = Arc::new(Conn {
             events: events.clone(),
             hello,

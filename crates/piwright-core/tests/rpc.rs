@@ -1308,9 +1308,8 @@ async fn app_update_status_reports_newer_feed_version() {
     let dir = fresh_dir("update-status");
     let feed = spawn_feed_server(200, "version: 99.0.0\nfiles: setup.exe\n").await;
     std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
-    std::env::set_var("PIWRIGHT_UPDATE_CHECK", "1");
     std::fs::write(dir.join("settings.json"), json!({ "updateUrl": format!("http://{feed}/") }).to_string()).expect("seed settings");
-    let server = RpcServer::start().expect("start");
+    let server = RpcServer::start_with_update_check(true).expect("start");
     let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
     next_frame(&mut socket).await;
     let mut events = Vec::new();
@@ -1328,7 +1327,6 @@ async fn app_update_status_reports_newer_feed_version() {
     assert_eq!(value["phase"], json!("idle"));
     assert!(events.iter().any(|event| event["channel"] == json!("app:update-event") && event["value"]["availableVersion"] == json!("99.0.0")), "update event must be broadcast: {events:?}");
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_UPDATE_CHECK");
     common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -1339,9 +1337,8 @@ async fn app_update_status_feed_404_stays_idle() {
     let dir = fresh_dir("update-404");
     let feed = spawn_feed_server(404, "").await;
     std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
-    std::env::set_var("PIWRIGHT_UPDATE_CHECK", "1");
     std::fs::write(dir.join("settings.json"), json!({ "updateUrl": format!("http://{feed}/") }).to_string()).expect("seed settings");
-    let server = RpcServer::start().expect("start");
+    let server = RpcServer::start_with_update_check(true).expect("start");
     let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
     next_frame(&mut socket).await;
     for id in 1..=5 {
@@ -1351,7 +1348,6 @@ async fn app_update_status_feed_404_stays_idle() {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_UPDATE_CHECK");
     common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -1362,13 +1358,12 @@ async fn app_update_status_dismissed_version_stays_idle() {
     let dir = fresh_dir("update-dismissed");
     let feed = spawn_feed_server(200, "version: 99.0.0\n").await;
     std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
-    std::env::set_var("PIWRIGHT_UPDATE_CHECK", "1");
     std::fs::write(
         dir.join("settings.json"),
         json!({ "updateUrl": format!("http://{feed}/"), "dismissedUpdateVersion": "99.0.0" }).to_string(),
     )
     .expect("seed settings");
-    let server = RpcServer::start().expect("start");
+    let server = RpcServer::start_with_update_check(true).expect("start");
     let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
     next_frame(&mut socket).await;
     for id in 1..=5 {
@@ -1378,7 +1373,6 @@ async fn app_update_status_dismissed_version_stays_idle() {
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
     drop_server(server).await;
-    std::env::remove_var("PIWRIGHT_UPDATE_CHECK");
     common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
 }
