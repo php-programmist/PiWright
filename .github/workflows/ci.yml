@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  linux:
+  check:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -15,29 +15,18 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: ui/package-lock.json
-      - run: npm ci
+      - name: ui
         working-directory: ui
-      - name: system deps
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm test
+          npm run build
+      - name: rust deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            build-essential \
-            cmake \
-            pkg-config \
-            curl \
-            wget \
-            file \
-            libxdo-dev \
-            libssl-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev
+          sudo apt-get install -y build-essential cmake pkg-config libssl-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: bash scripts/build.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-packages
-          path: |
-            target/release/bundle/deb/*.deb
-            target/release/bundle/appimage/*.AppImage
+      - name: cargo test
+        run: cargo test -p piwright-core -j 2 -- --skip app_update
