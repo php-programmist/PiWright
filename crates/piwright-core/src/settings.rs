@@ -8,7 +8,6 @@ use serde_json::{json, Map, Value};
 use crate::window_state::user_data_dir;
 
 const SETTINGS_FILE: &str = "settings.json";
-const PRODUCTION_DIR: &str = "PiWright";
 const CHAT_FONT_MIN: i64 = 10;
 const CHAT_FONT_MAX: i64 = 24;
 const IDLE_MIN_MINUTES: i64 = 0;
@@ -88,30 +87,6 @@ pub fn settings_path() -> PathBuf {
     user_data_dir().join(SETTINGS_FILE)
 }
 
-pub fn production_settings_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA")
-        .map(|appdata| Path::new(&appdata).join(PRODUCTION_DIR).join(SETTINGS_FILE))
-}
-
-pub fn is_production_path(path: &Path) -> bool {
-    match production_settings_path() {
-        Some(production) => paths_equal(path, &production),
-        None => false,
-    }
-}
-
-pub fn user_data_protected() -> bool {
-    is_production_path(&settings_path())
-}
-
-fn paths_equal(left: &Path, right: &Path) -> bool {
-    if cfg!(windows) {
-        left.to_string_lossy().to_lowercase() == right.to_string_lossy().to_lowercase()
-    } else {
-        left == right
-    }
-}
-
 pub fn defaults() -> Value {
     json!({
         "wslDistro": "",
@@ -176,9 +151,6 @@ pub fn defaults() -> Value {
 pub fn get() -> Value {
     let path = settings_path();
     let mut merged = defaults();
-    if is_production_path(&path) {
-        return merged;
-    }
     let raw = read_object(&path);
     overlay(&mut merged, &raw);
     clamp_numbers(&mut merged);
@@ -192,9 +164,6 @@ pub fn set(patch: &Value) -> Result<Value, String> {
         .as_object()
         .ok_or_else(|| "Invalid patch".to_string())?;
     let path = settings_path();
-    if is_production_path(&path) {
-        return Err("settings path is protected".to_string());
-    }
     let raw = read_object(&path);
     let mut base = defaults();
     overlay(&mut base, &raw);

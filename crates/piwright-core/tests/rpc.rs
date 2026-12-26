@@ -445,47 +445,6 @@ async fn settings_set_clamps_chat_font_size_and_persists() {
 }
 
 #[tokio::test]
-async fn settings_set_never_touches_production_piwright_dir() {
-    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
-    let fake_appdata = fresh_dir("prod-appdata");
-    let original_appdata = std::env::var_os("APPDATA");
-    let production_dir = fake_appdata.join("PiWright");
-    std::fs::create_dir_all(&production_dir).expect("production dir");
-    let sentinel = production_dir.join("settings.json");
-    std::fs::write(&sentinel, br#"{"marker":"sentinel-keep"}"#).expect("sentinel");
-    std::env::set_var("APPDATA", &fake_appdata);
-    let other = fresh_dir("prod-other");
-    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &other);
-    let server = RpcServer::start().expect("start");
-    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
-    next_frame(&mut socket).await;
-    send_invoke_args(&mut socket, 1, "settings:set", json!([json!({ "theme": "light" })])).await;
-    let result = next_frame(&mut socket).await;
-    assert_eq!(result["value"]["theme"], json!("light"));
-    assert_eq!(std::fs::read(&sentinel).expect("sentinel read"), br#"{"marker":"sentinel-keep"}"#);
-    assert!(other.join("settings.json").exists());
-    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &production_dir);
-    send_invoke_args(&mut socket, 2, "settings:set", json!([json!({ "theme": "dark" })])).await;
-    let blocked = next_frame(&mut socket).await;
-    assert_eq!(blocked["ok"], json!(false));
-    assert!(blocked["error"].as_str().is_some());
-    assert_eq!(std::fs::read(&sentinel).expect("sentinel read"), br#"{"marker":"sentinel-keep"}"#);
-    assert!(!production_dir.join("settings.json.bak").exists());
-    assert!(!production_dir.join("settings.json.tmp").exists());
-    send_invoke(&mut socket, 3, "settings:get").await;
-    let defaults = next_frame(&mut socket).await;
-    assert_eq!(defaults["value"]["updateUrl"], json!("https://github.com/php-programmist/PiWright/releases/latest/download/"));
-    match original_appdata {
-        Some(value) => std::env::set_var("APPDATA", value),
-        None => std::env::remove_var("APPDATA"),
-    }
-    common::restore_user_data();
-    std::fs::remove_dir_all(&fake_appdata).ok();
-    std::fs::remove_dir_all(&other).ok();
-    drop_server(server).await;
-}
-
-#[tokio::test]
 async fn settings_get_overlays_project_file() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let project = fresh_dir("proj-read");

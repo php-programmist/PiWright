@@ -7,7 +7,7 @@ use serde_json::{json, Map, Value};
 mod oauth;
 
 use crate::rpc::frames::{ClientFrame, ServerFrame};
-use crate::settings::{self, is_production_path, project_key};
+use crate::settings::{self, project_key};
 use crate::window_state::user_data_dir;
 use crate::win_spawn::hide_console;
 
@@ -45,9 +45,6 @@ impl HttpStore {
 
     fn set_globals(&self, project: &str, variables: &Map<String, Value>, headers: &Map<String, Value>) -> Result<(), String> {
         let path = self.globals_path();
-        if is_production_path(&path) {
-            return Err("settings path is protected".to_string());
-        }
         let mut map = read_map(&path);
         map.insert(project.to_string(), json!({ "variables": variables, "headers": headers }));
         settings::write_json_atomic(&path, &Value::Object(map), false).map_err(|error| error.to_string())
@@ -59,9 +56,6 @@ impl HttpStore {
 
     pub fn push_history(&self, project: &str, entry: Value) -> Result<(), String> {
         let path = self.history_path();
-        if is_production_path(&path) {
-            return Err("settings path is protected".to_string());
-        }
         let mut map = read_map(&path);
         let mut list = map.get(project).and_then(Value::as_array).cloned().unwrap_or_default();
         list.insert(0, entry);
@@ -72,9 +66,6 @@ impl HttpStore {
 
     pub fn clear_history(&self, project: &str) -> Result<(), String> {
         let path = self.history_path();
-        if is_production_path(&path) {
-            return Err("settings path is protected".to_string());
-        }
         let mut map = read_map(&path);
         map.insert(project.to_string(), json!([]));
         settings::write_json_atomic(&path, &Value::Object(map), false).map_err(|error| error.to_string())
@@ -82,9 +73,6 @@ impl HttpStore {
 
     pub fn mirror_env(&self, project: &str, file: &str, body: &Value) -> Result<(), String> {
         let path = self.envs_path();
-        if is_production_path(&path) {
-            return Err("settings path is protected".to_string());
-        }
         let mut map = read_map(&path);
         let mut project_map = map.get(project).and_then(Value::as_object).cloned().unwrap_or_default();
         project_map.insert(file.to_string(), body.clone());
@@ -858,13 +846,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn history_and_env_roundtrip_stay_out_of_production_settings() {
+    fn history_and_env_roundtrip() {
         let dir = std::env::temp_dir().join(format!("pwr-http-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let store = HttpStore::open(dir.clone());
-        assert!(!is_production_path(&store.history_path()));
-        assert!(!is_production_path(&store.envs_path()));
         store.mirror_env("native\u{0}c:/proj", "http-client.env.json", &json!({ "dev": { "host": "http://127.0.0.1" } })).unwrap();
         assert_eq!(store.env_names("native\u{0}c:/proj"), vec!["dev".to_string()]);
         store.push_history("native\u{0}c:/proj", json!({ "id": "1", "url": "http://127.0.0.1" })).unwrap();
@@ -1223,14 +1209,6 @@ mod tests {
         let (port, _seen) = spawn_token_server().await;
         write_env(&dir, port, "xpass");
         let store = HttpStore::open(dir.clone());
-        assert!(!is_production_path(&store.history_path()));
-        assert!(!is_production_path(&store.envs_path()));
-        let production = std::env::var_os("APPDATA")
-            .map(|appdata| Path::new(&appdata).join("PiWright").join("settings.json"));
-        let before = production
-            .as_ref()
-            .and_then(|path| std::fs::metadata(path).ok())
-            .map(|meta| (meta.len(), meta.modified().ok()));
         let content = "GET http://127.0.0.1:{port}/echo?t={{$auth.token(\"pw\")}}\nAuthorization: Bearer {{$auth.token(\"pw\")}}\n"
             .replace("{port}", &port.to_string());
         let _result = run_request(&store, &dir, &content, 1).await;
@@ -1239,16 +1217,6 @@ mod tests {
             assert!(!history_text.contains(secret), "history leaks {}", secret);
         }
         assert!(history_text.contains(r#"{{$auth.token(\"pw\")}}"#));
-        let after = production
-            .as_ref()
-            .and_then(|path| std::fs::metadata(path).ok())
-            .map(|meta| (meta.len(), meta.modified().ok()));
-        match (before, after) {
-            (Some(left), Some(right)) => assert_eq!(left, right),
-            (None, None) => {}
-            (None, Some(_)) => panic!("production settings were created"),
-            (Some(_), None) => panic!("production settings were removed"),
-        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

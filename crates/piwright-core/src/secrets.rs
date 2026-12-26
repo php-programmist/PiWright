@@ -206,9 +206,6 @@ fn read_ssh_servers() -> Map<String, Value> {
 }
 
 pub fn ssh_set_secret(server_id: &str, patch: &Map<String, Value>) -> Result<(), String> {
-    if crate::settings::user_data_protected() {
-        return Err("settings path is protected".to_string());
-    }
     let mut servers = read_ssh_servers();
     let mut entry = servers
         .get(server_id)
@@ -274,9 +271,6 @@ fn telegram_token_path() -> PathBuf {
 }
 
 pub fn telegram_set_token(token: &str) -> Result<(), String> {
-    if crate::settings::user_data_protected() {
-        return Err("settings path is protected".to_string());
-    }
     let path = telegram_token_path();
     if token.trim().is_empty() {
         if path.exists() {

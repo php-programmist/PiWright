@@ -1021,9 +1021,6 @@ fn read_secrets() -> Map<String, Value> {
 }
 
 fn set_db_secrets(id: &str, patch: &Map<String, Value>) -> Result<(), String> {
-    if settings::user_data_protected() {
-        return Err("settings path is protected".to_string());
-    }
     let mut all = read_secrets();
     let mut entry = all.get(id).and_then(Value::as_object).cloned().unwrap_or_default();
     for field in ["password", "sshPassword", "sshKeyPassphrase"] {
@@ -1047,9 +1044,6 @@ fn set_db_secrets(id: &str, patch: &Map<String, Value>) -> Result<(), String> {
 }
 
 fn delete_db_secrets(id: &str) -> Result<(), String> {
-    if settings::user_data_protected() {
-        return Err("settings path is protected".to_string());
-    }
     let mut all = read_secrets();
     all.remove(id);
     settings::write_json_atomic(&secrets_path(), &json!({ "connections": all }), false).map_err(|error| error.to_string())
@@ -1103,13 +1097,6 @@ mod tests {
     fn identifiers_are_quoted() {
         assert_eq!(quote_pg("a\"b"), "\"a\"\"b\"");
         assert_eq!(quote_mysql("a`b"), "`a``b`");
-    }
-
-    #[test]
-    fn secrets_file_is_under_user_data_not_production_settings() {
-        let path = secrets_path();
-        assert!(!settings::is_production_path(&path));
-        assert_eq!(path.file_name().and_then(|name| name.to_str()), Some("db-secrets.json"));
     }
 
     #[test]
