@@ -400,6 +400,23 @@ async fn invoke_frame(
     if frame.channel.starts_with("deploy:") {
         return crate::deploy::invoke(&frame, events_tx).await;
     }
+    if frame.channel.starts_with("attachments:") {
+        if frame.t != "invoke" {
+            return ServerFrame::Error { error: MALFORMED.to_string() };
+        }
+        return match frame.channel.as_str() {
+            "attachments:put" => crate::attachments::put(frame.id, &frame.args, &files).await,
+            "attachments:choose" => {
+                crate::attachments::choose(frame.id, &frame.args, shell_host(&shell), &files).await
+            }
+            _ => ServerFrame::Result {
+                id: frame.id,
+                ok: false,
+                value: None,
+                error: Some(NOT_PORTED.to_string()),
+            },
+        };
+    }
     if frame.channel.starts_with("files:") {
         if let Some(response) = files::invoke_ssh(&frame.channel, frame.id, &frame.args, &files).await {
             return response;
@@ -1164,8 +1181,6 @@ fn reply(frame: &ClientFrame, shell: &ShellSlot, files: &FileHub, remote: &Remot
         SETTINGS_SET_CHANNEL => settings_set(frame.id, &frame.args, remote),
         SOUNDS_READ_CHANNEL => sounds_read(frame.id, &frame.args),
         SOUNDS_UPLOAD_CHANNEL => sounds_upload(frame.id, &frame.args),
-        "attachments:put" => crate::attachments::put(frame.id, &frame.args),
-        "attachments:choose" => crate::attachments::choose(frame.id, &frame.args, shell_host(shell)),
         "remote:status" => value_result(frame.id, remote.status_value()),
         "remote:check-port" => value_result(
             frame.id,

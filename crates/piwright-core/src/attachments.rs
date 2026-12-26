@@ -3,11 +3,12 @@
 //! base64-блоками. В отличие от канбан-вложений папка НЕ добавляется в `.gitignore`.
 use base64::Engine;
 use serde_json::{json, Value};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::git::exec::SSH_ERROR;
+use crate::files::FileHub;
+use crate::git::exec::Project;
 use crate::git::ops::split_worktree_host_dir;
+use crate::project_fs::ProjectFs;
 use crate::rpc::frames::ServerFrame;
 use crate::shell::ShellHost;
 
@@ -34,8 +35,8 @@ pub fn base_dir(dir: &str) -> String {
     }
 }
 
-fn attachments_dir(dir: &str) -> PathBuf {
-    Path::new(&base_dir(dir)).join(".piwright").join("attachments")
+fn attachments_dir(fs: &ProjectFs, dir: &str) -> String {
+    fs.join(&fs.join(&base_dir(dir), ".piwright"), "attachments")
 }
 
 /// Ссылка в тексте промпта: у worktree (`<root>/.pi/worktrees/<name>`) ref выходит на два уровня вверх.
@@ -70,24 +71,23 @@ fn split_name(base: &str) -> (String, String) {
 }
 
 /// Свободное имя: `name.ext` → `name-1.ext`, `name-2.ext`, … Запись через create_new — без гонки.
-fn store(dir_root: &str, suggested: &str, data: &[u8]) -> Result<String, String> {
-    let dir = attachments_dir(dir_root);
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+async fn store(
+    fs: &mut ProjectFs,
+    dir_root: &str,
+    suggested: &str,
+    data: &[u8],
+) -> Result<String, String> {
+    let dir = attachments_dir(fs, dir_root);
+    fs.mkdir_p(&dir).await?;
     let base = sanitize_attachment_name(suggested);
     let (stem, ext) = split_name(&base);
     let mut candidate = base.clone();
     for attempt in 1..1000 {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(&candidate)) {
-            Ok(mut handle) => {
-                handle.write_all(data).map_err(|error| error.to_string())?;
-                return Ok(candidate);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                candidate = format!("{stem}-{attempt}{ext}");
-                continue;
-            }
-            Err(error) => return Err(error.to_string()),
+        let path = fs.join(&dir, &candidate);
+        if fs.create_exclusive(&path, data).await {
+            return Ok(candidate);
         }
+        candidate = format!("{stem}-{attempt}{ext}");
     }
     Err("No free attachment name".to_string())
 }
@@ -112,18 +112,12 @@ fn error_value(error: &str) -> Value {
     json!({ "ok": false, "error": error, "name": "", "isImage": false, "ref": "", "dataUrl": "" })
 }
 
-fn project_dir(args: &[Value]) -> Result<String, Value> {
-    let project = args.first().ok_or_else(|| error_value("Invalid request"))?;
-    let kind = project.get("kind").and_then(Value::as_str).unwrap_or("");
-    if kind == "ssh" {
-        return Err(error_value(SSH_ERROR));
+fn project_arg(args: &[Value]) -> Result<Project, Value> {
+    let project = crate::git::exec::project_of(args).ok_or_else(|| error_value("Invalid request"))?;
+    if project.dir.is_empty() {
+        return Err(error_value("Invalid request"));
     }
-    project
-        .get("dir")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .filter(|dir| !dir.is_empty())
-        .ok_or_else(|| error_value("Invalid request"))
+    Ok(project)
 }
 
 fn body(id: u64, value: Value) -> ServerFrame {
@@ -131,9 +125,9 @@ fn body(id: u64, value: Value) -> ServerFrame {
 }
 
 /// base64 → файл в `.piwright/attachments/` (paste); name — желаемое, возвращается фактическое.
-pub fn put(id: u64, args: &[Value]) -> ServerFrame {
-    let dir = match project_dir(args) {
-        Ok(dir) => dir,
+pub async fn put(id: u64, args: &[Value], hub: &FileHub) -> ServerFrame {
+    let project = match project_arg(args) {
+        Ok(project) => project,
         Err(value) => return body(id, value),
     };
     let name = match args.get(1).and_then(Value::as_str) {
@@ -151,16 +145,25 @@ pub fn put(id: u64, args: &[Value]) -> ServerFrame {
     if data.len() > MAX_ATTACHMENT_BYTES {
         return body(id, error_value("Attachment is too large (limit is 32 MiB)"));
     }
-    match store(&dir, name, &data) {
-        Ok(stored) => body(id, result_value(&dir, &stored, &data)),
+    let mut fs = match ProjectFs::open(&project, hub).await {
+        Ok(fs) => fs,
+        Err(error) => return body(id, error_value(&error)),
+    };
+    match store(&mut fs, &project.dir, name, &data).await {
+        Ok(stored) => body(id, result_value(&project.dir, &stored, &data)),
         Err(error) => body(id, error_value(&error)),
     }
 }
 
 /// Диалог выбора файла → копия в `.piwright/attachments/`.
-pub fn choose(id: u64, args: &[Value], host: Option<std::sync::Arc<dyn ShellHost>>) -> ServerFrame {
-    let dir = match project_dir(args) {
-        Ok(dir) => dir,
+pub async fn choose(
+    id: u64,
+    args: &[Value],
+    host: Option<std::sync::Arc<dyn ShellHost>>,
+    hub: &FileHub,
+) -> ServerFrame {
+    let project = match project_arg(args) {
+        Ok(project) => project,
         Err(value) => return body(id, value),
     };
     let host = match host {
@@ -184,8 +187,12 @@ pub fn choose(id: u64, args: &[Value], host: Option<std::sync::Arc<dyn ShellHost
         .and_then(|name| name.to_str())
         .unwrap_or("attachment")
         .to_string();
-    match store(&dir, &file_name, &data) {
-        Ok(stored) => body(id, result_value(&dir, &stored, &data)),
+    let mut fs = match ProjectFs::open(&project, hub).await {
+        Ok(fs) => fs,
+        Err(error) => return body(id, error_value(&error)),
+    };
+    match store(&mut fs, &project.dir, &file_name, &data).await {
+        Ok(stored) => body(id, result_value(&project.dir, &stored, &data)),
         Err(error) => body(id, error_value(&error)),
     }
 }

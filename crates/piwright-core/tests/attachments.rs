@@ -1,7 +1,11 @@
 use futures_util::{SinkExt, StreamExt};
+use piwright_core::files::{RemoteBoxFuture, RemoteEntry, RemoteFactory, RemoteFs, RemoteMeta};
 use piwright_core::shell::ShellHost;
 use piwright_core::RpcServer;
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
@@ -83,6 +87,144 @@ impl ShellHost for FakeShell {
 
 const PNG_B64: &str = "iVBORw0KGgo=";
 
+struct MemNode {
+    bytes: Option<Vec<u8>>,
+    is_dir: bool,
+    mtime: SystemTime,
+}
+
+struct MemFs {
+    tree: Arc<Mutex<HashMap<String, MemNode>>>,
+}
+
+fn mem_tree() -> Arc<Mutex<HashMap<String, MemNode>>> {
+    let mut nodes = HashMap::new();
+    nodes.insert(
+        "/srv".to_string(),
+        MemNode { bytes: None, is_dir: true, mtime: SystemTime::now() },
+    );
+    Arc::new(Mutex::new(nodes))
+}
+
+fn mem_opener(tree: Arc<Mutex<HashMap<String, MemNode>>>) -> RemoteFactory {
+    Arc::new(move |_server_id: String| -> RemoteBoxFuture<'static, Box<dyn RemoteFs>> {
+        let tree = Arc::clone(&tree);
+        Box::pin(async move { Ok(Box::new(MemFs { tree }) as Box<dyn RemoteFs>) })
+    })
+}
+
+fn parent_of(path: &str) -> Option<String> {
+    let trimmed = path.trim_end_matches('/');
+    let index = trimmed.rfind('/')?;
+    if index == 0 {
+        Some("/".to_string())
+    } else {
+        Some(trimmed[..index].to_string())
+    }
+}
+
+fn ensure_dir(nodes: &mut HashMap<String, MemNode>, path: &str) {
+    let mut current = String::new();
+    for segment in path.split('/') {
+        if segment.is_empty() {
+            continue;
+        }
+        current.push('/');
+        current.push_str(segment);
+        nodes.entry(current.clone()).or_insert_with(|| MemNode {
+            bytes: None,
+            is_dir: true,
+            mtime: SystemTime::now(),
+        });
+    }
+}
+
+impl RemoteFs for MemFs {
+    fn metadata<'a>(&'a mut self, path: &'a str) -> RemoteBoxFuture<'a, RemoteMeta> {
+        let tree = Arc::clone(&self.tree);
+        let path = path.to_string();
+        Box::pin(async move {
+            let nodes = tree.lock().expect("tree");
+            let node = nodes.get(&path).ok_or_else(|| format!("no such file: {path}"))?;
+            Ok(RemoteMeta {
+                is_dir: node.is_dir,
+                len: node.bytes.as_ref().map(|bytes| bytes.len() as u64).unwrap_or(0),
+                mtime: node.mtime,
+            })
+        })
+    }
+
+    fn list<'a>(&'a mut self, path: &'a str) -> RemoteBoxFuture<'a, Vec<RemoteEntry>> {
+        let path = path.to_string();
+        Box::pin(async move { Err(format!("not supported: {path}")) })
+    }
+
+    fn read<'a>(&'a mut self, path: &'a str) -> RemoteBoxFuture<'a, Vec<u8>> {
+        let tree = Arc::clone(&self.tree);
+        let path = path.to_string();
+        Box::pin(async move {
+            let nodes = tree.lock().expect("tree");
+            let node = nodes.get(&path).ok_or_else(|| format!("no such file: {path}"))?;
+            match &node.bytes {
+                Some(bytes) => Ok(bytes.clone()),
+                None => Err(format!("is a directory: {path}")),
+            }
+        })
+    }
+
+    fn write<'a>(&'a mut self, path: &'a str, bytes: &'a [u8]) -> RemoteBoxFuture<'a, ()> {
+        let tree = Arc::clone(&self.tree);
+        let path = path.to_string();
+        let bytes = bytes.to_vec();
+        Box::pin(async move {
+            let mut nodes = tree.lock().expect("tree");
+            if let Some(parent) = parent_of(&path) {
+                ensure_dir(&mut nodes, &parent);
+            }
+            nodes.insert(path, MemNode { bytes: Some(bytes), is_dir: false, mtime: SystemTime::now() });
+            Ok(())
+        })
+    }
+
+    fn mkdir_p<'a>(&'a mut self, path: &'a str) -> RemoteBoxFuture<'a, ()> {
+        let tree = Arc::clone(&self.tree);
+        let path = path.to_string();
+        Box::pin(async move {
+            let mut nodes = tree.lock().expect("tree");
+            ensure_dir(&mut nodes, &path);
+            Ok(())
+        })
+    }
+
+    fn rename<'a>(&'a mut self, from: &'a str, to: &'a str) -> RemoteBoxFuture<'a, ()> {
+        let from = from.to_string();
+        let to = to.to_string();
+        Box::pin(async move { Err(format!("not supported: {from} -> {to}")) })
+    }
+
+    fn remove<'a>(&'a mut self, path: &'a str) -> RemoteBoxFuture<'a, ()> {
+        let path = path.to_string();
+        Box::pin(async move { Err(format!("not supported: {path}")) })
+    }
+
+    fn create_exclusive<'a>(&'a mut self, path: &'a str, bytes: &'a [u8]) -> RemoteBoxFuture<'a, bool> {
+        let tree = Arc::clone(&self.tree);
+        let path = path.to_string();
+        let bytes = bytes.to_vec();
+        Box::pin(async move {
+            let mut nodes = tree.lock().expect("tree");
+            if nodes.contains_key(&path) {
+                return Ok(false);
+            }
+            if let Some(parent) = parent_of(&path) {
+                ensure_dir(&mut nodes, &parent);
+            }
+            nodes.insert(path, MemNode { bytes: Some(bytes), is_dir: false, mtime: SystemTime::now() });
+            Ok(true)
+        })
+    }
+}
+
 #[tokio::test]
 async fn put_stores_in_piwright_attachments_without_gitignore() {
     let dir = fresh_dir("put");
@@ -110,9 +252,11 @@ fn base64_bytes(text: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn put_sanitizes_name_and_rejects_ssh() {
+async fn put_sanitizes_name_and_stores_ssh() {
     let dir = fresh_dir("sanitize");
+    let tree = mem_tree();
     let server = RpcServer::start().expect("start");
+    server.set_files_remote_opener(mem_opener(tree.clone()));
     let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
     next_frame(&mut socket).await;
     let put = invoke(&mut socket, 1, "attachments:put", json!([project(&dir), "a b.png", PNG_B64])).await;
@@ -124,9 +268,24 @@ async fn put_sanitizes_name_and_rejects_ssh() {
         json!([{ "kind": "ssh", "dir": "/srv", "serverId": "s1" }, "x.png", PNG_B64]),
     )
     .await;
-    assert_eq!(ssh["ok"], json!(false));
-    assert_eq!(ssh["error"], json!("SSH git is not ported"));
-    let bad = invoke(&mut socket, 3, "attachments:put", json!([project(&dir), "x.png", "!!!"])).await;
+    assert_eq!(ssh["ok"], json!(true), "{ssh}");
+    assert_eq!(ssh["ref"], json!("@.piwright/attachments/x.png"));
+    let stored = tree
+        .lock()
+        .expect("tree")
+        .get("/srv/.piwright/attachments/x.png")
+        .and_then(|node| node.bytes.clone());
+    assert_eq!(stored, Some(base64_bytes(PNG_B64)));
+    let no_server = invoke(
+        &mut socket,
+        3,
+        "attachments:put",
+        json!([{ "kind": "ssh", "dir": "/srv" }, "y.png", PNG_B64]),
+    )
+    .await;
+    assert_eq!(no_server["ok"], json!(false));
+    assert_eq!(no_server["error"], json!("SSH server is not set"));
+    let bad = invoke(&mut socket, 4, "attachments:put", json!([project(&dir), "x.png", "!!!"])).await;
     assert_eq!(bad["ok"], json!(false));
     assert!(bad["error"].as_str().expect("error").starts_with("Invalid base64"));
     drop_server(server).await;
