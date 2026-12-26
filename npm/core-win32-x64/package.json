@@ -4,7 +4,7 @@
   "description": "PiWright headless core binary for win32-x64",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/php-programmist/piwright.git"
+    "url": "git+https://github.com/php-programmist/PiWright.git"
   },
   "os": [
     "win32"
