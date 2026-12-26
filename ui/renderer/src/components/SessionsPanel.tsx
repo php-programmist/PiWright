@@ -25,7 +25,7 @@ const DOT_CLASS: Record<string, string> = {
   error: 'error'
 }
 
-function dirName(dir: string): string {
+export function dirName(dir: string): string {
   const parts = dir.replace(/[\\/]+$/, '').split(/[\\/]/)
   return parts[parts.length - 1] || dir
 }

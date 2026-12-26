@@ -6,6 +6,8 @@ import { installPiwrightMock } from './helpers/piwright-mock'
 
 const projA: ProjectEntry = { kind: 'native', dir: 'D:\\tmp\\proj-a' }
 const keyA = 'native\u0000D:/tmp/proj-a'
+const projB: ProjectEntry = { kind: 'native', dir: 'D:\\tmp\\proj-b' }
+const keyB = 'native\u0000D:/tmp/proj-b'
 
 function seedSettings(overrides: Partial<Settings> = {}): Settings {
   return {
@@ -23,8 +25,8 @@ function seed(settings: Settings | null = null) {
   useTabsStore.setState({ activeProjectKey: null, byProject: {}, mru: [], pendingActiveSession: {}, restoreFiles: {} })
 }
 
-function sessionRow(hostId: string, sessionFile: string | null): SessionRow {
-  return { hostId, project: projA, title: 't', dot: 'idle', state: 'ready', sessionId: null, sessionFile, telegram: false, shared: false }
+function sessionRow(hostId: string, sessionFile: string | null, project: ProjectEntry = projA): SessionRow {
+  return { hostId, project, title: 't', dot: 'idle', state: 'ready', sessionId: null, sessionFile, telegram: false, shared: false }
 }
 
 function status(hostId: string, sessionFile: string | null): PiStatus {
@@ -121,5 +123,47 @@ describe('session active restore', () => {
     useSessionsStore.getState().applyStatus(status('h1', 's1.jsonl'))
     expect(useSessionsStore.getState().activeHostId).toBe('h1')
     expect(useTabsStore.getState().pendingActiveSession[keyA]).toBeUndefined()
+  })
+})
+
+describe('project switch activates the project last active tab', () => {
+  it('picks the last active session from MRU over the first session', () => {
+    seed(seedSettings({ projects: [projA, projB] }))
+    installPiwrightMock()
+    useSessionsStore.setState({
+      active: [sessionRow('a1', 'a1.jsonl'), sessionRow('b1', 'b1.jsonl', projB), sessionRow('b2', 'b2.jsonl', projB)],
+      activeHostId: 'a1'
+    })
+    useTabsStore.setState({ mru: [{ kind: 'session', hostId: 'b2', key: keyB }] })
+    useTabsStore.getState().setActiveProject(keyB)
+    expect(useSessionsStore.getState().activeHostId).toBe('b2')
+  })
+
+  it('moves the active session to the target project while a project tab stays active', () => {
+    seed(seedSettings({ projects: [projA, projB], projectTabs: { [keyB]: { tabs: [{ kind: 'file', path: 'b.ts' }], activeIndex: 0 } } }))
+    installPiwrightMock()
+    useSessionsStore.setState({ active: [sessionRow('a1', 'a1.jsonl'), sessionRow('b1', 'b1.jsonl', projB)], activeHostId: 'a1' })
+    useTabsStore.getState().setActiveProject(keyB)
+    expect(useTabsStore.getState().byProject[keyB].activeId).toBe('file\u0000b.ts')
+    expect(useSessionsStore.getState().activeHostId).toBe('b1')
+  })
+
+  it('falls back to the saved activeSessionFile when MRU has no entry', () => {
+    seed(seedSettings({ projects: [projA, projB], projectTabs: { [keyB]: { tabs: [], activeSessionFile: 'b2.jsonl' } } }))
+    installPiwrightMock()
+    useSessionsStore.setState({
+      active: [sessionRow('b1', 'b1.jsonl', projB), sessionRow('b2', 'b2.jsonl', projB)],
+      activeHostId: null
+    })
+    useTabsStore.getState().setActiveProject(keyB)
+    expect(useSessionsStore.getState().activeHostId).toBe('b2')
+  })
+
+  it('clears the active session when the target project has no sessions', () => {
+    seed(seedSettings({ projects: [projA, projB] }))
+    installPiwrightMock()
+    useSessionsStore.setState({ active: [sessionRow('a1', 'a1.jsonl')], activeHostId: 'a1' })
+    useTabsStore.getState().setActiveProject(keyB)
+    expect(useSessionsStore.getState().activeHostId).toBe(null)
   })
 })

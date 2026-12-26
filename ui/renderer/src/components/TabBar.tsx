@@ -19,7 +19,7 @@ import { useT } from '../lib/i18n'
 import { useErrorToastsStore } from '../stores/error-toasts'
 import { closeSessionAndSweepWorktree } from '../lib/worktree-cleanup'
 import { splitWorktreeHostDir } from '../../../shared/worktree'
-import { WORKTREE_ICON } from './SessionsPanel'
+import { WORKTREE_ICON, dirName } from './SessionsPanel'
 import { renameDialog } from './RenameDialog'
 import { copyText } from './LinkChips'
 import { baseName } from '../views/git/GitPanel'
@@ -257,7 +257,7 @@ function phoneSharedProjects(rows: SessionRow[], catalog: readonly SessionRow['p
       if (wt === null) project = first
       else project = first.name !== undefined ? { kind: first.kind, dir: wt.root, name: first.name } : { kind: first.kind, dir: wt.root }
     }
-    const name = presentName(named.find((entry) => projectKey(entry) === key)?.name) ?? presentName(project.name) ?? baseName(project.dir)
+    const name = presentName(named.find((entry) => projectKey(entry) === key)?.name) ?? presentName(project.name) ?? dirName(project.dir)
     out.push({ key, name, dir: project.dir, project })
   }
   return out

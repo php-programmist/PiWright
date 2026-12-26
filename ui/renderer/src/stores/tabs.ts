@@ -187,6 +187,19 @@ function firstSessionHost(key: string): string | null {
   return useSessionsStore.getState().active.find((r) => parentTabKey(r.project) === key)?.hostId ?? null
 }
 
+/** hostId последней активной сессии проекта: MRU → снимок settings → первая сессия. */
+function lastActiveSessionHost(key: string): string | null {
+  const mruSession = useTabsStore.getState().mru.find((e) => e.kind === 'session' && e.key === key && mruAlive(e))
+  if (mruSession !== undefined && mruSession.kind === 'session') return mruSession.hostId
+  const st = useSessionsStore.getState()
+  const file = st.settings?.projectTabs[key]?.activeSessionFile
+  if (file !== undefined) {
+    const row = st.active.find((r) => parentTabKey(r.project) === key && r.sessionFile === file)
+    if (row !== undefined) return row.hostId
+  }
+  return firstSessionHost(key)
+}
+
 interface TabsState {
   activeProjectKey: string | null
   byProject: Record<string, ProjectTabs>
@@ -351,17 +364,20 @@ export const useTabsStore = create<TabsState>((set, get) => ({
       get().touchTab(projectForKey(key), entry.activeId)
     }
     void persistLastProject(key)
-    if (key !== null && (entry.activeId === null || entry.tabs.every((t) => tabId(t) !== entry.activeId))) {
+    if (key !== null) {
+      const st = useSessionsStore.getState()
+      const current = st.activeHostId === null ? undefined : st.active.find((r) => r.hostId === st.activeHostId)
+      const belongs = current !== undefined && parentTabKey(current.project) === key
       const pendingFile = get().pendingActiveSession[key]
-      if (pendingFile !== undefined) {
-        const match = useSessionsStore.getState().active.find((r) => parentTabKey(r.project) === key && r.sessionFile === pendingFile)
-        if (match !== undefined) {
-          set((state) => ({ pendingActiveSession: withoutPending(state.pendingActiveSession, key) }))
-          useSessionsStore.getState().setActive(match.hostId)
-        }
-      } else {
-        const hostId = firstSessionHost(key)
-        if (hostId !== null) useSessionsStore.getState().setActive(hostId)
+      const match =
+        pendingFile === undefined
+          ? undefined
+          : st.active.find((r) => parentTabKey(r.project) === key && r.sessionFile === pendingFile)
+      if (match !== undefined) {
+        set((state) => ({ pendingActiveSession: withoutPending(state.pendingActiveSession, key) }))
+        useSessionsStore.getState().setActive(match.hostId)
+      } else if (pendingFile === undefined && !belongs) {
+        useSessionsStore.getState().setActive(lastActiveSessionHost(key))
       }
     }
   },
