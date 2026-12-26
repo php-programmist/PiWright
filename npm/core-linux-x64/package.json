@@ -1,0 +1,14 @@
+{
+  "name": "@piwright/core-linux-x64",
+  "version": "0.0.0",
+  "description": "PiWright headless core binary for linux-x64",
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin"
+  ]
+}

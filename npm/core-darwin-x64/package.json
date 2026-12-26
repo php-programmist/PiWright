@@ -1,0 +1,14 @@
+{
+  "name": "@piwright/core-darwin-x64",
+  "version": "0.0.0",
+  "description": "PiWright headless core binary for darwin-x64",
+  "os": [
+    "darwin"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin"
+  ]
+}
