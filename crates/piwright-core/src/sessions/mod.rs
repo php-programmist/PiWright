@@ -2703,7 +2703,7 @@ fn ssh_server_name(settings: &Value, server_id: &str) -> String {
         .to_string()
 }
 
-async fn resolve_ssh_pi(project: &Value, settings: &Value) -> Result<String, String> {
+pub(crate) async fn resolve_ssh_pi(project: &Value, settings: &Value) -> Result<String, String> {
     let server_id = ssh_server_id(project)?;
     if let Some(path) = filter_settings_pi_path(
         "ssh",

@@ -2,9 +2,11 @@ use futures_util::{SinkExt, StreamExt};
 use piwright_core::git::exec::{ExecResult, SshExecHook, SshExecRequest};
 use piwright_core::RpcServer;
 use serde_json::{json, Value};
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -204,7 +206,49 @@ async fn non_repo_status_fails() {
 }
 
 fn ssh_project(dir: &std::path::Path) -> Value {
-    json!({ "kind": "ssh", "dir": dir })
+    json!({ "kind": "ssh", "dir": dir, "serverId": "s1" })
+}
+
+struct FakeProbe {
+    lines: Vec<String>,
+    index: usize,
+    stderr: String,
+    exit: Option<u32>,
+}
+
+impl piwright_core::pi::ssh::ProbeStdio for FakeProbe {
+    fn send_line(&mut self, _line: &str) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn next_line(&mut self) -> Pin<Box<dyn Future<Output = Result<Option<String>, String>> + Send + '_>> {
+        Box::pin(async move {
+            if self.index < self.lines.len() {
+                let line = self.lines[self.index].clone();
+                self.index += 1;
+                Ok(Some(line))
+            } else {
+                Ok(None)
+            }
+        })
+    }
+
+    fn stderr_tail(&self) -> String {
+        self.stderr.clone()
+    }
+
+    fn exit_code(&self) -> Option<u32> {
+        self.exit
+    }
+}
+
+fn ssh_stdio_hook(lines: Vec<String>, recorded: Arc<Mutex<Vec<String>>>) -> piwright_core::pi::ssh::SshStdioHook {
+    Arc::new(move |command: String| -> Pin<Box<dyn Future<Output = Result<Box<dyn piwright_core::pi::ssh::ProbeStdio>, String>> + Send>> {
+        recorded.lock().expect("recorded").push(command);
+        let fake: Box<dyn piwright_core::pi::ssh::ProbeStdio> =
+            Box::new(FakeProbe { lines: lines.clone(), index: 0, stderr: String::new(), exit: None });
+        Box::pin(async move { Ok(fake) })
+    })
 }
 
 async fn run_local_git(request: &SshExecRequest) -> ExecResult {
@@ -513,4 +557,38 @@ async fn log_graph_marks_follow_branch_push_state() {
     drop_server(server).await;
     std::fs::remove_dir_all(&dir).ok();
     std::fs::remove_dir_all(&remote).ok();
+}
+
+#[tokio::test]
+async fn generate_message_over_ssh_uses_ssh_pi() {
+    let _guard = GEN_LOCK.lock().await;
+    let dir = fresh_dir("gen-ssh");
+    init_repo(&dir);
+    stage_file(&dir, "a.txt");
+    piwright_core::git::exec::set_ssh_exec_override(Some(Arc::new(|_request: SshExecRequest| {
+        Box::pin(async move {
+            ExecResult { code: 0, stdout: "/usr/local/bin/pi\n".to_string(), stderr: String::new() }
+        })
+    })));
+    let recorded: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let lines = vec![
+        json!({"type": "response", "id": 0, "success": true}).to_string(),
+        json!({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "fix: over ssh"}}).to_string(),
+        json!({"type": "agent_settled"}).to_string(),
+    ];
+    piwright_core::pi::ssh::set_ssh_stdio_override(Some(ssh_stdio_hook(lines, Arc::clone(&recorded))));
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let generated = invoke(&mut socket, 1, "git:generate-message", json!([ssh_project(&dir)])).await;
+    assert_eq!(generated, json!({ "ok": true, "error": null, "message": "fix: over ssh" }));
+    let commands = recorded.lock().expect("recorded").clone();
+    assert_eq!(commands.len(), 1);
+    assert!(commands[0].contains("/usr/local/bin/pi"), "command missing pi path: {}", commands[0]);
+    assert!(commands[0].contains("--mode"), "command missing --mode: {}", commands[0]);
+    assert!(commands[0].contains("rpc"), "command missing rpc: {}", commands[0]);
+    drop_server(server).await;
+    piwright_core::git::exec::set_ssh_exec_override(None);
+    piwright_core::pi::ssh::set_ssh_stdio_override(None);
+    std::fs::remove_dir_all(&dir).ok();
 }
