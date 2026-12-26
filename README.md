@@ -31,6 +31,7 @@
 - **Handoff**: transfer a task to a new linked session with model, thinking level and project choice; the child session inherits the parent's enabled Telegram and share toggles. Off until enabled in Settings → Advanced (Session handoff); a native or WSL project can override that flag
 - Per-call diff tab for edit and write tool blocks
 - Interactive question cards (ask_question) with options, free-text answers and multi-select; choices and drafts persist across tab switches
+- Extension `notify` output lands in the chat feed as a left-aligned bordered info block (ANSI stripped, multi-line messages stay one block); `notifyType=error` renders as an error entry
 - **Retry banner**: when pi auto-retries a failed request, a banner shows the countdown with Cancel and Retry now actions
 - Todo widget pinned above the chat, live context-usage indicator with color grading and cache stats
 - Paste images and attach files (copied to `.pi/attachments` in the repo root so worktree sessions share them and survive worktree removal), with image previews and lightbox in the chat feed; click a pending attachment thumbnail to preview it before sending
