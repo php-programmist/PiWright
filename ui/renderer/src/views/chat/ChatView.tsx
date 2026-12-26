@@ -15,7 +15,7 @@ import { ThinkingLevelControl } from '../../components/ThinkingLevelControl'
 import { HandoffDialog, type HandoffSubmit } from '../../components/HandoffDialog'
 import { handoffPromptText } from '../../lib/handoff'
 import { ContextBreakdownControl } from '../../components/ContextBreakdownControl'
-import { useChatStore, atBottomMap, draftMap, loopExitMap, pendingImagesMap, todoOpenMap } from '../../stores/chat'
+import { useChatStore, atBottomMap, draftMap, loopExitMap, pendingImagesMap, todoOpenMap, turnElapsedMs } from '../../stores/chat'
 import { useScheduledStore } from '../../stores/scheduled'
 import type { Entry, HostChat, PendingImage, RetryWait } from '../../stores/chat'
 import { useFeedWindow } from './useFeedWindow'
@@ -298,13 +298,13 @@ function UserMessage({ entry, project, onEdit }: { entry: UserEntry; project: Pr
 }
 
 /** Живой счётчик времени хода: тикает раз в секунду, пока идёт ход; фикс. ширина — цифры не двигают соседей. */
-function TurnTimer({ startedAt }: { startedAt: number }): React.JSX.Element {
+function TurnTimer({ startedAt, entries }: { startedAt: number; entries: Entry[] }): React.JSX.Element {
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [])
-  return <span className="turn-timer">⏱ {formatCompactDuration(now - startedAt)}</span>
+  return <span className="turn-timer">⏱ {formatCompactDuration(turnElapsedMs(entries, startedAt, now))}</span>
 }
 
 /** Плашка ожидающего авто-ретрая pi: обратный отсчёт до следующей попытки + Отмена / Продолжить сейчас. */
@@ -1053,13 +1053,11 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
   }
 
   const queuedCount = queue.steering.length + queue.followUp.length
-  // Открытая карточка диалога (ask_question/confirm) — агент ждёт ответа, не работает: таймер хода скрыт.
-  const hasOpenDialog = entries.some((e) => e.kind === 'dialog' && e.receipt === null)
   const turnTicker =
-    streaming && turnStartedAt !== null && !hasOpenDialog ? (
+    streaming && turnStartedAt !== null ? (
       <>
         {chat?.streamTps != null && <span className="turn-tps">{Math.round(chat.streamTps)} tok/s</span>}
-        <TurnTimer startedAt={turnStartedAt} />
+        <TurnTimer startedAt={turnStartedAt} entries={entries} />
       </>
     ) : null
   const loopReasonText = (reason: string): string =>

@@ -30,7 +30,7 @@ export type Entry =
   | { kind: 'text'; id: number; text: string; open: boolean }
   | { kind: 'thinking'; id: number; text: string; open: boolean; tps: number | null }
   | ToolEntry
-  | { kind: 'dialog'; id: number; dialogId: string; dialog: ExtensionDialog; receipt: string | null }
+  | { kind: 'dialog'; id: number; dialogId: string; dialog: ExtensionDialog; receipt: string | null; openedAt: number; closedAt: number | null }
   | { kind: 'info'; id: number; text: string }
   | { kind: 'error'; id: number; text: string }
   | { kind: 'result'; id: number; usage: TurnUsage; durationMs: number | null }
@@ -327,6 +327,17 @@ export function transcriptEntries(events: UiEvent[]): Entry[] {
   return entries
 }
 
+export function turnElapsedMs(entries: Entry[], turnStartedAt: number, now: number): number {
+  let wait = 0
+  for (const entry of entries) {
+    if (entry.kind !== 'dialog') continue
+    const from = Math.max(entry.openedAt, turnStartedAt)
+    const until = entry.closedAt ?? now
+    if (until > from) wait += until - from
+  }
+  return Math.max(0, now - turnStartedAt - wait)
+}
+
 /** Чистый переход по транслированному событию; дельты буферизуются отдельно. */
 function reduceEvent(hostId: string, host: HostChat, event: UiEvent): HostChat {
   switch (event.type) {
@@ -451,7 +462,7 @@ function reduceEvent(hostId: string, host: HostChat, event: UiEvent): HostChat {
       return { ...host, retry: null }
     case 'turn_result': {
       const flushed = withFlushed(hostId, host)
-      const durationMs = event.usage.durationMs ?? (flushed.turnStartedAt !== null ? Date.now() - flushed.turnStartedAt : null)
+      const durationMs = event.usage.durationMs ?? (flushed.turnStartedAt !== null ? turnElapsedMs(flushed.entries, flushed.turnStartedAt, Date.now()) : null)
       return { ...flushed, entries: [...flushed.entries, { kind: 'result', id: newId(), usage: event.usage, durationMs }] }
     }
     case 'turn_error': {
@@ -462,7 +473,7 @@ function reduceEvent(hostId: string, host: HostChat, event: UiEvent): HostChat {
       const flushed = withFlushed(hostId, host)
       return {
         ...flushed,
-        entries: [...flushed.entries, { kind: 'dialog', id: newId(), dialogId: event.id, dialog: event.dialog, receipt: null }]
+        entries: [...flushed.entries, { kind: 'dialog', id: newId(), dialogId: event.id, dialog: event.dialog, receipt: null, openedAt: Date.now(), closedAt: null }]
       }
     }
     case 'dialog_expired': {
@@ -470,7 +481,7 @@ function reduceEvent(hostId: string, host: HostChat, event: UiEvent): HostChat {
       return {
         ...flushed,
         entries: flushed.entries.map((e) =>
-          e.kind === 'dialog' && e.dialogId === event.id && e.receipt === null ? { ...e, receipt: 'expired' } : e
+          e.kind === 'dialog' && e.dialogId === event.id && e.receipt === null ? { ...e, receipt: 'expired', closedAt: Date.now() } : e
         )
       }
     }
@@ -480,7 +491,7 @@ function reduceEvent(hostId: string, host: HostChat, event: UiEvent): HostChat {
       return {
         ...flushed,
         entries: flushed.entries.map((e) =>
-          e.kind === 'dialog' && e.dialogId === event.id && e.receipt === null ? { ...e, receipt: 'answered' } : e
+          e.kind === 'dialog' && e.dialogId === event.id && e.receipt === null ? { ...e, receipt: 'answered', closedAt: Date.now() } : e
         )
       }
     }
@@ -576,7 +587,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const next: HostChat = {
         ...host,
         entries: host.entries.map((e) =>
-          e.kind === 'dialog' && e.dialogId === dialogId && e.receipt === null ? { ...e, receipt } : e
+          e.kind === 'dialog' && e.dialogId === dialogId && e.receipt === null ? { ...e, receipt, closedAt: Date.now() } : e
         )
       }
       return { hosts: { ...state.hosts, [hostId]: next } }
