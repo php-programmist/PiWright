@@ -99,8 +99,9 @@ async fn headless_serves_ui_after_secret_login() {
     let _env = ENV_MUTEX.lock().await;
     let dir = fresh_dir("ui");
     let ui = dir.join("ui");
-    std::fs::create_dir_all(&ui).unwrap();
+    std::fs::create_dir_all(ui.join("assets")).unwrap();
     std::fs::write(ui.join("index.html"), "<!doctype html><title>PiWright</title><p>HEADLESS-UI</p>").unwrap();
+    std::fs::write(ui.join("assets").join("app.js"), "console.log('HEADLESS-ASSET')").unwrap();
     std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
     std::env::set_var("PIWRIGHT_UI_DIST", &ui);
     let port = free_port();
@@ -132,6 +133,33 @@ async fn headless_serves_ui_after_secret_login() {
     );
     assert!(page.starts_with("HTTP/1.1 200 "), "{page}");
     assert!(page.contains("HEADLESS-UI"), "{page}");
+
+    let asset = http(
+        port,
+        &format!(
+            "GET /assets/app.js HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: pi_remote={token}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert!(asset.starts_with("HTTP/1.1 200 "), "{asset}");
+    assert!(asset.contains("text/javascript"), "{asset}");
+    assert!(asset.contains("HEADLESS-ASSET"), "{asset}");
+
+    let deep_link = http(
+        port,
+        &format!(
+            "GET /session/abc HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: pi_remote={token}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert!(deep_link.starts_with("HTTP/1.1 200 "), "{deep_link}");
+    assert!(deep_link.contains("HEADLESS-UI"), "{deep_link}");
+
+    let missing = http(
+        port,
+        &format!(
+            "GET /assets/missing.js HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: pi_remote={token}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    assert!(missing.starts_with("HTTP/1.1 404 "), "{missing}");
 
     assert!(ws_with_cookie(port, None).await.is_err(), "missing cookie must not authorize");
     let mut socket = ws_with_cookie(port, Some(&format!("pi_remote={token}")))
