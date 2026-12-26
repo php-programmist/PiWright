@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.13.1 (2026-12-26)
+
+### Added
+- Extension `notify` calls are forwarded into the chat feed: `decodeExtensionUi` decodes `notify` with ANSI stripped, `notifyType=error` becomes an error entry, and SessionHost emits it as a notify event, so extensions can print into the transcript. The renderer already drew notify as an info entry; the phone UI handled it through raw frames (139ccf3)
+
+### Changed
+- Info lines render as left-aligned bordered blocks: contrast text color, blue rounded border, `pre-wrap` so a multi-line notify reads as one block (f999b0f)
+
+### Fix
+- Both MR pipeline GraphQL queries (`mrPipelinesQuery`, `mergeRequestPipelineQuery`) were missing one closing brace, so `glab api graphql` exited 0 with a GraphQL error and the MR tab silently showed no pipelines while the MR meta badge (REST) kept working. Brace balance is asserted in vitest (bbb77a4)
+
 ## v0.13.0 (2026-12-19)
 
 ### Added
