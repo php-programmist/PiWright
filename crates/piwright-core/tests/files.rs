@@ -191,6 +191,23 @@ impl RemoteFs for MemFs {
             Ok(())
         })
     }
+
+    fn create_exclusive<'a>(&'a mut self, path: &'a str, bytes: &'a [u8]) -> RemoteBoxFuture<'a, bool> {
+        let tree = Arc::clone(&self.tree);
+        let path = path.to_string();
+        let bytes = bytes.to_vec();
+        Box::pin(async move {
+            let mut nodes = tree.lock().expect("tree");
+            if nodes.contains_key(&path) {
+                return Ok(false);
+            }
+            if let Some(parent) = parent_of(&path) {
+                ensure_dir(&mut nodes, &parent);
+            }
+            nodes.insert(path, MemNode { bytes: Some(bytes), is_dir: false, mtime: SystemTime::now() });
+            Ok(true)
+        })
+    }
 }
 
 fn parent_of(path: &str) -> Option<String> {

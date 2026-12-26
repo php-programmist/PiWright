@@ -2,7 +2,8 @@ use std::time::SystemTime;
 
 use russh::client;
 use russh_sftp::client::SftpSession;
-use russh_sftp::protocol::FileAttributes;
+use russh_sftp::protocol::{FileAttributes, OpenFlags};
+use tokio::io::AsyncWriteExt;
 
 use crate::files::{RemoteEntry, RemoteFs, RemoteMeta, RemoteBoxFuture};
 use crate::pi::ssh::{connect_and_auth, Auth, HostKeyHandler, SshServer};
@@ -171,6 +172,23 @@ impl RemoteFs for RusshSftp {
 
     fn remove<'a>(&'a mut self, path: &'a str) -> RemoteBoxFuture<'a, ()> {
         Box::pin(async move { remove_tree(&self.session, path).await })
+    }
+
+    fn create_exclusive<'a>(&'a mut self, path: &'a str, bytes: &'a [u8]) -> RemoteBoxFuture<'a, bool> {
+        Box::pin(async move {
+            let mut file = match self
+                .session
+                .open_with_flags(path, OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE)
+                .await
+            {
+                Ok(file) => file,
+                Err(_) => return Ok(false),
+            };
+            if file.write_all(bytes).await.is_err() {
+                return Ok(false);
+            }
+            Ok(file.close().await.is_ok())
+        })
     }
 }
 

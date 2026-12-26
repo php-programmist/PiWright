@@ -42,6 +42,7 @@ pub trait RemoteFs: Send {
     fn mkdir_p<'a>(&'a mut self, path: &'a str) -> RemoteBoxFuture<'a, ()>;
     fn rename<'a>(&'a mut self, from: &'a str, to: &'a str) -> RemoteBoxFuture<'a, ()>;
     fn remove<'a>(&'a mut self, path: &'a str) -> RemoteBoxFuture<'a, ()>;
+    fn create_exclusive<'a>(&'a mut self, path: &'a str, bytes: &'a [u8]) -> RemoteBoxFuture<'a, bool>;
 }
 
 pub type RemoteFactory =

@@ -19,6 +19,7 @@ pub mod kanban;
 pub mod mcp;
 pub mod models;
 pub mod pi;
+pub mod project_fs;
 pub mod remote;
 pub mod rpc;
 pub mod secrets;
