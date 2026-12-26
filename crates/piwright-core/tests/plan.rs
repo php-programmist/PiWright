@@ -40,6 +40,7 @@ impl Drop for Env {
         std::env::remove_var("PIWRIGHT_PI_BIN");
         std::env::remove_var("PIWRIGHT_PI_ARGS");
         std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+        std::env::remove_var("PIWRIGHT_FAKE_SESSION_PER_PROCESS");
         std::env::remove_var("PIWRIGHT_FAKE_LOG");
         std::env::remove_var("PIWRIGHT_FAKE_IMAGE");
         std::env::remove_var("PIWRIGHT_SCHEDULE_FILE");
@@ -435,6 +436,72 @@ async fn loop_spawn_inherits_parent_model_and_thinking() {
     }
     assert!(inherited, "iteration did not inherit parent model/thinking: {}", log_text(&env));
     std::env::remove_var("PIWRIGHT_FAKE_THINKING_LEVELS");
+    drop(socket);
+    tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
+}
+
+#[tokio::test]
+async fn loop_spawn_inherits_parent_toggles() {
+    let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let env = Env::new("loop-toggles");
+    std::env::set_var("PIWRIGHT_FAKE_SESSION_PER_PROCESS", "1");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_host(&mut socket, &env.dir).await;
+    let shared = rpc(&mut socket, 2, "remote:share-session", json!([host, true])).await;
+    assert_eq!(shared["value"], json!({ "ok": true, "error": null }), "{shared}");
+    let telegram = rpc(&mut socket, 3, "telegram:toggle-session", json!([host, true])).await;
+    assert_eq!(telegram["value"], json!({ "ok": true, "error": null }), "{telegram}");
+    let started = rpc(&mut socket, 4, "loop:start", json!([host, "again", 1, ""])).await;
+    assert_eq!(started["value"]["active"], json!(true), "{started}");
+    let prompted = rpc(&mut socket, 5, "session:prompt", json!([host, "again", [], null])).await;
+    assert_eq!(prompted["value"]["ok"], json!(true), "{prompted}");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut child = String::new();
+    while tokio::time::Instant::now() < deadline {
+        let frame = tokio::time::timeout_at(deadline, next_frame(&mut socket)).await.expect("loop event");
+        let event = &frame["value"]["event"];
+        if frame["channel"] == "pi:event"
+            && event["type"] == "loop_state"
+            && event["previousHostId"] == host
+        {
+            child = frame["value"]["hostId"].as_str().expect("child host").to_string();
+            break;
+        }
+    }
+    assert!(!child.is_empty(), "loop did not spawn an iteration");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut child_row = Value::Null;
+    while tokio::time::Instant::now() < deadline {
+        let listed = rpc(&mut socket, 6, "sessions:list", json!([])).await;
+        let row = listed["value"]["active"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["hostId"] == child))
+            .cloned()
+            .unwrap_or(Value::Null);
+        if row["telegram"] == json!(true) && row["shared"] == json!(true) {
+            child_row = row;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(child_row["telegram"], json!(true), "child telegram not inherited: {child_row}");
+    assert_eq!(child_row["shared"], json!(true), "child shared not inherited: {child_row}");
+    let child_file = child_row["sessionFile"].as_str().expect("child sessionFile").to_string();
+    let parent_file = rpc(&mut socket, 7, "sessions:list", json!([])).await["value"]["active"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["hostId"] == host))
+        .and_then(|row| row["sessionFile"].as_str().map(str::to_string))
+        .expect("parent sessionFile");
+    assert_ne!(child_file, parent_file, "child sessionFile must differ from parent");
+    let raw = std::fs::read_to_string(env.dir.join("settings.json")).expect("settings.json");
+    let stored: Value = serde_json::from_str(&raw).expect("settings json");
+    assert_eq!(
+        stored["sessionToggles"][child_file.as_str()],
+        json!({ "telegram": true, "shared": true }),
+        "{stored}"
+    );
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION_PER_PROCESS");
     drop(socket);
     tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
 }

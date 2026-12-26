@@ -643,6 +643,7 @@ impl SessionHub {
             self.finish_loop(previous, "error");
             return;
         };
+        self.inherit_toggles(previous, &created).await;
         let session_file = self.session_file_of(&created);
         let moved = {
             let mut loops = self.loops.lock().expect("loops");

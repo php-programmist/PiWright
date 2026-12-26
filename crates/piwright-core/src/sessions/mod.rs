@@ -834,6 +834,29 @@ impl SessionHub {
         Ok(())
     }
 
+    pub async fn inherit_toggles(&self, from: &str, to: &str) {
+        let Some(parent) = self.entry(from).await else { return };
+        let telegram = parent.telegram.load(Ordering::SeqCst);
+        let shared = parent.shared.load(Ordering::SeqCst);
+        if !telegram && !shared {
+            return;
+        }
+        if telegram {
+            let _ = self.set_telegram(to, true).await;
+        }
+        if shared {
+            let _ = self.set_shared(to, true).await;
+        }
+        let Some(session_file) = self.session_file_of(to) else { return };
+        let current = settings::get()
+            .get("sessionToggles")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let _ = settings::set(&json!({
+            "sessionToggles": settings::patch_session_toggles(&current, &session_file, Some(telegram), Some(shared))
+        }));
+    }
+
     pub async fn refresh_catalogs(&self) {
         let entries: Vec<Arc<Session>> = self.sessions.lock().expect("sessions lock").values().cloned().collect();
         for entry in entries {

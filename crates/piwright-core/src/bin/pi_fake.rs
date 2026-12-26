@@ -50,6 +50,10 @@ fn rpc_loop() {
     }
     let session_file =
         std::env::var("PIWRIGHT_FAKE_SESSION").unwrap_or_else(|_| "fake-session.jsonl".to_string());
+    let session_file = match std::env::var("PIWRIGHT_FAKE_SESSION_PER_PROCESS") {
+        Ok(raw) if raw == "1" => format!("{session_file}.{}", std::process::id()),
+        _ => session_file,
+    };
     let session_name = std::env::var("PIWRIGHT_FAKE_NAME").unwrap_or_else(|_| "Fake".to_string());
     let starting_thinking =
         std::env::var("PIWRIGHT_FAKE_STARTING_THINKING").unwrap_or_else(|_| "off".to_string());
