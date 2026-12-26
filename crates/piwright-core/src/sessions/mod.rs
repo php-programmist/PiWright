@@ -902,6 +902,89 @@ impl SessionHub {
         Ok(json!({ "ok": true, "error": null }))
     }
 
+    pub async fn queue_clear(&self, host_id: &str) -> Result<Value, String> {
+        let entry = self.entry(host_id).await.ok_or_else(|| "Session not found".to_string())?;
+        let cleared = self.clear_queue(&entry).await?;
+        Ok(json!({ "ok": true, "error": null, "cleared": cleared }))
+    }
+
+    pub async fn queue_remove(&self, host_id: &str, kind: &str, index: usize) -> Result<Value, String> {
+        let entry = self.entry(host_id).await.ok_or_else(|| "Session not found".to_string())?;
+        let (remaining, _) = self.splice_queue(&entry, kind, index).await?;
+        if !entry.streaming.load(Ordering::SeqCst) {
+            return Ok(json!({ "ok": true, "error": null, "cleared": remaining }));
+        }
+        let failed = self.requeue_all(&entry, &remaining).await;
+        Ok(json!({ "ok": true, "error": null, "cleared": { "steering": failed, "followUp": [] } }))
+    }
+
+    pub async fn queue_take(&self, host_id: &str, kind: &str, index: usize) -> Result<Value, String> {
+        let entry = self.entry(host_id).await.ok_or_else(|| "Session not found".to_string())?;
+        let (remaining, removed) = self.splice_queue(&entry, kind, index).await?;
+        if !entry.streaming.load(Ordering::SeqCst) || removed.is_none() {
+            return Ok(json!({ "ok": true, "error": null, "cleared": with_removed(&remaining, kind, removed) }));
+        }
+        let mut failed = self.requeue_all(&entry, &remaining).await;
+        let removed = removed.expect("checked above");
+        let cleared = if kind == "steering" {
+            failed.push(removed);
+            json!({ "steering": failed, "followUp": [] })
+        } else {
+            json!({ "steering": failed, "followUp": [removed] })
+        };
+        Ok(json!({ "ok": true, "error": null, "cleared": cleared }))
+    }
+
+    pub async fn queue_convert(&self, host_id: &str, kind: &str, index: usize, to_kind: &str) -> Result<Value, String> {
+        let entry = self.entry(host_id).await.ok_or_else(|| "Session not found".to_string())?;
+        let (remaining, removed) = self.splice_queue(&entry, kind, index).await?;
+        if !entry.streaming.load(Ordering::SeqCst) || removed.is_none() {
+            return Ok(json!({ "ok": true, "error": null, "cleared": with_removed(&remaining, kind, removed) }));
+        }
+        let mut failed = self.requeue_all(&entry, &remaining).await;
+        let removed = removed.expect("checked above");
+        let command = if to_kind == "steering" { "steer" } else { "follow_up" };
+        if !self.requeue(&entry, command, &removed).await {
+            failed.push(removed);
+        }
+        Ok(json!({ "ok": true, "error": null, "cleared": { "steering": failed, "followUp": [] } }))
+    }
+
+    async fn clear_queue(&self, entry: &Session) -> Result<Value, String> {
+        let response = self.call(entry, "clear_queue", None).await?;
+        let data = response.get("data").cloned().unwrap_or(Value::Null);
+        let cleared = json!({
+            "steering": string_array(data.get("steering")),
+            "followUp": string_array(data.get("followUp")),
+        });
+        emit_event(&self.events, &entry.host_id, json!({ "type": "queue_update", "steering": [], "followUp": [] }));
+        Ok(cleared)
+    }
+
+    async fn splice_queue(&self, entry: &Session, kind: &str, index: usize) -> Result<(Value, Option<String>), String> {
+        let texts = self.clear_queue(entry).await?;
+        Ok(splice_texts(&texts, kind, index))
+    }
+
+    async fn requeue_all(&self, entry: &Session, texts: &Value) -> Vec<String> {
+        let mut failed = Vec::new();
+        for text in string_array(texts.get("steering")) {
+            if !self.requeue(entry, "steer", &text).await {
+                failed.push(text);
+            }
+        }
+        for text in string_array(texts.get("followUp")) {
+            if !self.requeue(entry, "follow_up", &text).await {
+                failed.push(text);
+            }
+        }
+        failed
+    }
+
+    async fn requeue(&self, entry: &Session, command: &str, text: &str) -> bool {
+        self.call(entry, command, Some(&json!({ "message": text }))).await.is_ok()
+    }
+
     async fn entry(&self, host_id: &str) -> Option<Arc<Session>> {
         self.sessions.lock().expect("sessions lock").get(host_id).cloned()
     }
@@ -2399,6 +2482,26 @@ fn string_array(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn with_removed(remaining: &Value, kind: &str, removed: Option<String>) -> Value {
+    let Some(removed) = removed else { return remaining.clone() };
+    let mut steering = string_array(remaining.get("steering"));
+    let mut follow_up = string_array(remaining.get("followUp"));
+    if kind == "steering" {
+        steering.push(removed);
+    } else {
+        follow_up.push(removed);
+    }
+    json!({ "steering": steering, "followUp": follow_up })
+}
+
+fn splice_texts(texts: &Value, kind: &str, index: usize) -> (Value, Option<String>) {
+    let mut steering = string_array(texts.get("steering"));
+    let mut follow_up = string_array(texts.get("followUp"));
+    let list = if kind == "steering" { &mut steering } else { &mut follow_up };
+    let removed = if index < list.len() { Some(list.remove(index)) } else { None };
+    (json!({ "steering": steering, "followUp": follow_up }), removed)
+}
+
 fn content_text(content: Option<&Value>) -> String {
     match content {
         Some(Value::String(text)) => text.clone(),
@@ -2732,8 +2835,9 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_pi_model, filter_settings_pi_path, filter_settings_pi_path_on, pi_args, split_args,
-        status_dot, STATE_ERROR, STATE_IDLE, STATE_READY, STATE_STREAMING, STATE_WAITING,
+        decode_pi_model, filter_settings_pi_path, filter_settings_pi_path_on, pi_args, splice_texts,
+        split_args, status_dot, with_removed, STATE_ERROR, STATE_IDLE, STATE_READY, STATE_STREAMING,
+        STATE_WAITING,
     };
     use crate::pi::native::{posix_pi_candidates, resolve_local_pi, windows_pi_candidates};
     use serde_json::json;
@@ -2858,5 +2962,31 @@ mod tests {
 
         assert_eq!(status_dot(&kinds(&["input"]), STATE_STREAMING), "question");
         assert_eq!(status_dot(&kinds(&["confirm"]), STATE_ERROR), "confirm");
+    }
+
+    #[test]
+    fn splice_texts_removes_indexed_item_and_keeps_other_queue() {
+        let texts = json!({ "steering": ["a", "b"], "followUp": ["c"] });
+        let (remaining, removed) = splice_texts(&texts, "steering", 0);
+        assert_eq!(removed.as_deref(), Some("a"));
+        assert_eq!(remaining, json!({ "steering": ["b"], "followUp": ["c"] }));
+
+        let (remaining, removed) = splice_texts(&texts, "followUp", 5);
+        assert_eq!(removed, None);
+        assert_eq!(remaining, texts);
+    }
+
+    #[test]
+    fn with_removed_appends_to_its_kind() {
+        let remaining = json!({ "steering": ["b"], "followUp": ["c"] });
+        assert_eq!(
+            with_removed(&remaining, "steering", Some("a".to_string())),
+            json!({ "steering": ["b", "a"], "followUp": ["c"] })
+        );
+        assert_eq!(
+            with_removed(&remaining, "followUp", Some("d".to_string())),
+            json!({ "steering": ["b"], "followUp": ["c", "d"] })
+        );
+        assert_eq!(with_removed(&remaining, "steering", None), remaining);
     }
 }

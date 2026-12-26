@@ -93,6 +93,11 @@ fn rpc_loop() {
         .filter(|value| !value.is_empty());
     let mut forked = false;
     let mut hold_dialog = false;
+    let queue_value = std::env::var("PIWRIGHT_FAKE_QUEUE")
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
+    let mut queue_steering = queue_strings(queue_value.as_ref().and_then(|value| value.get("steering")));
+    let mut queue_follow_up = queue_strings(queue_value.as_ref().and_then(|value| value.get("followUp")));
     let mut line = String::new();
     loop {
         line.clear();
@@ -169,7 +174,11 @@ fn rpc_loop() {
                     respond(&id, command, json!({}));
                 }
             }
-            "clear_queue" => respond(&id, command, json!({ "steering": [], "followUp": [] })),
+            "clear_queue" => {
+                let steering = std::mem::take(&mut queue_steering);
+                let follow_up = std::mem::take(&mut queue_follow_up);
+                respond(&id, command, json!({ "steering": steering, "followUp": follow_up }))
+            }
             "get_messages" => respond(&id, command, json!({ "messages": [
                 { "role": "system", "content": "sys", "sections": { "intro": "abc", "old": null }, "toolsAdded": [{ "name": "read" }], "toolsRemoved": [{ "name": "old" }] },
                 { "role": "user", "content": [{ "type": "text", "text": "one" }], "timestamp": 1700000000000i64 },
@@ -374,7 +383,15 @@ fn rpc_loop() {
                         emit(&json!({ "type": "extension_ui_request", "id": "d7", "method": "input", "title": "piwright:gitlab:not-base64!!" }));
                     }
                     ("prompt", _) => {}
-                    (_, _) => emit(&json!({ "type": "queue_update", "steering": [message], "followUp": [] })),
+                    ("steer", _) => {
+                        queue_steering.push(message.to_string());
+                        emit(&json!({ "type": "queue_update", "steering": queue_steering, "followUp": queue_follow_up }));
+                    }
+                    ("follow_up", _) => {
+                        queue_follow_up.push(message.to_string());
+                        emit(&json!({ "type": "queue_update", "steering": queue_steering, "followUp": queue_follow_up }));
+                    }
+                    (_, _) => {}
                 }
                 respond(&id, command, json!({}));
             }
@@ -412,6 +429,13 @@ fn note(request: &Value) {
 
 fn emit(event: &Value) {
     println!("{event}");
+}
+
+fn queue_strings(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 fn respond(id: &Value, command: &str, data: Value) {

@@ -575,6 +575,10 @@ fn is_session_channel(channel: &str) -> bool {
             | "stats:query"
             | "session:abort"
             | "session:abort-retry"
+            | "session:queue-clear"
+            | "session:queue-remove"
+            | "session:queue-take"
+            | "session:queue-convert"
             | "session:rewind"
             | "session:edit-prompt"
             | "session:fork"
@@ -770,6 +774,10 @@ fn host_scoped_channel(channel: &str) -> bool {
             | "loop:get"
             | "session:abort"
             | "session:abort-retry"
+            | "session:queue-clear"
+            | "session:queue-remove"
+            | "session:queue-take"
+            | "session:queue-convert"
             | "session:rewind"
             | "session:edit-prompt"
             | "session:fork"
@@ -903,6 +911,58 @@ async fn local_session_frame(frame: &ClientFrame, hub: &Arc<SessionHub>, phone: 
                     Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
                 },
                 None => value_result(frame.id, json!({ "ok": false, "error": "Invalid request" })),
+            }
+        }
+        "session:queue-clear" => {
+            let host_id = frame.args.first().and_then(Value::as_str);
+            match host_id {
+                Some(host_id) => match hub.queue_clear(host_id).await {
+                    Ok(value) => value_result(frame.id, value),
+                    Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
+                },
+                None => value_result(frame.id, json!({ "ok": false, "error": "Session not found" })),
+            }
+        }
+        "session:queue-remove" | "session:queue-take" => {
+            let host_id = frame.args.first().and_then(Value::as_str);
+            let kind = queue_kind(frame.args.get(1));
+            let index = queue_index(frame.args.get(2));
+            let Some(host_id) = host_id else {
+                return value_result(frame.id, json!({ "ok": false, "error": "Session not found" }));
+            };
+            let Some(kind) = kind else {
+                return value_result(frame.id, json!({ "ok": false, "error": "Unknown queue kind" }));
+            };
+            let Some(index) = index else {
+                return value_result(frame.id, json!({ "ok": false, "error": "Invalid queue index" }));
+            };
+            let result = if frame.channel == "session:queue-take" {
+                hub.queue_take(host_id, kind, index).await
+            } else {
+                hub.queue_remove(host_id, kind, index).await
+            };
+            match result {
+                Ok(value) => value_result(frame.id, value),
+                Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
+            }
+        }
+        "session:queue-convert" => {
+            let host_id = frame.args.first().and_then(Value::as_str);
+            let kind = queue_kind(frame.args.get(1));
+            let index = queue_index(frame.args.get(2));
+            let to_kind = queue_kind(frame.args.get(3));
+            let Some(host_id) = host_id else {
+                return value_result(frame.id, json!({ "ok": false, "error": "Session not found" }));
+            };
+            let (Some(kind), Some(to_kind)) = (kind, to_kind) else {
+                return value_result(frame.id, json!({ "ok": false, "error": "Unknown queue kind" }));
+            };
+            let Some(index) = index else {
+                return value_result(frame.id, json!({ "ok": false, "error": "Invalid queue index" }));
+            };
+            match hub.queue_convert(host_id, kind, index, to_kind).await {
+                Ok(value) => value_result(frame.id, value),
+                Err(error) => value_result(frame.id, json!({ "ok": false, "error": error })),
             }
         }
         "session:rewind" => {
@@ -1138,6 +1198,23 @@ fn string_args(value: Option<&Value>) -> Vec<String> {
         .and_then(Value::as_array)
         .map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).collect())
         .unwrap_or_default()
+}
+
+fn queue_kind(value: Option<&Value>) -> Option<&str> {
+    match value.and_then(Value::as_str) {
+        Some("steering") => Some("steering"),
+        Some("followUp") => Some("followUp"),
+        _ => None,
+    }
+}
+
+fn queue_index(value: Option<&Value>) -> Option<usize> {
+    let number = value?.as_f64()?;
+    if number.is_finite() && number >= 0.0 && number.fract() == 0.0 {
+        Some(number as usize)
+    } else {
+        None
+    }
 }
 
 fn value_result(id: u64, value: Value) -> ServerFrame {

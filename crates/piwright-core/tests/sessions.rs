@@ -468,6 +468,222 @@ async fn hold_then_steer_queues_and_abort_ends_turn() {
 }
 
 #[tokio::test]
+async fn queue_clear_returns_texts_and_emits_empty_update() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("queue-clear");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let _ = collect_events(&mut socket, 1).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "hold", [], null])).await;
+    let (result, _) = collect(&mut socket, 2, 1).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    send_invoke_args(&mut socket, 3, "session:prompt", json!([host, "one", [], "steer"])).await;
+    let (result, _) = collect(&mut socket, 3, 1).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    send_invoke_args(&mut socket, 4, "session:prompt", json!([host, "two", [], "followUp"])).await;
+    let (result, _) = collect(&mut socket, 4, 1).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    send_invoke_args(&mut socket, 5, "session:queue-clear", json!([host])).await;
+    let (result, events) = collect(&mut socket, 5, 1).await;
+    assert_eq!(
+        result["value"],
+        json!({ "ok": true, "error": null, "cleared": { "steering": ["one"], "followUp": ["two"] } })
+    );
+    assert_eq!(
+        turn_bodies(&events),
+        vec![json!({ "type": "queue_update", "steering": [], "followUp": [] })]
+    );
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn queue_remove_while_streaming_requeues_rest() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("queue-remove");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let _ = collect_events(&mut socket, 1).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "hold", [], null])).await;
+    let (result, _) = collect(&mut socket, 2, 1).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    send_invoke_args(&mut socket, 3, "session:prompt", json!([host, "a", [], "steer"])).await;
+    let (result, _) = collect(&mut socket, 3, 1).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    send_invoke_args(&mut socket, 4, "session:prompt", json!([host, "b", [], "steer"])).await;
+    let (result, _) = collect(&mut socket, 4, 1).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    send_invoke_args(&mut socket, 5, "session:prompt", json!([host, "c", [], "followUp"])).await;
+    let (result, _) = collect(&mut socket, 5, 1).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    send_invoke_args(&mut socket, 6, "session:queue-remove", json!([host, "steering", 0])).await;
+    let (result, _) = collect(&mut socket, 6, 0).await;
+    assert_eq!(
+        result["value"],
+        json!({ "ok": true, "error": null, "cleared": { "steering": [], "followUp": [] } })
+    );
+    send_invoke_args(&mut socket, 7, "session:queue-clear", json!([host])).await;
+    let (result, _) = collect(&mut socket, 7, 0).await;
+    assert_eq!(
+        result["value"],
+        json!({ "ok": true, "error": null, "cleared": { "steering": ["b"], "followUp": ["c"] } })
+    );
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn queue_take_while_streaming_returns_removed() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("queue-take");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let _ = collect_events(&mut socket, 1).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "hold", [], null])).await;
+    let (result, _) = collect(&mut socket, 2, 1).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    send_invoke_args(&mut socket, 3, "session:prompt", json!([host, "a", [], "steer"])).await;
+    let (result, _) = collect(&mut socket, 3, 1).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    send_invoke_args(&mut socket, 4, "session:prompt", json!([host, "b", [], "steer"])).await;
+    let (result, _) = collect(&mut socket, 4, 1).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    send_invoke_args(&mut socket, 5, "session:queue-take", json!([host, "steering", 0])).await;
+    let (result, _) = collect(&mut socket, 5, 0).await;
+    assert_eq!(
+        result["value"],
+        json!({ "ok": true, "error": null, "cleared": { "steering": ["a"], "followUp": [] } })
+    );
+    send_invoke_args(&mut socket, 6, "session:queue-clear", json!([host])).await;
+    let (result, _) = collect(&mut socket, 6, 0).await;
+    assert_eq!(
+        result["value"],
+        json!({ "ok": true, "error": null, "cleared": { "steering": ["b"], "followUp": [] } })
+    );
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn queue_convert_while_streaming_moves_item() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("queue-convert");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let _ = collect_events(&mut socket, 1).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "hold", [], null])).await;
+    let (result, _) = collect(&mut socket, 2, 1).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    send_invoke_args(&mut socket, 3, "session:prompt", json!([host, "a", [], "steer"])).await;
+    let (result, _) = collect(&mut socket, 3, 1).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    send_invoke_args(&mut socket, 4, "session:prompt", json!([host, "b", [], "steer"])).await;
+    let (result, _) = collect(&mut socket, 4, 1).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    send_invoke_args(&mut socket, 5, "session:queue-convert", json!([host, "steering", 0, "followUp"])).await;
+    let (result, _) = collect(&mut socket, 5, 0).await;
+    assert_eq!(
+        result["value"],
+        json!({ "ok": true, "error": null, "cleared": { "steering": [], "followUp": [] } })
+    );
+    send_invoke_args(&mut socket, 6, "session:queue-clear", json!([host])).await;
+    let (result, _) = collect(&mut socket, 6, 0).await;
+    assert_eq!(
+        result["value"],
+        json!({ "ok": true, "error": null, "cleared": { "steering": ["b"], "followUp": ["a"] } })
+    );
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn queue_take_when_idle_returns_whole_queue() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("queue-idle");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_FAKE_QUEUE", r#"{"steering":["a"],"followUp":["c"]}"#);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let _ = collect_events(&mut socket, 1).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "go", [], null])).await;
+    let (result, _) = collect(&mut socket, 2, 0).await;
+    assert_eq!(result["value"]["ok"], json!(true));
+    send_invoke_args(&mut socket, 3, "session:queue-take", json!([host, "steering", 0])).await;
+    let (result, _) = collect(&mut socket, 3, 0).await;
+    assert_eq!(
+        result["value"],
+        json!({ "ok": true, "error": null, "cleared": { "steering": ["a"], "followUp": ["c"] } })
+    );
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::env::remove_var("PIWRIGHT_FAKE_QUEUE");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn queue_validation_rejects_bad_kind_index_and_host() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("queue-validation");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    send_invoke_args(&mut socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(&mut socket, 1, 0).await;
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    let _ = collect_events(&mut socket, 1).await;
+    send_invoke_args(&mut socket, 2, "session:queue-remove", json!([host, "bogus", 0])).await;
+    let (result, _) = collect(&mut socket, 2, 0).await;
+    assert_eq!(result["value"], json!({ "ok": false, "error": "Unknown queue kind" }));
+    send_invoke_args(&mut socket, 3, "session:queue-remove", json!([host, "steering", -1])).await;
+    let (result, _) = collect(&mut socket, 3, 0).await;
+    assert_eq!(result["value"], json!({ "ok": false, "error": "Invalid queue index" }));
+    send_invoke_args(&mut socket, 4, "session:queue-convert", json!([host, "steering", 0, "bogus"])).await;
+    let (result, _) = collect(&mut socket, 4, 0).await;
+    assert_eq!(result["value"], json!({ "ok": false, "error": "Unknown queue kind" }));
+    send_invoke_args(&mut socket, 5, "session:queue-clear", json!(["nope"])).await;
+    let (result, _) = collect(&mut socket, 5, 0).await;
+    assert_eq!(result["value"], json!({ "ok": false, "error": "Session not found" }));
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
 async fn abort_retry_cancels_pending_retry() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let dir = fresh_dir("abort-retry");
