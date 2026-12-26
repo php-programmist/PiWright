@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const PLATFORMS = ['win32-x64', 'linux-x64', 'darwin-x64', 'darwin-arm64'];
 
@@ -30,7 +31,11 @@ if (!existsSync(binary)) {
 }
 
 const env = { ...process.env };
-const pi = resolvePi(require);
+const uiDist = join(fileURLToPath(new URL('..', import.meta.url)), 'ui', 'dist');
+if (existsSync(join(uiDist, 'index.html'))) {
+  env.PIWRIGHT_UI_DIST = uiDist;
+}
+const pi = resolvePi();
 if (pi) {
   env.PIWRIGHT_PI_BIN = pi;
 }
@@ -48,18 +53,29 @@ child.on('exit', (code, signal) => {
   process.exit(code ?? 1);
 });
 
-function resolvePi(require) {
-  let manifest;
-  try {
-    manifest = require.resolve('@earendil-works/pi-coding-agent/package.json');
-  } catch {
-    return null;
+function resolvePi() {
+  for (let dir = dirname(fileURLToPath(import.meta.url)); ; dir = dirname(dir)) {
+    const modules = join(dir, 'node_modules');
+    const pkgDir = join(modules, '@earendil-works', 'pi-coding-agent');
+    if (existsSync(join(pkgDir, 'package.json'))) {
+      const shim = join(modules, '.bin', process.platform === 'win32' ? 'pi.cmd' : 'pi');
+      if (existsSync(shim)) {
+        return shim;
+      }
+      try {
+        const bin = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')).bin;
+        const rel = typeof bin === 'string' ? bin : Object.values(bin ?? {})[0];
+        if (rel) {
+          const path = join(pkgDir, rel);
+          if (existsSync(path)) {
+            return path;
+          }
+        }
+      } catch {}
+      return null;
+    }
+    if (dirname(dir) === dir) {
+      return null;
+    }
   }
-  const bin = JSON.parse(readFileSync(manifest, 'utf8')).bin;
-  const rel = typeof bin === 'string' ? bin : Object.values(bin ?? {})[0];
-  if (!rel) {
-    return null;
-  }
-  const path = join(dirname(manifest), rel);
-  return existsSync(path) ? path : null;
 }

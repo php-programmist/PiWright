@@ -57,9 +57,22 @@ pub fn loopback_addr(host: &str) -> Result<IpAddr, String> {
     }
 }
 
+pub fn env_ui_dist() -> Option<PathBuf> {
+    ui_dist_from(std::env::var("PIWRIGHT_UI_DIST").ok().as_deref())
+}
+
+pub fn ui_dist_from(env: Option<&str>) -> Option<PathBuf> {
+    let raw = env?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let dir = PathBuf::from(raw);
+    dir.join("index.html").is_file().then_some(dir)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{loopback_addr, parse_args, Args, DEFAULT_PORT};
+    use super::{loopback_addr, parse_args, ui_dist_from, Args, DEFAULT_PORT};
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     use std::path::PathBuf;
 
@@ -129,5 +142,29 @@ mod tests {
             loopback_addr("192.168.1.5"),
             Err("--host must be loopback, got 192.168.1.5".to_string())
         );
+    }
+
+    #[test]
+    fn ui_dist_requires_index_html() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "piwright-ui-dist-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::SeqCst)
+        ));
+        let good = base.join("good");
+        let empty = base.join("empty");
+        std::fs::create_dir_all(&good).expect("create good");
+        std::fs::create_dir_all(&empty).expect("create empty");
+        std::fs::write(good.join("index.html"), b"<html></html>").expect("write index");
+
+        assert_eq!(ui_dist_from(good.to_str()), Some(good.clone()));
+        assert_eq!(ui_dist_from(empty.to_str()), None);
+        assert_eq!(ui_dist_from(None), None);
+        assert_eq!(ui_dist_from(Some("")), None);
+        assert_eq!(ui_dist_from(Some("   ")), None);
+
+        std::fs::remove_dir_all(&base).expect("cleanup");
     }
 }

@@ -7,7 +7,8 @@
     "piwright": "bin/piwright.js"
   },
   "files": [
-    "bin"
+    "bin",
+    "ui"
   ],
   "engines": {
     "node": ">=18"

@@ -17,6 +17,10 @@ fn fail(message: &str) -> ! {
 }
 
 fn publish_ui(server: &piwright_core::RpcServer) {
+    if let Some(dir) = piwright_core::headless::env_ui_dist() {
+        server.set_static_root(dir);
+        return;
+    }
     let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     for (key, bytes) in context.assets.iter() {
