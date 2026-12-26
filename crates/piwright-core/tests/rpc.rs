@@ -519,6 +519,39 @@ async fn ssh_secrets_are_encrypted_and_survive_settings_set() {
 }
 
 #[tokio::test]
+async fn ssh_forget_host_key_removes_known_hosts_entry() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("ssh-forget-host-key");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    std::fs::create_dir_all(&dir).expect("user data");
+    std::fs::write(
+        dir.join("ssh-known-hosts.json"),
+        json!({ "srv.example:22": "sha256:aaa", "other.example:2222": "sha256:bbb" }).to_string(),
+    )
+    .expect("known hosts");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let entry = json!({ "id": "s1", "name": "srv", "host": "SRV.example", "port": 22, "user": "dev", "auth": "key" });
+    send_invoke_args(&mut socket, 1, "ssh:forget-host-key", json!([entry])).await;
+    let result = next_frame(&mut socket).await;
+    assert_eq!(result["ok"], json!(true));
+    assert_eq!(result["value"], json!({ "ok": true, "error": null }));
+    let saved: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("ssh-known-hosts.json")).expect("known hosts"),
+    )
+    .expect("valid json");
+    assert!(saved.get("srv.example:22").is_none(), "forgotten entry must be removed: {saved}");
+    assert_eq!(saved["other.example:2222"], json!("sha256:bbb"));
+    send_invoke_args(&mut socket, 2, "ssh:forget-host-key", json!([{ "id": "s1", "host": "", "port": 22, "user": "dev", "auth": "key" }])).await;
+    let invalid = next_frame(&mut socket).await;
+    assert_eq!(invalid["value"], json!({ "ok": false, "error": "Invalid server" }));
+    common::restore_user_data();
+    std::fs::remove_dir_all(&dir).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
 async fn telegram_token_is_encrypted_and_clearable() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let lines = install_logger();

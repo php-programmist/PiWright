@@ -1062,6 +1062,7 @@ const SETTINGS_GET_CHANNEL: &str = "settings:get";
 const SETTINGS_SET_CHANNEL: &str = "settings:set";
 const SSH_SET_SECRET_CHANNEL: &str = "ssh:set-secret";
 const SSH_SECRET_STATUS_CHANNEL: &str = "ssh:secret-status";
+const SSH_FORGET_HOST_KEY_CHANNEL: &str = "ssh:forget-host-key";
 const TELEGRAM_SET_TOKEN_CHANNEL: &str = "telegram:set-token";
 const TELEGRAM_TOKEN_STATUS_CHANNEL: &str = "telegram:token-status";
 const MODELS_LIST_CHANNEL: &str = "models:list";
@@ -1114,6 +1115,7 @@ fn reply(frame: &ClientFrame, shell: &ShellSlot, files: &FileHub, remote: &Remot
         "fs:list-dir" => crate::host_dirs::list_dir(frame.id, &frame.args),
         SSH_SET_SECRET_CHANNEL => ssh_set_secret(frame.id, &frame.args),
         SSH_SECRET_STATUS_CHANNEL => ssh_secret_status(frame.id, &frame.args),
+        SSH_FORGET_HOST_KEY_CHANNEL => ssh_forget_host_key(frame.id, &frame.args),
         TELEGRAM_SET_TOKEN_CHANNEL => telegram_set_token(frame.id, &frame.args),
         TELEGRAM_TOKEN_STATUS_CHANNEL => telegram_token_status(frame.id),
         MODELS_LIST_CHANNEL => models_list(frame.id, &frame.args),
@@ -1373,6 +1375,34 @@ fn ssh_secret_status(id: u64, args: &[Value]) -> ServerFrame {
         id,
         json!({ "hasPassword": has_password, "hasKeyPassphrase": has_key_passphrase }),
     )
+}
+
+fn ssh_forget_host_key(id: u64, args: &[Value]) -> ServerFrame {
+    let server = match args.first().and_then(Value::as_object) {
+        Some(server) => server,
+        None => return value_result(id, json!({ "ok": false, "error": "Invalid server" })),
+    };
+    let host = server.get("host").and_then(Value::as_str).unwrap_or("");
+    let user = server.get("user").and_then(Value::as_str).unwrap_or("");
+    let auth = server.get("auth").and_then(Value::as_str).unwrap_or("");
+    let port = server
+        .get("port")
+        .and_then(Value::as_u64)
+        .and_then(|port| u16::try_from(port).ok());
+    let valid = server.get("id").and_then(Value::as_str).is_some()
+        && !host.is_empty()
+        && !user.is_empty()
+        && matches!(auth, "password" | "key" | "agent")
+        && port.is_some();
+    let port = match port {
+        Some(port) if valid => port,
+        _ => return value_result(id, json!({ "ok": false, "error": "Invalid server" })),
+    };
+    let path = crate::window_state::user_data_dir().join("ssh-known-hosts.json");
+    match crate::pi::ssh::KnownHosts::new(path).forget(host, port) {
+        Ok(()) => value_result(id, json!({ "ok": true, "error": null })),
+        Err(error) => value_result(id, json!({ "ok": false, "error": error })),
+    }
 }
 
 fn telegram_set_token(id: u64, args: &[Value]) -> ServerFrame {

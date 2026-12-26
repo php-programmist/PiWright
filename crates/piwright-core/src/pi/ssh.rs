@@ -71,6 +71,14 @@ impl KnownHosts {
         self.write(&map)
     }
 
+    pub fn forget(&mut self, host: &str, port: u16) -> Result<(), String> {
+        let mut map = self.read().clone();
+        if map.remove(&host_key(host, port)).is_none() {
+            return Ok(());
+        }
+        self.write(&map)
+    }
+
     fn read(&mut self) -> &BTreeMap<String, String> {
         if self.cache.is_none() {
             let mut cache = BTreeMap::new();
@@ -622,6 +630,34 @@ mod tests {
             HostKeyState::Changed
         ));
         assert_eq!(std::fs::read(&path).expect("read file"), stored);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn known_hosts_forget_removes_only_target_entry() {
+        let dir = std::env::temp_dir().join(format!(
+            "pwr-known-hosts-forget-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let path = dir.join("known.json");
+        let mut known = KnownHosts::new(path.clone());
+        known.remember("host", 22, "sha256:aaa").expect("remember");
+        known
+            .remember("other", 2222, "sha256:bbb")
+            .expect("remember");
+        known.forget("HOST", 22).expect("forget");
+        assert!(matches!(
+            known.state("host", 22, "sha256:aaa"),
+            HostKeyState::New
+        ));
+        assert!(matches!(
+            known.state("other", 2222, "sha256:bbb"),
+            HostKeyState::Ok
+        ));
+        let stored = std::fs::read_to_string(&path).expect("read file");
+        assert!(!stored.contains("host:22"));
+        assert!(stored.contains("\"other:2222\": \"sha256:bbb\""));
         std::fs::remove_dir_all(&dir).ok();
     }
 
