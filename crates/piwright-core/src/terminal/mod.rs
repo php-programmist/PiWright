@@ -64,16 +64,20 @@ fn wsl_distro_from(settings: &Value) -> Option<String> {
     list_wsl_distros().into_iter().next()
 }
 
-fn available_posix_shells() -> Vec<(String, String)> {
+const POSIX_SHELL_DIRS: [&str; 4] = ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"];
+
+fn posix_shells_in(dirs: &[&str], exists: impl Fn(&str) -> bool) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for (id, label) in [("bash", "bash"), ("zsh", "zsh"), ("fish", "fish")] {
-        let in_usr_bin = std::path::Path::new(&format!("/usr/bin/{id}")).exists();
-        let in_bin = std::path::Path::new(&format!("/bin/{id}")).exists();
-        if in_usr_bin || in_bin {
+        if dirs.iter().any(|dir| exists(&format!("{dir}/{id}"))) {
             out.push((id.to_string(), label.to_string()));
         }
     }
     out
+}
+
+fn available_posix_shells() -> Vec<(String, String)> {
+    posix_shells_in(&POSIX_SHELL_DIRS, |path| std::path::Path::new(path).exists())
 }
 
 fn availability(settings: &Value, project: &Value) -> Availability {
@@ -857,5 +861,14 @@ mod tests {
         assert_eq!(decoder.decode(&sequence[..1]), "");
         assert_eq!(decoder.decode(&sequence[1..]), "\u{4E2D}");
         assert_eq!(decoder.decode(&[0xFFu8]), "\u{FFFD}");
+    }
+
+    #[test]
+    fn posix_shells_include_homebrew_directories() {
+        let fish = posix_shells_in(&POSIX_SHELL_DIRS, |path| path == "/opt/homebrew/bin/fish");
+        assert_eq!(fish, vec![("fish".to_string(), "fish".to_string())]);
+        let zsh = posix_shells_in(&POSIX_SHELL_DIRS, |path| path == "/usr/local/bin/zsh");
+        assert_eq!(zsh, vec![("zsh".to_string(), "zsh".to_string())]);
+        assert!(posix_shells_in(&POSIX_SHELL_DIRS, |_| false).is_empty());
     }
 }

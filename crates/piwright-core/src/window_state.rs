@@ -64,7 +64,7 @@ pub fn user_data_dir_from(explicit: Option<&OsStr>, base: Option<&Path>) -> Path
     }
 }
 
-#[cfg(any(not(windows), test))]
+#[cfg(any(all(not(windows), not(target_os = "macos")), test))]
 fn xdg_data_base(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     if let Some(dir) = xdg_data_home {
         if !dir.is_empty() {
@@ -77,12 +77,26 @@ fn xdg_data_base(xdg_data_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn macos_data_base(home: Option<&OsStr>) -> Option<PathBuf> {
+    match home {
+        Some(dir) if !dir.is_empty() => Some(
+            PathBuf::from(dir).join("Library").join("Application Support"),
+        ),
+        _ => None,
+    }
+}
+
 fn data_base() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         std::env::var_os("APPDATA").map(PathBuf::from)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        macos_data_base(std::env::var_os("HOME").as_deref())
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     {
         xdg_data_base(
             std::env::var_os("XDG_DATA_HOME").as_deref(),
@@ -263,5 +277,15 @@ mod tests {
         );
         assert_eq!(xdg_data_base(None, None), None);
         assert_eq!(xdg_data_base(None, Some(OsStr::new(""))), None);
+    }
+
+    #[test]
+    fn macos_data_base_prefers_home_application_support() {
+        assert_eq!(
+            macos_data_base(Some(OsStr::new("/Users/me"))),
+            Some(PathBuf::from("/Users/me/Library/Application Support"))
+        );
+        assert_eq!(macos_data_base(None), None);
+        assert_eq!(macos_data_base(Some(OsStr::new(""))), None);
     }
 }

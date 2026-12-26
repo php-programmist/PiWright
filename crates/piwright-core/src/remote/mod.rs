@@ -367,6 +367,10 @@ fn is_virtual_adapter_name(name: &str) -> bool {
         "tap",
         "tun",
         "utun",
+        "bridge",
+        "awdl",
+        "llw",
+        "anpi",
         "tailscale",
         "zerotier",
         "bluetooth",
@@ -1216,7 +1220,18 @@ mod tests {
 
     #[test]
     fn virtual_adapter_names_are_skipped_for_the_phone() {
-        for name in ["docker0", "veth1a2b", "br-9f", "tun0", "tailscale0", "vEthernet (WSL)"] {
+        for name in [
+            "docker0",
+            "veth1a2b",
+            "br-9f",
+            "tun0",
+            "tailscale0",
+            "vEthernet (WSL)",
+            "bridge0",
+            "awdl0",
+            "llw0",
+            "anpi0",
+        ] {
             assert!(is_virtual_adapter_name(name), "{name}");
         }
         for name in ["eth0", "wlan0", "en0", "enp3s0"] {
