@@ -160,6 +160,28 @@ jobs:
           pattern: installers-*
           path: release
           merge-multiple: true
+      - name: latest.yml
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mapfile -t installers < <(ls release/PiWright_*_x64-setup.exe)
+          if [ "${#installers[@]}" != 1 ]; then
+            echo "expected one PiWright_*_x64-setup.exe, got ${#installers[@]}" >&2
+            exit 1
+          fi
+          installer="${installers[0]}"
+          name="$(basename "$installer")"
+          size="$(stat -c %s "$installer")"
+          sha512="$(openssl dgst -sha512 -binary "$installer" | base64 -w0)"
+          cat > release/latest.yml <<EOF
+          version: $version
+          files:
+            - url: $name
+              sha512: "$sha512"
+              size: $size
+          path: $name
+          sha512: "$sha512"
+          EOF
       - uses: softprops/action-gh-release@v2
         with:
           files: release/*
