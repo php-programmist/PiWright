@@ -18,6 +18,7 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 static ENV_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(windows)]
 const ECHO_SCRIPT: &str = r#"$reader = New-Object System.IO.StreamReader([Console]::OpenStandardInput())
 $writer = New-Object System.IO.StreamWriter([Console]::OpenStandardOutput())
 $writer.AutoFlush = $true
@@ -35,6 +36,7 @@ while ($true) {
 }
 "#;
 
+#[cfg(windows)]
 const TIMEOUT_SCRIPT: &str = "[Console]::Error.WriteLine('probe-timeout-marker')\nStart-Sleep -Seconds 30\n";
 
 mod common;
@@ -73,6 +75,7 @@ async fn drop_server(server: RpcServer) {
     tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
 }
 
+#[cfg(windows)]
 fn powershell_count() -> usize {
     match std::process::Command::new("tasklist").args(["/FI", "IMAGENAME eq powershell.exe", "/NH"]).output() {
         Ok(out) => String::from_utf8_lossy(&out.stdout)
@@ -175,6 +178,7 @@ async fn mcp_list_missing_file() {
     drop_server(server).await;
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn mcp_probe_stdio_success() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
@@ -208,6 +212,7 @@ async fn mcp_probe_stdio_success() {
     drop_server(server).await;
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn mcp_probe_stdio_timeout_kills_child() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
