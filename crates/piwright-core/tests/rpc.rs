@@ -161,7 +161,7 @@ async fn right_secret_receives_hello_first() {
     let hello = next_frame(&mut socket).await;
     assert_eq!(hello["t"], "hello");
     assert_eq!(hello["platform"], piwright_core::platform());
-    assert_eq!(hello["version"], "1.0.0");
+    assert_eq!(hello["version"], env!("CARGO_PKG_VERSION"));
     drop_server(server).await;
 }
 
