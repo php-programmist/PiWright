@@ -101,7 +101,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: npm-${{ matrix.key }}
-          path: tmp/npm-pack/dist/*.tgz
+          path: tmp/npm-pack/dist/php-programmist-core-*.tgz
+      - uses: actions/upload-artifact@v4
+        if: matrix.key == 'win32-x64'
+        with:
+          name: npm-launcher
+          path: tmp/npm-pack/dist/piwright-server-*.tgz
       - uses: actions/upload-artifact@v4
         with:
           name: binary-${{ matrix.key }}
@@ -131,6 +136,11 @@ jobs:
       - name: publish
         run: |
           for tarball in dist/*.tgz; do
+            read -r name version < <(tar -xOf "$tarball" package/package.json | node -e "const p=JSON.parse(require('fs').readFileSync(0,'utf8'));process.stdout.write(p.name+' '+p.version)")
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "skip $name@$version: already published"
+              continue
+            fi
             npm publish "./$tarball" --provenance --access public
           done
         env:
