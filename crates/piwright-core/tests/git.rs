@@ -559,6 +559,224 @@ async fn log_graph_marks_follow_branch_push_state() {
     std::fs::remove_dir_all(&remote).ok();
 }
 
+fn git_out(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("git spawn");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[tokio::test]
+async fn commit_file_diff_reads_parent_and_commit_blobs() {
+    let dir = fresh_dir("commit-diff");
+    init_repo(&dir);
+    std::fs::write(dir.join("a.txt"), b"one\n").expect("write");
+    std::fs::write(dir.join("bin.dat"), b"a\0b").expect("write");
+    git_in(&dir, &["add", "."]);
+    git_in(&dir, &["commit", "-m", "first"]);
+    std::fs::write(dir.join("a.txt"), b"two\n").expect("write");
+    std::fs::write(dir.join("added.txt"), b"fresh\n").expect("write");
+    std::fs::write(dir.join("empty.txt"), b"").expect("write");
+    std::fs::remove_file(dir.join("bin.dat")).expect("remove");
+    git_in(&dir, &["add", "-A"]);
+    git_in(&dir, &["commit", "-m", "second"]);
+    let head = git_out(&dir, &["rev-parse", "HEAD"]);
+
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+
+    let modified = invoke(&mut socket, 1, "git:commit-file-diff", json!([project(&dir), head, "a.txt"])).await;
+    assert_eq!(modified["ok"], json!(true));
+    assert_eq!(modified["original"], json!("one\n"));
+    assert_eq!(modified["modified"], json!("two\n"));
+
+    let added = invoke(&mut socket, 2, "git:commit-file-diff", json!([project(&dir), head, "added.txt"])).await;
+    assert_eq!(added["ok"], json!(true));
+    assert_eq!(added["original"], json!(""));
+    assert_eq!(added["modified"], json!("fresh\n"));
+
+    let empty = invoke(&mut socket, 3, "git:commit-file-diff", json!([project(&dir), head, "empty.txt"])).await;
+    assert_eq!(empty["ok"], json!(true));
+    assert_eq!(empty["original"], json!(""));
+    assert_eq!(empty["modified"], json!(""));
+
+    let deleted = invoke(&mut socket, 4, "git:commit-file-diff", json!([project(&dir), head, "bin.dat"])).await;
+    assert_eq!(deleted["ok"], json!(true));
+    assert_eq!(deleted["original"], json!("(binary file)"));
+    assert_eq!(deleted["modified"], json!(""));
+
+    let absent = invoke(&mut socket, 5, "git:commit-file-diff", json!([project(&dir), head, "nope.txt"])).await;
+    assert_eq!(absent["ok"], json!(false));
+
+    let unknown = invoke(
+        &mut socket,
+        6,
+        "git:commit-file-diff",
+        json!([project(&dir), "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef", "a.txt"]),
+    )
+    .await;
+    assert_eq!(unknown["ok"], json!(false));
+
+    drop_server(server).await;
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn file_diff_reads_head_and_worktree_content() {
+    let dir = fresh_dir("file-diff");
+    init_repo(&dir);
+    std::fs::write(dir.join("a.txt"), b"one\n").expect("write");
+    git_in(&dir, &["add", "."]);
+    git_in(&dir, &["commit", "-m", "first"]);
+    std::fs::write(dir.join("a.txt"), b"two\n").expect("write");
+    std::fs::write(dir.join("new.txt"), b"fresh\n").expect("write");
+
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+
+    let tracked = invoke(&mut socket, 1, "git:file-diff", json!([project(&dir), "a.txt"])).await;
+    assert_eq!(tracked["ok"], json!(true));
+    assert_eq!(tracked["original"], json!("one\n"));
+    assert_eq!(tracked["modified"], json!("two\n"));
+
+    let untracked = invoke(&mut socket, 2, "git:file-diff", json!([project(&dir), "new.txt"])).await;
+    assert_eq!(untracked["ok"], json!(true));
+    assert_eq!(untracked["original"], json!(""));
+    assert_eq!(untracked["modified"], json!("fresh\n"));
+
+    drop_server(server).await;
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn conflict_state_detects_merge_and_rebase() {
+    let dir = fresh_dir("conflict-state");
+    init_repo(&dir);
+    std::fs::write(dir.join("a.txt"), b"base\n").expect("write");
+    git_in(&dir, &["add", "."]);
+    git_in(&dir, &["commit", "-m", "base"]);
+    git_in(&dir, &["checkout", "-b", "other"]);
+    std::fs::write(dir.join("a.txt"), b"other\n").expect("write");
+    git_in(&dir, &["commit", "-am", "other"]);
+    git_in(&dir, &["checkout", "main"]);
+    std::fs::write(dir.join("a.txt"), b"main\n").expect("write");
+    git_in(&dir, &["commit", "-am", "main"]);
+
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+
+    let clean = invoke(&mut socket, 1, "git:conflict-state", json!([project(&dir)])).await;
+    assert_eq!(clean["state"], json!("none"));
+
+    let merge = std::process::Command::new("git")
+        .args(["merge", "other"])
+        .current_dir(&dir)
+        .output()
+        .expect("merge");
+    assert!(!merge.status.success(), "merge should conflict");
+    let merged = invoke(&mut socket, 2, "git:conflict-state", json!([project(&dir)])).await;
+    assert_eq!(merged["state"], json!("merge"));
+    git_in(&dir, &["merge", "--abort"]);
+
+    std::fs::create_dir_all(dir.join(".git").join("rebase-merge")).expect("mkdir");
+    let rebased = invoke(&mut socket, 3, "git:conflict-state", json!([project(&dir)])).await;
+    assert_eq!(rebased["state"], json!("rebase"));
+    std::fs::remove_dir_all(dir.join(".git").join("rebase-merge")).expect("rmdir");
+
+    let clean_again = invoke(&mut socket, 4, "git:conflict-state", json!([project(&dir)])).await;
+    assert_eq!(clean_again["state"], json!("none"));
+
+    drop_server(server).await;
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn closest_local_branch_picks_nearest_branch() {
+    let dir = fresh_dir("closest-branch");
+    init_repo(&dir);
+    std::fs::write(dir.join("a.txt"), b"base\n").expect("write");
+    git_in(&dir, &["add", "."]);
+    git_in(&dir, &["commit", "-m", "base"]);
+    git_in(&dir, &["checkout", "-b", "feature"]);
+    std::fs::write(dir.join("b.txt"), b"one\n").expect("write");
+    git_in(&dir, &["add", "b.txt"]);
+    git_in(&dir, &["commit", "-m", "feature one"]);
+    let first = git_out(&dir, &["rev-parse", "HEAD"]);
+    git_in(&dir, &["checkout", "-b", "other", first.as_str()]);
+    std::fs::write(dir.join("c.txt"), b"other\n").expect("write");
+    git_in(&dir, &["add", "c.txt"]);
+    git_in(&dir, &["commit", "-m", "other work"]);
+    git_in(&dir, &["checkout", "feature"]);
+    std::fs::write(dir.join("d.txt"), b"two\n").expect("write");
+    git_in(&dir, &["add", "d.txt"]);
+    git_in(&dir, &["commit", "-m", "feature two"]);
+
+    let native = piwright_core::git::exec::Project {
+        kind: "native".to_string(),
+        dir: dir.to_string_lossy().into_owned(),
+        server_id: None,
+    };
+    assert_eq!(
+        piwright_core::git::push::closest_local_branch(&native, &dir, "feature").await.as_deref(),
+        Some("other")
+    );
+    assert_eq!(
+        piwright_core::git::push::closest_local_branch(&native, &dir, "HEAD").await.as_deref(),
+        Some("other")
+    );
+    assert_eq!(
+        piwright_core::git::push::closest_local_branch(&native, &dir, "other").await.as_deref(),
+        Some("feature")
+    );
+    assert_eq!(piwright_core::git::push::closest_local_branch(&native, &dir, "nope").await, None);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn push_preview_without_remote_uses_closest_local_branch() {
+    let dir = fresh_dir("push-preview-local");
+    init_repo(&dir);
+    std::fs::write(dir.join("a.txt"), b"base\n").expect("write");
+    git_in(&dir, &["add", "."]);
+    git_in(&dir, &["commit", "-m", "base"]);
+    git_in(&dir, &["checkout", "-b", "feature"]);
+    std::fs::write(dir.join("b.txt"), b"one\n").expect("write");
+    git_in(&dir, &["add", "b.txt"]);
+    git_in(&dir, &["commit", "-m", "feature one"]);
+    std::fs::write(dir.join("c.txt"), b"two\n").expect("write");
+    git_in(&dir, &["add", "c.txt"]);
+    git_in(&dir, &["commit", "-m", "feature two"]);
+
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+
+    let preview = invoke(&mut socket, 1, "git:push-preview", json!([project(&dir), "feature"])).await;
+    assert_eq!(preview["ok"], json!(true));
+    assert_eq!(preview["upstream"], Value::Null);
+    assert_eq!(preview["commitCount"], json!(2));
+    let subjects: Vec<String> = preview["commits"]
+        .as_array()
+        .expect("commits")
+        .iter()
+        .map(|entry| entry["subject"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(subjects, vec!["feature two".to_string(), "feature one".to_string()]);
+
+    drop_server(server).await;
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[tokio::test]
 async fn generate_message_over_ssh_uses_ssh_pi() {
     let _guard = GEN_LOCK.lock().await;
