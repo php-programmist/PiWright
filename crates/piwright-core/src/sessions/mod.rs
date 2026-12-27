@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -2651,7 +2651,12 @@ pub(crate) fn wsl_command(dir: &str, args: &[String], extra_env: &[(String, Stri
     }
 }
 
+static WSL_PI_CACHE: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
 fn probe_wsl_pi(distro: &str) -> Option<String> {
+    if let Some(path) = WSL_PI_CACHE.lock().ok().and_then(|cache| cache.get(distro).cloned()) {
+        return Some(path);
+    }
     let output = hide_console(&mut std::process::Command::new("wsl.exe"))
         .args(["-d", distro, "--exec", "bash", "-lic", WSL_PI_PROBE_SCRIPT])
         .output()
@@ -2659,7 +2664,11 @@ fn probe_wsl_pi(distro: &str) -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    parse_wsl_pi_path(&String::from_utf8_lossy(&output.stdout))
+    let path = parse_wsl_pi_path(&String::from_utf8_lossy(&output.stdout))?;
+    if let Ok(mut cache) = WSL_PI_CACHE.lock() {
+        cache.insert(distro.to_string(), path.clone());
+    }
+    Some(path)
 }
 
 const SSH_PI_PROBE: &str = r#"command -v pi 2>/dev/null || { [ -x "$HOME/.local/bin/pi" ] && echo "$HOME/.local/bin/pi"; } || { [ -x "/usr/local/bin/pi" ] && echo "/usr/local/bin/pi"; } || { [ -x "/usr/bin/pi" ] && echo "/usr/bin/pi"; }"#;
