@@ -74,11 +74,16 @@ async fn rpc(socket: &mut Socket, id: u64, channel: &str, args: Value) -> Value 
 }
 
 async fn collect(socket: &mut Socket, id: u64, min_events: usize) -> (Value, Vec<Value>) {
-    let mut events = Vec::new();
+    collect_until(socket, id, None, min_events).await
+}
+
+async fn collect_until(socket: &mut Socket, id: u64, kind: Option<&str>, min_events: usize) -> (Value, Vec<Value>) {
+    let mut events: Vec<Value> = Vec::new();
     let mut result = None;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        if result.is_some() && events.len() >= min_events {
+        let kind_seen = kind.is_none_or(|kind| events.iter().any(|event| event["event"]["type"] == json!(kind)));
+        if result.is_some() && events.len() >= min_events && kind_seen {
             return (result.expect("result"), events);
         }
         let frame = tokio::time::timeout_at(deadline, next_frame(socket))
@@ -92,9 +97,9 @@ async fn collect(socket: &mut Socket, id: u64, min_events: usize) -> (Value, Vec
     }
 }
 
-async fn prompt_collect(socket: &mut Socket, id: u64, host: &str, marker: &str) -> (Value, Vec<Value>) {
+async fn prompt_collect(socket: &mut Socket, id: u64, host: &str, marker: &str, kind: &str) -> (Value, Vec<Value>) {
     send(socket, id, "session:prompt", json!([host, marker, [], null])).await;
-    collect(socket, id, 1).await
+    collect_until(socket, id, Some(kind), 1).await
 }
 
 async fn wait_event(socket: &mut Socket, kind: &str) -> Value {
@@ -144,7 +149,7 @@ async fn confirm_roundtrip_and_first_wins() {
     let mut socket = connect(&server).await;
     let host = open_host(&mut socket, 1, &env).await;
 
-    let (prompt, events) = prompt_collect(&mut socket, 2, &host, "dlg-confirm").await;
+    let (prompt, events) = prompt_collect(&mut socket, 2, &host, "dlg-confirm", "dialog_open").await;
     assert_eq!(prompt["ok"], json!(true), "{prompt}");
     let open = event(&events, "dialog_open");
     assert_eq!(open["id"], json!("d1"));
@@ -188,7 +193,7 @@ async fn ask_dialog_decodes_and_roundtrips_answers() {
     let mut socket = connect(&server).await;
     let host = open_host(&mut socket, 1, &env).await;
 
-    let (prompt, events) = prompt_collect(&mut socket, 2, &host, "dlg-ask").await;
+    let (prompt, events) = prompt_collect(&mut socket, 2, &host, "dlg-ask", "dialog_open").await;
     assert_eq!(prompt["ok"], json!(true), "{prompt}");
     let open = event(&events, "dialog_open");
     assert_eq!(open["dialog"]["kind"], json!("ask"));
@@ -228,7 +233,7 @@ async fn input_dialog_carries_placeholder() {
     let mut socket = connect(&server).await;
     let host = open_host(&mut socket, 1, &env).await;
 
-    let (prompt, events) = prompt_collect(&mut socket, 2, &host, "dlg-input").await;
+    let (prompt, events) = prompt_collect(&mut socket, 2, &host, "dlg-input", "dialog_open").await;
     assert_eq!(prompt["ok"], json!(true), "{prompt}");
     let open = event(&events, "dialog_open");
     assert_eq!(open["dialog"]["kind"], json!("input"));
@@ -299,7 +304,7 @@ async fn pending_dialogs_lists_open_dialogs() {
     let mut socket = connect(&server).await;
     let host = open_host(&mut socket, 1, &env).await;
 
-    let (_prompt, _events) = prompt_collect(&mut socket, 2, &host, "dlg-confirm").await;
+    let (_prompt, _events) = prompt_collect(&mut socket, 2, &host, "dlg-confirm", "dialog_open").await;
 
     let pending = rpc(&mut socket, 3, "session:pending-dialogs", json!([])).await;
     let list = pending["value"].as_array().expect("array").clone();
@@ -319,7 +324,7 @@ async fn dialog_expires_after_timeout() {
     let mut socket = connect(&server).await;
     let host = open_host(&mut socket, 1, &env).await;
 
-    let (prompt, events) = prompt_collect(&mut socket, 2, &host, "dlg-timeout").await;
+    let (prompt, events) = prompt_collect(&mut socket, 2, &host, "dlg-timeout", "dialog_open").await;
     assert_eq!(prompt["ok"], json!(true), "{prompt}");
     let open = event(&events, "dialog_open");
     assert_eq!(open["id"], json!("d4"));
@@ -350,7 +355,7 @@ async fn set_status_strips_ansi() {
     let mut socket = connect(&server).await;
     let host = open_host(&mut socket, 1, &env).await;
 
-    let (prompt, events) = prompt_collect(&mut socket, 2, &host, "dlg-status").await;
+    let (prompt, events) = prompt_collect(&mut socket, 2, &host, "dlg-status", "extension_status").await;
     assert_eq!(prompt["ok"], json!(true), "{prompt}");
     let status = event(&events, "extension_status");
     assert_eq!(status["key"], json!("k"));
@@ -367,13 +372,13 @@ async fn notify_emits_chat_event() {
     let mut socket = connect(&server).await;
     let host = open_host(&mut socket, 1, &env).await;
 
-    let (prompt, events) = prompt_collect(&mut socket, 2, &host, "dlg-notify").await;
+    let (prompt, events) = prompt_collect(&mut socket, 2, &host, "dlg-notify", "notify").await;
     assert_eq!(prompt["ok"], json!(true), "{prompt}");
     let notify = event(&events, "notify");
     assert_eq!(notify["message"], json!("line1\nline2"));
     assert_eq!(notify["isError"], json!(true));
 
-    let (prompt, events) = prompt_collect(&mut socket, 3, &host, "dlg-notify-info").await;
+    let (prompt, events) = prompt_collect(&mut socket, 3, &host, "dlg-notify-info", "notify").await;
     assert_eq!(prompt["ok"], json!(true), "{prompt}");
     let info = event(&events, "notify");
     assert_eq!(info["message"], json!("info line"));
@@ -407,7 +412,7 @@ async fn ask_answer_records_qa_into_linked_card() {
     assert_eq!(commented["value"]["ok"], json!(true));
 
     let host = open_host(&mut socket, 4, &env).await;
-    let (prompt, events) = prompt_collect(&mut socket, 5, &host, "dlg-ask").await;
+    let (prompt, events) = prompt_collect(&mut socket, 5, &host, "dlg-ask", "dialog_open").await;
     assert_eq!(prompt["ok"], json!(true));
     let open = event(&events, "dialog_open");
     let dialog_id = open["id"].as_str().expect("dialog id").to_string();
@@ -475,7 +480,7 @@ async fn ask_cancelled_answer_records_nothing() {
     assert_eq!(commented["value"]["ok"], json!(true));
 
     let host = open_host(&mut socket, 4, &env).await;
-    let (prompt, events) = prompt_collect(&mut socket, 5, &host, "dlg-ask").await;
+    let (prompt, events) = prompt_collect(&mut socket, 5, &host, "dlg-ask", "dialog_open").await;
     assert_eq!(prompt["ok"], json!(true));
     let open = event(&events, "dialog_open");
     let dialog_id = open["id"].as_str().expect("dialog id").to_string();
