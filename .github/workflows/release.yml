@@ -28,11 +28,6 @@ jobs:
             binary: piwright-desktop
             ext: ''
             tauri_args: --no-bundle
-          - os: macos-15
-            key: darwin-arm64
-            binary: piwright-desktop
-            ext: ''
-            tauri_args: --no-bundle
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
