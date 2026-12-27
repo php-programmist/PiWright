@@ -6,8 +6,6 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 
 use crate::git::exec::{wsl_cwd_for, wsl_distro, ExecResult, Project, NO_WSL_DISTRO};
-use crate::pi::shell::bash_command;
-use crate::pi::wsl::build_wsl_spawn_args;
 use crate::settings;
 use crate::win_spawn::hide_console;
 
@@ -242,8 +240,7 @@ async fn run_glab(project: Option<&Project>, args: &[&str]) -> ProbeRun {
                 .unwrap_or_default();
             let posix = wsl_cwd_for(&distro, &dir_text);
             let owned: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-            let command = bash_command("glab", &owned);
-            let spawn_args = build_wsl_spawn_args(&distro, posix.as_deref(), &command);
+            let spawn_args = super::service::wsl_glab_spawn_args(&distro, posix.as_deref(), &owned);
             let mut cmd = Command::new("wsl.exe");
             hide_console(&mut cmd);
             cmd.args(&spawn_args)

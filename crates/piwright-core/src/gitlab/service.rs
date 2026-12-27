@@ -1,8 +1,9 @@
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -13,7 +14,7 @@ use crate::git::exec::{
     NO_WSL_DISTRO,
 };
 use crate::pi::shell::bash_command;
-use crate::pi::wsl::build_wsl_spawn_args;
+use crate::pi::wsl::{build_wsl_spawn_args, build_wsl_spawn_args_plain};
 use crate::win_spawn::hide_console;
 
 use super::parse::{
@@ -382,6 +383,43 @@ async fn run_ssh_to_file(project: &Project, cwd: &Path, args: &[String], dest: &
     ExecResult { code: 0, stdout: String::new(), stderr }
 }
 
+pub const WSL_GLAB_PROBE_SCRIPT: &str = "command -v glab 2>/dev/null || { [ -x /snap/bin/glab ] && echo /snap/bin/glab; } || { [ -x \"$HOME/.local/bin/glab\" ] && echo \"$HOME/.local/bin/glab\"; } || { [ -x /usr/local/bin/glab ] && echo /usr/local/bin/glab; } || { [ -x /usr/bin/glab ] && echo /usr/bin/glab; }";
+
+static WSL_GLAB_CACHE: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+pub fn parse_wsl_glab_path(stdout: &str) -> Option<String> {
+    stdout
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && line.contains("/glab"))
+        .map(str::to_string)
+}
+
+fn probe_wsl_glab(distro: &str) -> Option<String> {
+    if let Some(path) = WSL_GLAB_CACHE.lock().ok().and_then(|cache| cache.get(distro).cloned()) {
+        return Some(path);
+    }
+    let output = hide_console(&mut std::process::Command::new("wsl.exe"))
+        .args(["-d", distro, "--exec", "bash", "-lic", WSL_GLAB_PROBE_SCRIPT])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let path = parse_wsl_glab_path(&String::from_utf8_lossy(&output.stdout))?;
+    if let Ok(mut cache) = WSL_GLAB_CACHE.lock() {
+        cache.insert(distro.to_string(), path.clone());
+    }
+    Some(path)
+}
+
+pub(crate) fn wsl_glab_spawn_args(distro: &str, wsl_cwd: Option<&str>, args: &[String]) -> Vec<String> {
+    match probe_wsl_glab(distro) {
+        Some(path) => build_wsl_spawn_args_plain(distro, wsl_cwd, &bash_command(&path, args)),
+        None => build_wsl_spawn_args(distro, wsl_cwd, &bash_command("glab", args)),
+    }
+}
+
 fn spawn_child(project: &Project, args: &[String], cwd: &Path) -> Result<tokio::process::Child, std::io::Error> {
     match project.kind.as_str() {
         "wsl" => {
@@ -391,8 +429,7 @@ fn spawn_child(project: &Project, args: &[String], cwd: &Path) -> Result<tokio::
             };
             let dir = cwd.to_string_lossy().into_owned();
             let posix = wsl_cwd_for(&distro, &dir);
-            let command = bash_command("glab", args);
-            let spawn_args = build_wsl_spawn_args(&distro, posix.as_deref(), &command);
+            let spawn_args = wsl_glab_spawn_args(&distro, posix.as_deref(), args);
             let mut cmd = Command::new("wsl.exe");
             hide_console(&mut cmd);
             cmd.args(&spawn_args)

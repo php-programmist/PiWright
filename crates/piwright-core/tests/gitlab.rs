@@ -576,6 +576,70 @@ async fn fake_glab_lists_mrs_and_runs_ci_actions() {
     assert!(log_text.contains("ci cancel job 4"), "{log_text}");
 }
 
+#[test]
+fn parse_wsl_glab_path_picks_first_line_with_glab_and_ignores_noise() {
+    let stdout = "banner noise\n\n  /home/dev/.local/bin/glab  \n/usr/bin/glab\n";
+    assert_eq!(
+        piwright_core::gitlab::service::parse_wsl_glab_path(stdout).as_deref(),
+        Some("/home/dev/.local/bin/glab")
+    );
+    assert_eq!(piwright_core::gitlab::service::parse_wsl_glab_path("only noise\n"), None);
+}
+
+const FAKE_GLAB_REPO_VIEW: &str = r#"
+fn main() {
+    let joined = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
+    if let Ok(path) = std::env::var("PIWRIGHT_FAKE_GLAB_LOG") {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+        let _ = writeln!(file, "{joined}");
+    }
+    if joined.starts_with("mr list") {
+        println!("[{{\"iid\":7,\"title\":\"T\",\"source_branch\":\"s\",\"target_branch\":\"main\"}}]");
+    } else if joined.starts_with("repo view") {
+        println!("{{\"path_with_namespace\":\"g/p\"}}");
+    } else if joined.starts_with("api graphql") {
+        println!("{{}}");
+    } else {
+        eprintln!("unexpected {joined}");
+        std::process::exit(2);
+    }
+}
+"#;
+
+#[tokio::test]
+async fn mr_list_caches_repo_view_project_path() {
+    let _lock = env_lock();
+    let dir = std::env::temp_dir().join(format!("pwr-gitlab-path-cache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("dir");
+    let src = dir.join("fake.rs");
+    let exe = dir.join("glab.exe");
+    let log = dir.join("log.txt");
+    std::fs::write(&src, FAKE_GLAB_REPO_VIEW).expect("src");
+    let status = std::process::Command::new(rustc_bin())
+        .arg(&src)
+        .arg("-o")
+        .arg(&exe)
+        .status()
+        .expect("rustc");
+    assert!(status.success(), "rustc");
+    let _bin = EnvVar::set("PIWRIGHT_GLAB_BIN", &exe);
+    let _log = EnvVar::set("PIWRIGHT_FAKE_GLAB_LOG", &log);
+    let project = json!({"kind": "native", "dir": dir});
+    for _ in 0..2 {
+        let (ok, value, error) =
+            result(invoke(&frame("gitlab:mr-list", json!([project.clone(), null])), empty_shell()).await);
+        assert!(ok);
+        assert_eq!(error, None);
+        let value = value.expect("value");
+        assert_eq!(value["ok"], json!(true), "{value}");
+        assert_eq!(value["items"][0]["iid"], json!(7));
+    }
+    let log_text = std::fs::read_to_string(&log).expect("log");
+    assert_eq!(log_text.matches("repo view").count(), 1, "{log_text}");
+}
+
 fn rustc_bin() -> std::path::PathBuf {
     if let Ok(cargo) = std::env::var("CARGO") {
         let sibling = std::path::Path::new(&cargo).parent().unwrap().join("rustc.exe");

@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+
 use serde_json::{json, Value};
 
 use crate::git::exec::{body, fail, Project};
@@ -44,23 +47,42 @@ pub async fn mr_list(id: u64, args: &[Value]) -> ServerFrame {
     }
 }
 
+static PROJECT_PATH_CACHE: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn project_path_key(project: &Project, repo: Option<&str>) -> String {
+    format!("{}|{}", project.dir, repo.unwrap_or(""))
+}
+
+async fn repo_project_path(project: &Project, repo: Option<&str>) -> Option<String> {
+    let key = project_path_key(project, repo);
+    if let Some(path) = PROJECT_PATH_CACHE.lock().ok().and_then(|cache| cache.get(&key).cloned()) {
+        return Some(path);
+    }
+    let repo_view = run_json(project, repo, &["repo".to_string(), "view".to_string()], GLAB_TIMEOUT).await;
+    if !repo_view.ok {
+        return None;
+    }
+    let path = repo_view
+        .data
+        .as_ref()
+        .and_then(|data| data.get("path_with_namespace"))
+        .and_then(Value::as_str)
+        .filter(|ns| !ns.is_empty())?
+        .to_string();
+    if let Ok(mut cache) = PROJECT_PATH_CACHE.lock() {
+        cache.insert(key, path.clone());
+    }
+    Some(path)
+}
+
 async fn enrich_pipeline_statuses(project: &Project, repo: Option<&str>, raw: &Value, items: &mut [Value]) {
     if items.is_empty() {
         return;
     }
-    let mut path = parse::mr_project_path(raw);
-    if path.is_none() {
-        let repo_view = run_json(project, repo, &["repo".to_string(), "view".to_string()], GLAB_TIMEOUT).await;
-        if repo_view.ok {
-            let ns = repo_view
-                .data
-                .as_ref()
-                .and_then(|data| data.get("path_with_namespace"))
-                .and_then(Value::as_str)
-                .filter(|ns| !ns.is_empty());
-            path = ns.map(str::to_string);
-        }
-    }
+    let path = match parse::mr_project_path(raw) {
+        Some(path) => Some(path),
+        None => repo_project_path(project, repo).await,
+    };
     let Some(path) = path else { return };
     let iids: Vec<i64> = items.iter().filter_map(|item| item.get("iid").and_then(Value::as_i64)).collect();
     if iids.is_empty() {
