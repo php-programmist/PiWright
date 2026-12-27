@@ -57,9 +57,32 @@ $coreName = "core-$hostKey"
 $coreStage = Join-Path $stage $coreName
 New-Item -ItemType Directory -Force -Path (Join-Path $coreStage 'bin') | Out-Null
 Copy-Item (Join-Path $npmDir "$coreName\package.json") (Join-Path $coreStage 'package.json')
+Copy-Item (Join-Path $npmDir "$coreName\README.md") (Join-Path $coreStage 'README.md')
 Copy-Item $binary (Join-Path $coreStage "bin\$binaryName")
 
 $utf8 = [Text.UTF8Encoding]::new($false)
+
+$readmeSrc = Join-Path $npmDir 'piwright\README.md'
+if (-not (Test-Path $readmeSrc)) { throw "missing $readmeSrc" }
+$readme = Get-Content -Raw -Encoding UTF8 $readmeSrc
+$licenseMarker = "`n## License`n"
+if (-not $readme.Contains($licenseMarker)) { throw "$readmeSrc has no License section" }
+$changelogLines = (Get-Content -Raw -Encoding UTF8 (Join-Path $root 'CHANGELOG.md')) -split "`r?`n"
+$start = -1
+for ($i = 0; $i -lt $changelogLines.Count; $i++) {
+  if ($changelogLines[$i] -match '^##\s' -and $changelogLines[$i].Contains($Version)) { $start = $i; break }
+}
+if ($start -lt 0) { throw "CHANGELOG.md has no section for $Version" }
+$end = $changelogLines.Count
+for ($i = $start + 1; $i -lt $changelogLines.Count; $i++) {
+  if ($changelogLines[$i] -match '^##\s') { $end = $i; break }
+}
+$notesBody = ($changelogLines[($start + 1)..($end - 1)] -join "`n").Trim()
+[IO.File]::WriteAllText(
+  (Join-Path $mainStage 'README.md'),
+  $readme.Replace($licenseMarker, "`n## Changes in $Version`n`n$notesBody`n`n## License`n"),
+  $utf8
+)
 
 $mainJson = Get-Content -Raw -Encoding UTF8 (Join-Path $mainStage 'package.json') | ConvertFrom-Json
 $mainJson.version = $Version

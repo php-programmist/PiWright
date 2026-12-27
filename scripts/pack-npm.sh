@@ -46,9 +46,36 @@ cp "$main_manifest" "$stage/piwright/package.json"
 cp -R "$npm_dir/piwright/bin" "$stage/piwright/bin"
 cp -R "$root/ui/dist" "$stage/piwright/ui/dist"
 
+readme_src="$npm_dir/piwright/README.md"
+if [ ! -f "$readme_src" ]; then
+  echo "missing $readme_src" >&2
+  exit 1
+fi
+if ! grep -qx '## License' "$readme_src"; then
+  echo "$readme_src has no License section" >&2
+  exit 1
+fi
+notes="$(awk -v v="$version" '/^##[ \t]/ { if (found) exit; if (index($0, v) > 0) found = 1 } found { print }' "$root/CHANGELOG.md")"
+if [ -z "$notes" ]; then
+  echo "CHANGELOG.md has no section for $version" >&2
+  exit 1
+fi
+notes_file="$pack_root/release-notes.md"
+printf '%s\n' "$notes" | tail -n +2 | sed '/./,$!d' > "$notes_file"
+awk -v version="$version" -v notesfile="$notes_file" '
+  /^## License$/ {
+    print "## Changes in " version
+    print ""
+    while ((getline line < notesfile) > 0) print line
+    print ""
+  }
+  { print }
+' "$readme_src" > "$stage/piwright/README.md"
+
 core="core-$host_key"
 mkdir -p "$stage/$core/bin"
 cp "$npm_dir/$core/package.json" "$stage/$core/package.json"
+cp "$npm_dir/$core/README.md" "$stage/$core/README.md"
 cp "$binary" "$stage/$core/bin/piwright-desktop"
 
 rewrite_version() {

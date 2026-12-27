@@ -2,6 +2,7 @@
   "name": "piwright-server",
   "version": "1.0.0",
   "description": "PiWright headless core: browser UI and WebSocket RPC on 127.0.0.1",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/php-programmist/PiWright.git"
