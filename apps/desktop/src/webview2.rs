@@ -114,7 +114,12 @@ mod tests {
         assert!(hooks.contains("WriteErrorToConsole"));
         assert!(hooks.contains(sentence));
         assert!(!hooks.contains("PiWrightRust"));
-        assert!(!hooks.contains("\\PiWright"));
+        assert!(!hooks.contains("\\PiWright\\"));
         assert!(!hooks.to_lowercase().contains("rmdir"));
+        assert!(hooks.contains("5daaa8b0-0d16-5e33-b02e-c7dbac31108e"));
+        assert!(hooks.contains("\\PiWright Rust\""));
+        assert!(hooks.contains("UninstallString"));
+        assert!(hooks.contains("ExecWait '$0 /S'"));
+        assert!(hooks.contains("Call PwUninstallPrevious"));
     }
 }
