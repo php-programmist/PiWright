@@ -1,6 +1,7 @@
 param(
   [switch]$WhatIf,
-  [int]$IncrementalThresholdMB = 3072,
+  [int]$IncrementalThresholdMB = 8192,
+  [int]$BuildAgeDays = 7,
   [int]$SmokeAgeDays = 7
 )
 
@@ -44,10 +45,12 @@ foreach ($root in $roots) {
 
     $buildDir = Join-Path $profileDir 'build'
     if (Test-Path -LiteralPath $buildDir) {
+      $buildCutoff = (Get-Date).AddDays(-$BuildAgeDays)
       Get-ChildItem -LiteralPath $buildDir -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object {
         Get-ChildItem -LiteralPath $_.FullName -Directory -Force -ErrorAction SilentlyContinue |
           Sort-Object LastWriteTime -Descending |
           Select-Object -Skip 1 |
+          Where-Object { $_.LastWriteTime -lt $buildCutoff } |
           ForEach-Object { Remove-Tree $_.FullName }
       }
     }
