@@ -9,6 +9,7 @@ import { useTerminalStore } from '../../stores/terminal'
 import { persistPanel } from '../../stores/panels-prefs'
 import { projectKey } from '../../stores/sessions'
 import { useLang, useT } from '../../lib/i18n'
+import { startCardSession } from '../../lib/kanban-loop'
 import { confirmDialog } from '../../components/ConfirmDialog'
 import { Lightbox } from '../../components/Lightbox'
 import { RichText, SessionChip } from '../../components/LinkChips'
@@ -467,6 +468,15 @@ export function CardPanel({
             if (e.key === 'Enter') (e.target as HTMLInputElement).blur()
           }}
         />
+        <button
+          className="board-head-run"
+          title={t('Run in new session')}
+          onClick={() => void startCardSession(project, board, card, t)}
+        >
+          <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M5 3.2 12.6 8 5 12.8z" fill="currentColor" />
+          </svg>
+        </button>
         {onOpenInTab !== undefined && (
           <button className="board-head-expand" title={t('Open in separate tab')} onClick={() => onOpenInTab(title)}>
             <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">

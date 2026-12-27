@@ -2,10 +2,9 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { applyCardMove, applyColumnMove } from '../../../../shared/kanban'
 import type { KanbanBoard, KanbanCard, KanbanColumn, KanbanWorkflow } from '../../../../shared/kanban'
 import type { KanbanMutationResult } from '../../../../shared/ipc-contracts'
-import { draftMap } from '../../stores/chat'
 import { useSessionsStore, projectKey } from '../../stores/sessions'
 import { advancedFlag } from '../../../../shared/advanced'
-import { parentTabKey, useTabsStore } from '../../stores/tabs'
+import { useTabsStore } from '../../stores/tabs'
 import { useKanbanStore } from '../../stores/kanban'
 import type { ProjectTab } from '../../stores/tabs'
 import { useT } from '../../lib/i18n'
@@ -17,7 +16,7 @@ import { CardDot } from './CardDot'
 import { confirmDialog } from '../../components/ConfirmDialog'
 import { copyText } from '../../components/LinkChips'
 import { CardPanel } from './CardPanel'
-import { startKanbanLoop } from '../../lib/kanban-loop'
+import { startCardSession, startKanbanLoop } from '../../lib/kanban-loop'
 import { useEscape } from '../../lib/escape'
 
 interface DropTarget {
@@ -405,20 +404,9 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
     apply(await window.piwright.kanbanCardDelete(tab.project, board.id, card.id))
   }
 
-  const startCardSession = async (card: KanbanCard): Promise<void> => {
+  const runCardSession = (card: KanbanCard): void => {
     setCardMenu(null)
-    const boards = await window.piwright.kanbanBoards(tab.project)
-    const multiBoard = boards.ok && boards.boards.length > 1
-    const ref = await window.piwright.newSession(tab.project)
-    draftMap.set(
-      ref.hostId,
-      multiBoard
-        ? t('Kanban. Take the task {task} on the {board} board and complete it', { task: `kanban:task:${card.id}`, board: board.name })
-        : t('Kanban. Take the task {task} and complete it', { task: `kanban:task:${card.id}` }),
-    )
-    useTabsStore.getState().setActiveProject(parentTabKey(tab.project))
-    useTabsStore.getState().activateSession(tab.project)
-    useSessionsStore.getState().setActive(ref.hostId)
+    void startCardSession(tab.project, board, card, t)
   }
 
   const startLoopSession = async (column: KanbanColumn, mode: 'while' | 'count'): Promise<void> => {
@@ -790,7 +778,7 @@ export function BoardView({ tab }: { tab: ProjectTab }): React.JSX.Element {
               >
                 {t('Open in separate tab')}
               </button>
-              <button className="project-menu-item" onClick={() => void startCardSession(card)}>
+              <button className="project-menu-item" onClick={() => runCardSession(card)}>
                 {t('Run in new session')}
               </button>
               <button

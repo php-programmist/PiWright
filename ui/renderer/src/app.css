@@ -7223,7 +7223,8 @@ tr.md-flash > th {
   box-shadow: none;
 }
 
-.board-head-expand {
+.board-head-expand,
+.board-head-run {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -7235,7 +7236,8 @@ tr.md-flash > th {
   border-radius: 5px;
 }
 
-.board-head-expand:hover {
+.board-head-expand:hover,
+.board-head-run:hover {
   color: var(--text);
   background: var(--hover-strong);
 }
