@@ -7,11 +7,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use russh::client::{self, Handler};
+use russh::keys::agent::client::AgentClient;
+use russh::keys::agent::AgentIdentity;
 use russh::keys::{load_secret_key, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Error as RusshError};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 use crate::git::exec::ExecResult;
@@ -69,6 +71,10 @@ impl KnownHosts {
         }
         map.insert(key, fingerprint.to_string());
         self.write(&map)
+    }
+
+    pub fn fingerprint(&mut self, host: &str, port: u16) -> Option<String> {
+        self.read().get(&host_key(host, port)).cloned()
     }
 
     pub fn forget(&mut self, host: &str, port: u16) -> Result<(), String> {
@@ -167,6 +173,7 @@ pub enum Auth {
         path: PathBuf,
         passphrase: Option<String>,
     },
+    Agent,
 }
 
 pub struct SshIo {
@@ -235,8 +242,53 @@ pub async fn connect_and_auth(
                 return Err("ssh key authentication rejected".to_string());
             }
         }
+        Auth::Agent => {
+            #[cfg(unix)]
+            let mut agent = AgentClient::connect_env()
+                .await
+                .map_err(|error| format!("ssh agent connect failed: {error}"))?;
+            #[cfg(windows)]
+            let mut agent = match AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await {
+                Ok(agent) => agent.dynamic(),
+                Err(_) => AgentClient::connect_pageant()
+                    .await
+                    .map_err(|error| format!("ssh agent connect failed: {error}"))?
+                    .dynamic(),
+            };
+            authenticate_agent(&mut handle, server.user.as_str(), &mut agent).await?;
+        }
     }
     Ok(handle)
+}
+
+async fn authenticate_agent<R>(
+    handle: &mut client::Handle<HostKeyHandler>,
+    user: &str,
+    agent: &mut AgentClient<R>,
+) -> Result<(), String>
+where
+    R: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let identities = agent
+        .request_identities()
+        .await
+        .map_err(|error| format!("ssh agent identities failed: {error}"))?;
+    for identity in identities {
+        let result = match identity {
+            AgentIdentity::PublicKey { key, .. } => {
+                handle.authenticate_publickey_with(user, key, None, agent).await
+            }
+            AgentIdentity::Certificate { certificate, .. } => {
+                handle.authenticate_certificate_with(user, certificate, None, agent).await
+            }
+        };
+        match result {
+            Ok(result) if result.success() => return Ok(()),
+            Ok(_) => {}
+            Err(error) => return Err(format!("ssh agent authentication failed: {error}")),
+        }
+    }
+    Err("ssh agent authentication rejected".to_string())
 }
 
 pub async fn ssh_exec(

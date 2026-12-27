@@ -33,6 +33,15 @@ pub async fn connect(server: SshServer, auth: Auth) -> Result<RusshSftp, String>
     Ok(RusshSftp { _handle: handle, session })
 }
 
+pub(crate) async fn list_dir(
+    server: SshServer,
+    auth: Auth,
+    path: &str,
+) -> Result<Vec<(String, bool)>, String> {
+    let mut sftp = connect(server, auth).await?;
+    SftpOps::list_dir(&mut sftp, path).await
+}
+
 impl SftpOps for RusshSftp {
     async fn is_dir(&mut self, path: &str) -> Result<bool, String> {
         let meta = self.session.symlink_metadata(path).await.map_err(|error| error.to_string())?;

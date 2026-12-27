@@ -1,6 +1,6 @@
 mod apply;
 mod echo;
-mod russh_sftp;
+pub(crate) mod russh_sftp;
 mod service;
 mod sync;
 pub(crate) mod watch;

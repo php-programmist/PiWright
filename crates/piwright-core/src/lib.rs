@@ -27,6 +27,7 @@ pub(crate) mod sessions;
 pub(crate) mod stats;
 pub mod settings;
 pub mod shell;
+pub mod ssh;
 pub mod terminal;
 pub mod trust;
 pub mod updates;
