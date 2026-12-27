@@ -1,5 +1,5 @@
 {
-  "name": "@piwright/core-darwin-arm64",
+  "name": "@php-programmist/core-darwin-arm64",
   "version": "0.0.0",
   "description": "PiWright headless core binary for darwin-arm64",
   "repository": {

@@ -1,5 +1,5 @@
 {
-  "name": "@piwright/core-win32-x64",
+  "name": "@php-programmist/core-win32-x64",
   "version": "0.0.0",
   "description": "PiWright headless core binary for win32-x64",
   "repository": {

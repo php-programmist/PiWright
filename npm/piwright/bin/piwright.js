@@ -9,24 +9,24 @@ const PLATFORMS = ['win32-x64', 'linux-x64', 'darwin-x64', 'darwin-arm64'];
 
 const key = `${process.platform}-${process.arch}`;
 if (!PLATFORMS.includes(key)) {
-  console.error(`piwright: unsupported platform ${key}. Supported: ${PLATFORMS.join(', ')}`);
+  console.error(`piwright-server: unsupported platform ${key}. Supported: ${PLATFORMS.join(', ')}`);
   process.exit(1);
 }
 
 const require = createRequire(import.meta.url);
-const pkg = `@piwright/core-${key}`;
+const pkg = `@php-programmist/core-${key}`;
 
 let manifest;
 try {
   manifest = require.resolve(`${pkg}/package.json`);
 } catch {
-  console.error(`piwright: platform package ${pkg} is not installed. Reinstall without --omit=optional.`);
+  console.error(`piwright-server: platform package ${pkg} is not installed. Reinstall without --omit=optional.`);
   process.exit(1);
 }
 
 const binary = join(dirname(manifest), 'bin', process.platform === 'win32' ? 'piwright-desktop.exe' : 'piwright-desktop');
 if (!existsSync(binary)) {
-  console.error(`piwright: binary not found at ${binary}. The platform package ${pkg} is incomplete.`);
+  console.error(`piwright-server: binary not found at ${binary}. The platform package ${pkg} is incomplete.`);
   process.exit(1);
 }
 
@@ -42,7 +42,7 @@ if (pi) {
 
 const child = spawn(binary, ['--headless', ...process.argv.slice(2)], { stdio: 'inherit', env });
 child.on('error', (error) => {
-  console.error(`piwright: failed to start ${binary}: ${error.message}`);
+  console.error(`piwright-server: failed to start ${binary}: ${error.message}`);
   process.exit(1);
 });
 child.on('exit', (code, signal) => {

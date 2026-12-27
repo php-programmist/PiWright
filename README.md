@@ -175,11 +175,11 @@
 ### npm (Windows, Linux, macOS)
 
 ```sh
-npm i -g piwright
-piwright
+npm i -g piwright-server
+piwright-server
 ```
 
-The `piwright` package is a launcher: it ships the UI and pulls the binary for your platform from `@piwright/core-win32-x64`, `@piwright/core-linux-x64`, `@piwright/core-darwin-x64` or `@piwright/core-darwin-arm64`. `pi` is installed as a dependency of the launcher. The launcher always starts the headless server and prints the URL to open in a browser:
+The `piwright-server` package is a launcher: it ships the UI and pulls the binary for your platform from `@php-programmist/core-win32-x64`, `@php-programmist/core-linux-x64`, `@php-programmist/core-darwin-x64` or `@php-programmist/core-darwin-arm64`. `pi` is installed as a dependency of the launcher. The launcher always starts the headless server and prints the URL to open in a browser:
 
 ```
 PiWright headless: http://127.0.0.1:7691/?s=<launch-secret>
@@ -258,7 +258,7 @@ On start the server prints `PiWright headless: http://127.0.0.1:<port>/?s=<launc
 - `apps/desktop` — Tauri 2 shell: window, headless entry point, WebView2 check, NSIS installer hooks
 - `ui` — React UI (Monaco, xterm, zustand stores) and the shared RPC contract
 - `resources` — pi JS extensions installed into `~/.pi/agent/piwright`
-- `npm` — the `piwright` launcher and the `@piwright/core-<platform>` packages
+- `npm` — the `piwright-server` launcher and the `@php-programmist/core-<platform>` packages
 - `scripts` — build, dev, npm pack and parity scripts
 
 ## License

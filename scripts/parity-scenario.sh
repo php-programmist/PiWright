@@ -49,16 +49,16 @@ if [ "$skip_pack" -eq 0 ]; then
 fi
 
 shopt -s nullglob
-main_tarballs=("$dist"/piwright-[0-9]*.tgz)
-core_tarballs=("$dist"/piwright-core-"$host_key"-*.tgz)
+main_tarballs=("$dist"/piwright-server-[0-9]*.tgz)
+core_tarballs=("$dist"/php-programmist-core-"$host_key"-*.tgz)
 shopt -u nullglob
 
 if [ "${#main_tarballs[@]}" -eq 0 ]; then
-  echo "no piwright tarball in $dist" >&2
+  echo "no piwright-server tarball in $dist" >&2
   exit 1
 fi
 if [ "${#core_tarballs[@]}" -eq 0 ]; then
-  echo "no piwright-core-$host_key tarball in $dist" >&2
+  echo "no php-programmist-core-$host_key tarball in $dist" >&2
   exit 1
 fi
 
@@ -71,7 +71,7 @@ printf '%s\n' '{"name":"piwright-parity","private":true,"version":"0.0.0"}' > "$
 (cd "$work/install" && npm i --no-audit --no-fund "../../npm-pack/dist/$core_tarball" "../../npm-pack/dist/$main_tarball")
 
 modules="$work/install/node_modules"
-launcher="node_modules/piwright/bin/piwright.js"
+launcher="node_modules/piwright-server/bin/piwright.js"
 binary_name="piwright-desktop"
 pi_shim="$modules/.bin/pi"
 if [ "$(node -p process.platform)" = "win32" ]; then
@@ -79,8 +79,8 @@ if [ "$(node -p process.platform)" = "win32" ]; then
   pi_shim="$modules/.bin/pi.cmd"
 fi
 
-check "$([ -f "$modules/piwright/bin/piwright.js" ] && echo 1 || echo 0)" "launcher installed"
-check "$([ -f "$modules/@piwright/core-$host_key/bin/$binary_name" ] && echo 1 || echo 0)" "platform binary installed"
+check "$([ -f "$modules/piwright-server/bin/piwright.js" ] && echo 1 || echo 0)" "launcher installed"
+check "$([ -f "$modules/@php-programmist/core-$host_key/bin/$binary_name" ] && echo 1 || echo 0)" "platform binary installed"
 check "$([ -d "$modules/@earendil-works/pi-coding-agent" ] && echo 1 || echo 0)" "pi dependency installed"
 check "$([ -f "$pi_shim" ] && echo 1 || echo 0)" "pi bin shim installed"
 

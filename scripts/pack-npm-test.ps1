@@ -101,8 +101,8 @@ packages:
 
   Push-Location $smoke
   try {
-    & npm.cmd i piwright --registry $registryUrl --userconfig $npmrc --no-audit --no-fund
-    Check ($LASTEXITCODE -eq 0) 'npm i piwright'
+    & npm.cmd i piwright-server --registry $registryUrl --userconfig $npmrc --no-audit --no-fund
+    Check ($LASTEXITCODE -eq 0) 'npm i piwright-server'
   } finally { Pop-Location }
 
   $hostKey = (& node -p "process.platform + '-' + process.arch").Trim()
@@ -110,8 +110,8 @@ packages:
   $binaryName = if ($windows) { 'piwright-desktop.exe' } else { 'piwright-desktop' }
   $modules = Join-Path $smoke 'node_modules'
 
-  Check (Test-Path (Join-Path $modules 'piwright\bin\piwright.js')) 'launcher installed'
-  Check (Test-Path (Join-Path $modules "@piwright\core-$hostKey\bin\$binaryName")) 'platform binary installed'
+  Check (Test-Path (Join-Path $modules 'piwright-server\bin\piwright.js')) 'launcher installed'
+  Check (Test-Path (Join-Path $modules "@php-programmist\core-$hostKey\bin\$binaryName")) 'platform binary installed'
   Check (Test-Path (Join-Path $modules '@earendil-works\pi-coding-agent')) 'pi dependency installed'
   $piShim = if ($windows) { Join-Path $modules '.bin\pi.cmd' } else { Join-Path $modules '.bin\pi' }
   Check (Test-Path $piShim) 'pi bin shim installed'
@@ -123,7 +123,7 @@ packages:
   }
   if (Test-Path $smokeData) { Remove-Item -Recurse -Force $smokeData }
 
-  $launcher = Join-Path $modules 'piwright\bin\piwright.js'
+  $launcher = Join-Path $modules 'piwright-server\bin\piwright.js'
   $headless = Start-Process -FilePath 'node' `
     -ArgumentList @($launcher, '--port', "$HeadlessPort", '--user-data', $smokeData) `
     -WorkingDirectory $smoke `

@@ -6,7 +6,7 @@
 - Rewrite of the app on Tauri 2 with a Rust core (`piwright-core`) in the app process: no separate server process, and the same binary serves the window, the headless web UI and the phone
 - WebSocket RPC replaces the Electron IPC boundary — the window, the headless UI and the phone share one contract; a method not ported yet answers `not_ported`
 - Headless mode: `--headless` runs the same binary without a window and serves the full UI on a loopback listener, with a per-launch secret in the URL
-- npm channel: `npm i -g piwright` installs a launcher plus the platform binary from `@piwright/core-<platform>` (`win32-x64`, `linux-x64`, `darwin-x64`, `darwin-arm64`); `pi` comes as a dependency; the launcher starts the headless server
+- npm channel: `npm i -g piwright-server` installs a launcher plus the platform binary from `@php-programmist/core-<platform>` (`win32-x64`, `linux-x64`, `darwin-x64`, `darwin-arm64`); `pi` comes as a dependency; the launcher starts the headless server
 - macOS support: data dir `~/Library/Application Support/PiWright`, FSEvents file watcher, Homebrew shell paths, `enc1` secrets; distributed through npm only, without an `.app` bundle
 - Linux support: deb and AppImage packages, `$XDG_CONFIG_HOME/PiWright` data dir, WebKitGTK window, native and SSH pi backends
 - SSH backend covers the whole project surface through a `ProjectFs` abstraction: attachments, kanban boards and attachments, git checkpoints, commit-message generation, MCP and skills, git, terminal, deploy and GitLab
@@ -26,7 +26,7 @@
 - Chromium crash recovery and the `no-sandbox` flag
 - Tray icon
 - Headless `--tls-cert` / `--tls-key` flags and non-loopback binding
-- The `piwright-server` npm package — replaced by `piwright` with `--headless`
+- The old `piwright-server` headless server package (Node, with pg/mysql2/ssh2/node-pty) — the `piwright-server` name now ships the Rust launcher that starts the app with `--headless`
 
 ### Changed
 - The data dir is shared with the previous app: `%APPDATA%\PiWright` on Windows, `$XDG_CONFIG_HOME/PiWright` on Linux, `~/Library/Application Support/PiWright` on macOS; `PIWRIGHT_RUST_USER_DATA` overrides it

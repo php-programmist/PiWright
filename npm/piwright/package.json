@@ -1,5 +1,5 @@
 {
-  "name": "piwright",
+  "name": "piwright-server",
   "version": "1.0.0",
   "description": "PiWright headless core: browser UI and WebSocket RPC on 127.0.0.1",
   "repository": {
@@ -8,7 +8,7 @@
   },
   "type": "module",
   "bin": {
-    "piwright": "bin/piwright.js"
+    "piwright-server": "bin/piwright.js"
   },
   "files": [
     "bin",
@@ -21,9 +21,9 @@
     "@earendil-works/pi-coding-agent": "^1.12.0"
   },
   "optionalDependencies": {
-    "@piwright/core-win32-x64": "0.0.0",
-    "@piwright/core-linux-x64": "0.0.0",
-    "@piwright/core-darwin-x64": "0.0.0",
-    "@piwright/core-darwin-arm64": "0.0.0"
+    "@php-programmist/core-win32-x64": "0.0.0",
+    "@php-programmist/core-linux-x64": "0.0.0",
+    "@php-programmist/core-darwin-x64": "0.0.0",
+    "@php-programmist/core-darwin-arm64": "0.0.0"
   }
 }
