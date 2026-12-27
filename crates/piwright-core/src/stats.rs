@@ -578,13 +578,12 @@ fn windows_local_to_epoch_ms(y: i32, m: u32, d: u32, h: u32, min: u32, s: u32) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    use crate::secrets::ENV_MUTEX;
 
     #[tokio::test]
     async fn rescan_replaces_file_counts() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _guard = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
         let root = temp_root("rescan");
         let sessions = root.join("sessions").join("proj");
         fs::create_dir_all(&sessions).unwrap();
@@ -610,7 +609,7 @@ mod tests {
 
     #[tokio::test]
     async fn wsl_project_root_is_scanned() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _guard = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
         let root = temp_root("wsl");
         let user_data = root.join("user-data");
         fs::create_dir_all(&user_data).unwrap();
@@ -646,7 +645,7 @@ mod tests {
 
     #[tokio::test]
     async fn no_projects_falls_back_to_host_root() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _guard = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
         let root = temp_root("no-projects");
         let user_data = root.join("user-data");
         fs::create_dir_all(&user_data).unwrap();
@@ -671,7 +670,7 @@ mod tests {
 
     #[tokio::test]
     async fn ssh_project_root_is_skipped() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _guard = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
         let root = temp_root("ssh");
         let user_data = root.join("user-data");
         fs::create_dir_all(&user_data).unwrap();
@@ -700,7 +699,7 @@ mod tests {
 
     #[test]
     fn electron_userdata_stats_store_is_read() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _guard = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
         let root = temp_root("electron-userdata");
         fs::create_dir_all(&root).unwrap();
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))

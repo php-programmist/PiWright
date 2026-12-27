@@ -1,16 +1,15 @@
 #![allow(clippy::await_holding_lock)]
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use piwright_core::RpcServer;
 use russh::server::{Auth, ChannelOpenHandle, Handler, Msg, Session};
 use russh::{Channel, ChannelId};
 use russh_sftp::protocol::{
-    File, FileAttributes, Handle, Name, SftpHandle, Status, StatusCode, Version,
+    Attrs, File, FileAttributes, Handle, Name, SftpHandle, SftpString, Status, StatusCode, Version,
 };
 use serde_json::{json, Value};
 use tokio::net::{TcpListener, TcpStream};
@@ -64,6 +63,31 @@ async fn invoke(socket: &mut Socket, id: u64, channel: &str, args: Value) -> Val
         .expect("rpc call timed out")
 }
 
+async fn collect_term_data(socket: &mut Socket, id: &str, marker: &str, timeout: Duration) -> String {
+    let start = Instant::now();
+    let mut buffer = String::new();
+    while !buffer.contains(marker) {
+        if start.elapsed() >= timeout {
+            panic!("timeout waiting for {marker}; collected: {buffer}");
+        }
+        match tokio::time::timeout(Duration::from_millis(250), socket.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => {
+                let frame: Value = serde_json::from_str(text.as_str()).expect("frame is json");
+                if frame["t"] == "event"
+                    && frame["channel"] == "term:data"
+                    && frame["value"]["id"].as_str() == Some(id)
+                {
+                    buffer.push_str(frame["value"]["data"].as_str().unwrap_or(""));
+                }
+            }
+            Ok(Some(Ok(_))) => {}
+            Ok(Some(Err(_))) | Ok(None) => panic!("socket closed before {marker}"),
+            Err(_) => {}
+        }
+    }
+    buffer
+}
+
 async fn drop_server(server: RpcServer) {
     tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
 }
@@ -81,36 +105,6 @@ fn server_entry(port: u16, auth: &str, key_path: Option<&str>) -> Value {
         entry["keyPath"] = json!(key_path);
     }
     entry
-}
-
-struct CounterRng(AtomicU64);
-
-impl russh::keys::ssh_key::rand_core::TryRng for CounterRng {
-    type Error = std::convert::Infallible;
-    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-        Ok(self.try_next_u64()? as u32)
-    }
-    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-        Ok(self.0.fetch_add(0x9E3779B97F4A7C15, Ordering::Relaxed))
-    }
-    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
-        for chunk in dst.chunks_mut(8) {
-            chunk.copy_from_slice(&self.try_next_u64()?.to_le_bytes()[..chunk.len()]);
-        }
-        Ok(())
-    }
-}
-
-impl russh::keys::ssh_key::rand_core::TryCryptoRng for CounterRng {}
-
-fn random_ed25519() -> russh::keys::PrivateKey {
-    let mut rng = CounterRng(AtomicU64::new(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos() as u64,
-    ));
-    russh::keys::PrivateKey::random(&mut rng, russh::keys::Algorithm::Ed25519).expect("random key")
 }
 
 struct MiniSsh {
@@ -192,6 +186,18 @@ impl Handler for MiniSsh {
         russh_sftp::server::run(channel.into_stream(), MiniSftp::default()).await;
         Ok(())
     }
+
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        if self.channels.lock().await.contains_key(&channel) {
+            session.data(channel, data.to_vec())?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -247,10 +253,20 @@ impl russh_sftp::server::Handler for MiniSftp {
             language_tag: "en-US".to_string(),
         })
     }
+
+    async fn lstat(&mut self, id: u32, path: SftpString) -> Result<Attrs, Self::Error> {
+        if path != "/srv" {
+            return Err(StatusCode::NoSuchFile);
+        }
+        Ok(Attrs {
+            id,
+            attrs: FileAttributes { permissions: Some(0o040755), ..FileAttributes::default() },
+        })
+    }
 }
 
 async fn spawn_mini_ssh(password: &str, authorized: Option<russh::keys::PublicKey>) -> u16 {
-    let host_key = random_ed25519();
+    let host_key = common::random_ed25519();
     let config = Arc::new(russh::server::Config {
         server_id: russh::SshId::Standard("SSH-2.0-piwright-test".into()),
         methods: russh::MethodSet::server_supported(),
@@ -372,7 +388,7 @@ async fn ssh_test_key_auth() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let dir = fresh_dir("key-auth");
     std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
-    let client_key = random_ed25519();
+    let client_key = common::random_ed25519();
     let key_path = dir.join("id_ed25519");
     std::fs::write(
         &key_path,
@@ -464,6 +480,148 @@ async fn ssh_list_dir_invalid_request() {
         json!({ "ok": false, "error": "Invalid request", "path": "", "entries": [] })
     );
 
+    common::restore_user_data();
+    std::fs::remove_dir_all(&dir).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn ssh_test_agent_auth() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("agent-auth");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let agent = common::spawn_fake_agent("ssh-test").await;
+    let port = spawn_mini_ssh("", Some(agent.key.public_key().clone())).await;
+    let server = RpcServer::start().expect("start");
+    let mut socket = open_socket(&server).await;
+
+    let result = invoke(
+        &mut socket,
+        1,
+        "ssh:test",
+        json!([server_entry(port, "agent", None), {}]),
+    )
+    .await;
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["value"]["ok"], true, "value: {}", result["value"]);
+    assert_eq!(result["value"]["home"], "/home/tester");
+
+    common::clear_fake_agent_env();
+    common::restore_user_data();
+    std::fs::remove_dir_all(&dir).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn ssh_test_agent_auth_rejects_unknown_key() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("agent-auth-bad");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let _agent = common::spawn_fake_agent("ssh-test-bad").await;
+    let other = common::random_ed25519();
+    let port = spawn_mini_ssh("", Some(other.public_key().clone())).await;
+    let server = RpcServer::start().expect("start");
+    let mut socket = open_socket(&server).await;
+
+    let result = invoke(
+        &mut socket,
+        1,
+        "ssh:test",
+        json!([server_entry(port, "agent", None), {}]),
+    )
+    .await;
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["value"]["ok"], false, "value: {}", result["value"]);
+    let error = result["value"]["error"].as_str().expect("error");
+    assert!(error.contains("rejected"), "clear auth error expected: {error}");
+
+    common::clear_fake_agent_env();
+    common::restore_user_data();
+    std::fs::remove_dir_all(&dir).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn terminal_ssh_agent_auth_echoes() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("term-agent");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let agent = common::spawn_fake_agent("term").await;
+    let port = spawn_mini_ssh("", Some(agent.key.public_key().clone())).await;
+    piwright_core::settings::set(&json!({
+        "sshServers": [{
+            "id": "s1",
+            "name": "srv",
+            "host": "127.0.0.1",
+            "port": port,
+            "user": "tester",
+            "auth": "agent"
+        }]
+    }))
+    .expect("settings");
+    let server = RpcServer::start().expect("start");
+    let mut socket = open_socket(&server).await;
+
+    send_invoke_args(
+        &mut socket,
+        1,
+        "term:create",
+        json!([json!({ "kind": "ssh", "dir": "/srv/app", "serverId": "s1" }), "ssh", null]),
+    )
+    .await;
+    let created = wait_result(&mut socket, 1).await;
+    assert_eq!(created["value"]["ok"], true, "create failed: {}", created["value"]);
+    let id = created["value"]["terminal"]["id"].as_str().expect("terminal id").to_string();
+
+    send_invoke_args(&mut socket, 2, "term:input", json!([id, "AGENTMARKER\r"])).await;
+    let data = collect_term_data(&mut socket, &id, "AGENTMARKER", Duration::from_secs(20)).await;
+    assert!(data.contains("AGENTMARKER"));
+
+    send_invoke_args(&mut socket, 3, "term:close", json!([id])).await;
+    let closed = wait_result(&mut socket, 3).await;
+    assert_eq!(closed["value"], json!({ "ok": true, "error": null }));
+
+    common::clear_fake_agent_env();
+    common::restore_user_data();
+    std::fs::remove_dir_all(&dir).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn deploy_test_agent_auth() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("deploy-agent");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let agent = common::spawn_fake_agent("deploy").await;
+    let port = spawn_mini_ssh("", Some(agent.key.public_key().clone())).await;
+    piwright_core::settings::set(&json!({
+        "sshServers": [{
+            "id": "s1",
+            "name": "srv",
+            "host": "127.0.0.1",
+            "port": port,
+            "user": "tester",
+            "auth": "agent"
+        }]
+    }))
+    .expect("settings");
+    let server = RpcServer::start().expect("start");
+    let mut socket = open_socket(&server).await;
+
+    let target = json!({
+        "id": "",
+        "serverId": "s1",
+        "name": "t",
+        "deployMode": "off",
+        "watchMode": "watcher",
+        "deleteRemote": false,
+        "mappings": [{ "local": "", "remote": "/srv" }]
+    });
+    let result = invoke(&mut socket, 1, "deploy:test", json!([target])).await;
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["value"]["ok"], true, "value: {}", result["value"]);
+
+    common::clear_fake_agent_env();
     common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
     drop_server(server).await;

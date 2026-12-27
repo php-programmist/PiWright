@@ -38,7 +38,7 @@
 - Revealing an MCP config or skill over SSH downloads a read-only copy into `<userData>/ssh-reveal/<serverId>/` instead of refusing
 - Headless login uses a per-launch secret in the URL instead of the phone PIN; the phone remote is not started in headless mode
 - SSH MCP probing runs a real stdio/HTTP probe on the server instead of reporting that probing is unsupported
-- SSH agent auth (`auth: 'agent'`) works in the SSH transport: `SSH_AUTH_SOCK` on Unix, `\\.\pipe\openssh-ssh-agent` with a Pageant fallback on Windows
+- SSH agent auth (`auth: 'agent'`) works everywhere SSH is used — the SSH transport, terminal, deploy, database tunnels, MCP, git and files: `SSH_AUTH_SOCK` on Unix, `\\.\pipe\openssh-ssh-agent` with a Pageant fallback on Windows; `PIWRIGHT_SSH_AGENT_PIPE` overrides the Windows pipe
 
 ### BC
 - No built-in browser — the browser panel, its agent tools and the CDP endpoint are gone
@@ -49,7 +49,6 @@
 - macOS has no `.app` bundle, and headless mode does not start the phone PIN remote
 - Still answering `not_ported`: `app:update-download`, `app:update-install`, `app:update-dismiss`, `app:update-dev-emit`
 - HTTP client: Basic auth, file body, redirect, timeout and response tests are not ported; OAuth tokens live in memory only
-- Terminal: SSH agent auth is not supported
 - Loop: loops are not restored after an app restart, and the idle pi process stop (`idleProcessMinutes`) is not implemented
 
 ## v0.13.1 (2026-12-26)

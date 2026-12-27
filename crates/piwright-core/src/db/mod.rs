@@ -694,7 +694,7 @@ fn ssh_auth(ssh: &Value, draft: Option<&Map<String, Value>>, connection_id: &str
             user: server.get("user").and_then(Value::as_str).unwrap_or("").to_string(),
         };
         let auth = match server.get("auth").and_then(Value::as_str).unwrap_or("password") {
-            "agent" => return Err("ssh agent auth is not supported".to_string()),
+            "agent" => Auth::Agent,
             "key" => Auth::Key {
                 path: Path::new(server.get("keyPath").and_then(Value::as_str).ok_or_else(|| "SSH key path is not set".to_string())?).to_path_buf(),
                 passphrase: ssh_secret(server_id, "keyPassphrase"),
@@ -709,7 +709,7 @@ fn ssh_auth(ssh: &Value, draft: Option<&Map<String, Value>>, connection_id: &str
         user: ssh.get("user").and_then(Value::as_str).unwrap_or("").to_string(),
     };
     let auth = match ssh.get("auth").and_then(Value::as_str).unwrap_or("password") {
-        "agent" => return Err("ssh agent auth is not supported".to_string()),
+        "agent" => Auth::Agent,
         "key" => Auth::Key {
             path: Path::new(ssh.get("keyPath").and_then(Value::as_str).ok_or_else(|| "SSH key path is not set".to_string())?).to_path_buf(),
             passphrase: draft.and_then(|map| map.get("sshKeyPassphrase")).and_then(Value::as_str).map(str::to_string).or_else(|| db_secret(connection_id, "sshKeyPassphrase")),
@@ -1573,6 +1573,48 @@ mod tests {
         port
     }
 
+    async fn spawn_fake_agent(tag: &str, key: russh::keys::PrivateKey) {
+        #[cfg(unix)]
+        {
+            let path = std::env::temp_dir().join(format!("pwr-db-agent-{tag}-{}.sock", std::process::id()));
+            std::fs::remove_file(&path).ok();
+            let listener = tokio::net::UnixListener::bind(&path).expect("agent bind");
+            let stream = Box::pin(futures_util::stream::unfold(listener, |listener| async move {
+                Some((listener.accept().await.map(|(stream, _)| stream), listener))
+            }));
+            tokio::spawn(async move {
+                russh::keys::agent::server::serve(stream, ()).await.ok();
+            });
+            let mut client = russh::keys::agent::client::AgentClient::connect_uds(&path).await.expect("agent connect");
+            client.add_identity(&key, &[]).await.expect("agent add identity");
+            std::env::set_var("SSH_AUTH_SOCK", path.to_string_lossy().to_string());
+        }
+        #[cfg(windows)]
+        {
+            use tokio::net::windows::named_pipe::ServerOptions;
+            let pipe = format!(r"\\.\pipe\piwright-db-agent-{}-{tag}", std::process::id());
+            let first = ServerOptions::new().first_pipe_instance(true).create(&pipe).expect("agent pipe");
+            let stream = Box::pin(futures_util::stream::unfold((first, pipe.clone()), |(server, pipe)| async move {
+                server.connect().await.ok()?;
+                let next = ServerOptions::new().create(&pipe).expect("agent pipe next");
+                Some((Ok(server), (next, pipe)))
+            }));
+            tokio::spawn(async move {
+                russh::keys::agent::server::serve(stream, ()).await.ok();
+            });
+            let mut client = russh::keys::agent::client::AgentClient::connect_named_pipe(&pipe).await.expect("agent connect");
+            client.add_identity(&key, &[]).await.expect("agent add identity");
+            std::env::set_var("PIWRIGHT_SSH_AGENT_PIPE", &pipe);
+        }
+    }
+
+    fn clear_fake_agent_env() {
+        #[cfg(unix)]
+        std::env::remove_var("SSH_AUTH_SOCK");
+        #[cfg(windows)]
+        std::env::remove_var("PIWRIGHT_SSH_AGENT_PIPE");
+    }
+
     async fn tunnel_roundtrip(host: &str, port: u16) {
         let mut client = tokio::net::TcpStream::connect((host, port)).await.expect("tunnel connect");
         client.write_all(b"tunnel-ping!").await.expect("write");
@@ -1641,6 +1683,71 @@ mod tests {
             .expect("no hang")
             .expect_err("unauthorized key must fail");
         assert!(error.contains("authentication") || error.contains("rejected"), "clear auth error expected: {error}");
+        std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn tunnel_e2e_agent_auth_accepts_authorized_key() {
+        let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = temp_user_data("tunnel-agent");
+        std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+        let agent_key = random_ed25519();
+        let intruder_key = random_ed25519();
+        spawn_fake_agent("ok", agent_key.clone()).await;
+        let target = spawn_echo_target().await;
+        let ssh_port = spawn_mini_ssh(String::new(), Some(agent_key.public_key().clone())).await;
+        let entry = json!({
+            "id": "c-agent",
+            "ssh": { "host": "127.0.0.1", "port": ssh_port, "user": "dbuser", "auth": "agent" }
+        });
+        let opened = tokio::time::timeout(Duration::from_secs(20), open_endpoint(&entry, None, "127.0.0.1", target))
+            .await
+            .expect("no hang")
+            .expect("agent key must authenticate");
+        tunnel_roundtrip(&opened.0, opened.1).await;
+
+        clear_fake_agent_env();
+        spawn_fake_agent("bad", intruder_key).await;
+        let error = tokio::time::timeout(Duration::from_secs(20), open_endpoint(&entry, None, "127.0.0.1", target))
+            .await
+            .expect("no hang")
+            .expect_err("unauthorized agent key must fail");
+        assert!(error.contains("rejected"), "clear auth error expected: {error}");
+        clear_fake_agent_env();
+        std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn tunnel_e2e_agent_auth_uses_settings_server() {
+        let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = temp_user_data("tunnel-agent-settings");
+        std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+        let agent_key = random_ed25519();
+        spawn_fake_agent("settings", agent_key.clone()).await;
+        let target = spawn_echo_target().await;
+        let ssh_port = spawn_mini_ssh(String::new(), Some(agent_key.public_key().clone())).await;
+        settings::set(&json!({
+            "sshServers": [{
+                "id": "s1",
+                "name": "srv",
+                "host": "127.0.0.1",
+                "port": ssh_port,
+                "user": "dbuser",
+                "auth": "agent"
+            }]
+        }))
+        .expect("settings");
+        let entry = json!({ "id": "c-agent-settings", "ssh": { "serverId": "s1" } });
+        let opened = tokio::time::timeout(Duration::from_secs(20), open_endpoint(&entry, None, "127.0.0.1", target))
+            .await
+            .expect("no hang")
+            .expect("agent key must authenticate");
+        tunnel_roundtrip(&opened.0, opened.1).await;
+        clear_fake_agent_env();
         std::env::remove_var("PIWRIGHT_RUST_USER_DATA");
         std::fs::remove_dir_all(&dir).ok();
     }

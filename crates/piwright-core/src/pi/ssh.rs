@@ -248,12 +248,16 @@ pub async fn connect_and_auth(
                 .await
                 .map_err(|error| format!("ssh agent connect failed: {error}"))?;
             #[cfg(windows)]
-            let mut agent = match AgentClient::connect_named_pipe(r"\\.\pipe\openssh-ssh-agent").await {
-                Ok(agent) => agent.dynamic(),
-                Err(_) => AgentClient::connect_pageant()
-                    .await
-                    .map_err(|error| format!("ssh agent connect failed: {error}"))?
-                    .dynamic(),
+            let mut agent = {
+                let pipe = std::env::var("PIWRIGHT_SSH_AGENT_PIPE")
+                    .unwrap_or_else(|_| r"\\.\pipe\openssh-ssh-agent".to_string());
+                match AgentClient::connect_named_pipe(&pipe).await {
+                    Ok(agent) => agent.dynamic(),
+                    Err(_) => AgentClient::connect_pageant()
+                        .await
+                        .map_err(|error| format!("ssh agent connect failed: {error}"))?
+                        .dynamic(),
+                }
             };
             authenticate_agent(&mut handle, server.user.as_str(), &mut agent).await?;
         }

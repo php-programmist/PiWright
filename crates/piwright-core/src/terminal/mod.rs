@@ -306,7 +306,7 @@ fn ssh_auth_for(target: &SshTarget) -> Result<Auth, String> {
                 passphrase: secrets::ssh_secret(&target.id, "keyPassphrase"),
             })
         }
-        "agent" => Err("ssh agent auth is not supported for the terminal".to_string()),
+        "agent" => Ok(Auth::Agent),
         _ => Err("unsupported ssh auth".to_string()),
     }
 }
@@ -820,7 +820,7 @@ mod tests {
     }
 
     #[test]
-    fn ssh_agent_auth_is_rejected() {
+    fn ssh_agent_auth_is_supported() {
         let target = SshTarget {
             id: "s1".to_string(),
             name: "box".to_string(),
@@ -831,10 +831,7 @@ mod tests {
             key_path: None,
             cwd: String::new(),
         };
-        match ssh_auth_for(&target) {
-            Err(error) => assert_eq!(error, "ssh agent auth is not supported for the terminal"),
-            Ok(_) => panic!("agent auth must be rejected"),
-        }
+        assert!(matches!(ssh_auth_for(&target), Ok(Auth::Agent)));
     }
 
     #[test]

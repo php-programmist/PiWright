@@ -79,7 +79,7 @@ pub fn lookup_server(settings: &Value, id: &str) -> Option<ServerCfg> {
 
 pub fn resolve_auth(cfg: &ServerCfg, secret: impl Fn(&str, &str) -> Option<String>) -> Result<Auth, String> {
     match cfg.auth.as_str() {
-        "agent" => Err("ssh agent auth is not supported".to_string()),
+        "agent" => Ok(Auth::Agent),
         "key" => {
             let path = cfg.key_path.clone().filter(|path| !path.is_empty()).ok_or_else(|| "SSH key path is not set".to_string())?;
             Ok(Auth::Key {
@@ -1377,7 +1377,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn agent_auth_does_not_connect() {
+    async fn agent_auth_connects_once() {
         let settings = json!({
             "sshServers": [{ "id": "s1", "host": "h", "port": 22, "user": "u", "auth": "agent" }]
         });
@@ -1387,15 +1387,21 @@ mod tests {
             &frame("deploy:test", vec![target()]),
             &settings,
             |_id, _field| None,
-            move |_server, _auth| {
+            move |_server, auth| {
                 calls2.fetch_add(1, Ordering::SeqCst);
+                assert!(matches!(auth, Auth::Agent));
                 async { Ok(Fake { dirs: vec!["/var/www".into()], ..empty_fake() }) }
             },
             None,
         )
         .await;
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        assert_eq!(reply_error(&reply), "ssh agent auth is not supported");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        match reply {
+            ServerFrame::Result { ok: true, value: Some(value), .. } => {
+                assert_eq!(value.get("ok").and_then(Value::as_bool), Some(true));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[tokio::test]
