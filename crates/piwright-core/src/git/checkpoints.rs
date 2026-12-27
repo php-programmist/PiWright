@@ -1,11 +1,18 @@
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use crate::git::exec::{error_of, run_git, run_ssh, wsl_distro, Project, NOT_A_REPO};
+use crate::git::exec::{build_wsl_unc, error_of, run_git, run_program, run_ssh, wsl_distro, Project, NOT_A_REPO};
 use crate::kanban::model::now_iso;
-use crate::win_spawn::hide_console;
 
 pub const CHECKPOINT_TIMEOUT: Duration = Duration::from_secs(60);
+
+static ROOT_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+fn root_cache() -> std::sync::MutexGuard<'static, HashMap<String, String>> {
+    ROOT_CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap()
+}
 
 #[derive(Debug, Clone)]
 pub struct CheckpointCapture {
@@ -29,6 +36,10 @@ fn random_suffix() -> String {
 }
 
 async fn repo_root(project: &Project) -> Option<String> {
+    let key = format!("{}:{}", project.kind, project.dir);
+    if let Some(root) = root_cache().get(&key).cloned() {
+        return Some(root);
+    }
     let top = run_git(
         project,
         &["rev-parse", "--show-toplevel"],
@@ -41,12 +52,35 @@ async fn repo_root(project: &Project) -> Option<String> {
         return None;
     }
     let root = top.stdout.trim();
-    (!root.is_empty()).then(|| root.to_string())
+    if root.is_empty() {
+        return None;
+    }
+    root_cache().insert(key, root.to_string());
+    Some(root.to_string())
 }
 
 async fn capture_tree(project: &Project, root: &str, index: &str) -> CheckpointCapture {
     let cwd = Path::new(root);
     let env = [("GIT_INDEX_FILE", index)];
+    if project.kind == "wsl" {
+        let result = run_program(
+            project,
+            "bash",
+            &["-c", "git add -A && git write-tree"],
+            CHECKPOINT_TIMEOUT,
+            Some(cwd),
+            &env,
+        )
+        .await;
+        if result.code != 0 {
+            return fail_capture(error_of(&result, "add -A && write-tree"));
+        }
+        let sha = result.stdout.trim();
+        if !is_sha(sha) {
+            return fail_capture("write-tree returned no tree sha".to_string());
+        }
+        return CheckpointCapture { ok: true, error: None, sha: Some(sha.to_string()) };
+    }
     let add = run_git(project, &["add", "-A"], CHECKPOINT_TIMEOUT, Some(cwd), &env).await;
     if add.code != 0 {
         return fail_capture(error_of(&add, "add -A"));
@@ -67,11 +101,7 @@ async fn cleanup_index(project: &Project, index: &str) {
         let _ = run_ssh(project, "rm", &["-f", index], Duration::from_secs(5), None, &[], &[]).await;
     } else if project.kind == "wsl" {
         let Some(distro) = wsl_distro() else { return };
-        let _ = hide_console(&mut tokio::process::Command::new("wsl.exe"))
-            .args(["-d", &distro, "--", "rm", "-f", index])
-            .stdin(std::process::Stdio::null())
-            .output()
-            .await;
+        let _ = std::fs::remove_file(build_wsl_unc(&distro, index));
     } else {
         let _ = std::fs::remove_file(index);
     }
