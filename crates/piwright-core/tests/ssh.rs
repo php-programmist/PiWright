@@ -1,6 +1,7 @@
 #![allow(clippy::await_holding_lock)]
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -265,7 +266,11 @@ impl russh_sftp::server::Handler for MiniSftp {
     }
 }
 
-async fn spawn_mini_ssh(password: &str, authorized: Option<russh::keys::PublicKey>) -> u16 {
+async fn spawn_mini_ssh(
+    password: &str,
+    authorized: Option<russh::keys::PublicKey>,
+) -> (u16, Arc<AtomicUsize>) {
+    let connections = Arc::new(AtomicUsize::new(0));
     let host_key = common::random_ed25519();
     let config = Arc::new(russh::server::Config {
         server_id: russh::SshId::Standard("SSH-2.0-piwright-test".into()),
@@ -276,9 +281,11 @@ async fn spawn_mini_ssh(password: &str, authorized: Option<russh::keys::PublicKe
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("ssh bind");
     let port = listener.local_addr().expect("ssh addr").port();
     let password = password.to_string();
+    let accept_counter = Arc::clone(&connections);
     tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else { return };
+            accept_counter.fetch_add(1, Ordering::SeqCst);
             let config = config.clone();
             let handler = MiniSsh {
                 password: password.clone(),
@@ -290,7 +297,7 @@ async fn spawn_mini_ssh(password: &str, authorized: Option<russh::keys::PublicKe
             });
         }
     });
-    port
+    (port, connections)
 }
 
 async fn open_socket(server: &RpcServer) -> Socket {
@@ -304,7 +311,7 @@ async fn ssh_test_reports_home_pi_and_fingerprint() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let dir = fresh_dir("ok");
     std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
-    let port = spawn_mini_ssh("right-pass", None).await;
+    let (port, _) = spawn_mini_ssh("right-pass", None).await;
     let server = RpcServer::start().expect("start");
     let mut socket = open_socket(&server).await;
 
@@ -338,7 +345,7 @@ async fn ssh_test_wrong_password_is_logical_error() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let dir = fresh_dir("wrong-pass");
     std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
-    let port = spawn_mini_ssh("right-pass", None).await;
+    let (port, _) = spawn_mini_ssh("right-pass", None).await;
     let server = RpcServer::start().expect("start");
     let mut socket = open_socket(&server).await;
 
@@ -398,7 +405,7 @@ async fn ssh_test_key_auth() {
             .as_bytes(),
     )
     .expect("write key");
-    let port = spawn_mini_ssh("", Some(client_key.public_key().clone())).await;
+    let (port, _) = spawn_mini_ssh("", Some(client_key.public_key().clone())).await;
     let server = RpcServer::start().expect("start");
     let mut socket = open_socket(&server).await;
 
@@ -426,7 +433,7 @@ async fn ssh_list_dir_returns_sorted_entries() {
     let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let dir = fresh_dir("list-dir");
     std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
-    let port = spawn_mini_ssh("right-pass", None).await;
+    let (port, _) = spawn_mini_ssh("right-pass", None).await;
     let server = RpcServer::start().expect("start");
     let mut socket = open_socket(&server).await;
 
@@ -491,7 +498,7 @@ async fn ssh_test_agent_auth() {
     let dir = fresh_dir("agent-auth");
     std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
     let agent = common::spawn_fake_agent("ssh-test").await;
-    let port = spawn_mini_ssh("", Some(agent.key.public_key().clone())).await;
+    let (port, _) = spawn_mini_ssh("", Some(agent.key.public_key().clone())).await;
     let server = RpcServer::start().expect("start");
     let mut socket = open_socket(&server).await;
 
@@ -519,7 +526,7 @@ async fn ssh_test_agent_auth_rejects_unknown_key() {
     std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
     let _agent = common::spawn_fake_agent("ssh-test-bad").await;
     let other = common::random_ed25519();
-    let port = spawn_mini_ssh("", Some(other.public_key().clone())).await;
+    let (port, _) = spawn_mini_ssh("", Some(other.public_key().clone())).await;
     let server = RpcServer::start().expect("start");
     let mut socket = open_socket(&server).await;
 
@@ -547,7 +554,7 @@ async fn terminal_ssh_agent_auth_echoes() {
     let dir = fresh_dir("term-agent");
     std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
     let agent = common::spawn_fake_agent("term").await;
-    let port = spawn_mini_ssh("", Some(agent.key.public_key().clone())).await;
+    let (port, _) = spawn_mini_ssh("", Some(agent.key.public_key().clone())).await;
     piwright_core::settings::set(&json!({
         "sshServers": [{
             "id": "s1",
@@ -593,7 +600,7 @@ async fn deploy_test_agent_auth() {
     let dir = fresh_dir("deploy-agent");
     std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
     let agent = common::spawn_fake_agent("deploy").await;
-    let port = spawn_mini_ssh("", Some(agent.key.public_key().clone())).await;
+    let (port, _) = spawn_mini_ssh("", Some(agent.key.public_key().clone())).await;
     piwright_core::settings::set(&json!({
         "sshServers": [{
             "id": "s1",
@@ -622,6 +629,68 @@ async fn deploy_test_agent_auth() {
     assert_eq!(result["value"]["ok"], true, "value: {}", result["value"]);
 
     common::clear_fake_agent_env();
+    common::restore_user_data();
+    std::fs::remove_dir_all(&dir).ok();
+    drop_server(server).await;
+}
+
+#[tokio::test]
+async fn ssh_test_reuses_pooled_connection() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("pool-reuse");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let (port, connections) = spawn_mini_ssh("right-pass", None).await;
+    let server = RpcServer::start().expect("start");
+    let mut socket = open_socket(&server).await;
+
+    let first = invoke(
+        &mut socket,
+        1,
+        "ssh:test",
+        json!([server_entry(port, "password", None), { "password": "right-pass" }]),
+    )
+    .await;
+    assert_eq!(first["ok"], true);
+    assert_eq!(first["value"]["ok"], true, "value: {}", first["value"]);
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+
+    let second = invoke(
+        &mut socket,
+        2,
+        "ssh:test",
+        json!([server_entry(port, "password", None), { "password": "right-pass" }]),
+    )
+    .await;
+    assert_eq!(second["ok"], true);
+    assert_eq!(second["value"]["ok"], true, "value: {}", second["value"]);
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+
+    let listing = invoke(
+        &mut socket,
+        3,
+        "ssh:list-dir",
+        json!([
+            server_entry(port, "password", None),
+            "/srv",
+            { "password": "right-pass" }
+        ]),
+    )
+    .await;
+    assert_eq!(listing["ok"], true);
+    assert_eq!(listing["value"]["ok"], true, "value: {}", listing["value"]);
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+
+    let wrong = invoke(
+        &mut socket,
+        4,
+        "ssh:test",
+        json!([server_entry(port, "password", None), { "password": "wrong-pass" }]),
+    )
+    .await;
+    assert_eq!(wrong["ok"], true);
+    assert_eq!(wrong["value"]["ok"], false, "value: {}", wrong["value"]);
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+
     common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();
     drop_server(server).await;

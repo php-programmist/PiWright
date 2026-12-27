@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc};
 
 use crate::pi::shell::shell_quote;
-use crate::pi::ssh::{connect_and_auth, Auth, SshServer};
+use crate::pi::ssh::{with_channel, Auth, SshServer};
 use crate::rpc::frames::{ClientFrame, ServerFrame};
 use crate::settings;
 use crate::secrets;
@@ -526,19 +526,25 @@ async fn spawn_ssh(target: SshTarget, events: broadcast::Sender<ServerFrame>, hu
         user: target.user.clone(),
     };
     let auth = ssh_auth_for(&target)?;
-    let handle = connect_and_auth(&server, auth, &known_hosts).await?;
-    let mut channel = handle
-        .channel_open_session()
-        .await
-        .map_err(|error| format!("ssh channel open failed: {error}"))?;
-    channel
-        .request_pty(false, "xterm-256color", 80, 24, 0, 0, &[])
-        .await
-        .map_err(|error| format!("ssh pty request failed: {error}"))?;
-    channel
-        .request_shell(false)
-        .await
-        .map_err(|error| format!("ssh shell request failed: {error}"))?;
+    let (_handle, mut channel) = with_channel(&server, auth, &known_hosts, |handle| {
+        let handle = Arc::clone(handle);
+        Box::pin(async move {
+            let channel = handle
+                .channel_open_session()
+                .await
+                .map_err(|error| format!("ssh channel open failed: {error}"))?;
+            channel
+                .request_pty(false, "xterm-256color", 80, 24, 0, 0, &[])
+                .await
+                .map_err(|error| format!("ssh pty request failed: {error}"))?;
+            channel
+                .request_shell(false)
+                .await
+                .map_err(|error| format!("ssh shell request failed: {error}"))?;
+            Ok(channel)
+        })
+    })
+    .await?;
     if !target.cwd.is_empty() {
         let prelude = format!("cd {} && clear\n", shell_quote(&target.cwd));
         channel

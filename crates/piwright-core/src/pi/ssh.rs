@@ -1,8 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
@@ -176,8 +177,10 @@ pub enum Auth {
     Agent,
 }
 
+pub type SshHandle = Arc<client::Handle<HostKeyHandler>>;
+
 pub struct SshIo {
-    pub handle: client::Handle<HostKeyHandler>,
+    pub handle: SshHandle,
     out_tx: mpsc::Sender<Vec<u8>>,
     lines_rx: mpsc::Receiver<String>,
 }
@@ -197,11 +200,154 @@ impl PiIo for SshIo {
     }
 }
 
+struct PoolEntry {
+    handle: SshHandle,
+    used: Instant,
+}
+
+static SSH_POOL: OnceLock<Mutex<HashMap<String, PoolEntry>>> = OnceLock::new();
+
+fn pool() -> &'static Mutex<HashMap<String, PoolEntry>> {
+    SSH_POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn pool_key(server: &SshServer, auth: &Auth, known_hosts_path: &Path) -> String {
+    format!(
+        "{}|{}|{}|{}|{}",
+        server.host.to_lowercase(),
+        server.port,
+        server.user,
+        auth_fingerprint(auth),
+        known_hosts_path.display()
+    )
+}
+
+fn auth_fingerprint(auth: &Auth) -> String {
+    let mut hasher = Sha256::new();
+    match auth {
+        Auth::Password(password) => {
+            hasher.update(b"password\0");
+            hasher.update(password.as_bytes());
+        }
+        Auth::Key { path, passphrase } => {
+            hasher.update(b"key\0");
+            hasher.update(path.to_string_lossy().as_bytes());
+            hasher.update(b"\0");
+            hasher.update(passphrase.as_deref().unwrap_or("").as_bytes());
+            hasher.update(b"\0");
+            if let Ok(meta) = std::fs::metadata(path) {
+                hasher.update(meta.len().to_le_bytes());
+                if let Ok(modified) = meta.modified() {
+                    if let Ok(age) = modified.duration_since(std::time::UNIX_EPOCH) {
+                        hasher.update(age.as_nanos().to_le_bytes());
+                    }
+                }
+            }
+        }
+        Auth::Agent => {
+            hasher.update(b"agent\0");
+            hasher.update(agent_endpoint().as_bytes());
+        }
+    }
+    STANDARD.encode(hasher.finalize())
+}
+
+fn agent_endpoint() -> String {
+    #[cfg(unix)]
+    {
+        std::env::var("SSH_AUTH_SOCK").unwrap_or_default()
+    }
+    #[cfg(windows)]
+    {
+        std::env::var("PIWRIGHT_SSH_AGENT_PIPE")
+            .unwrap_or_else(|_| r"\\.\pipe\openssh-ssh-agent".to_string())
+    }
+}
+
+fn pool_take(key: &str) -> Option<SshHandle> {
+    let mut map = pool().lock().expect("ssh pool lock");
+    if map.get(key).is_some_and(|entry| entry.handle.is_closed()) {
+        map.remove(key);
+        return None;
+    }
+    let entry = map.get_mut(key)?;
+    entry.used = Instant::now();
+    Some(Arc::clone(&entry.handle))
+}
+
+fn pool_put(key: String, handle: SshHandle) {
+    let mut map = pool().lock().expect("ssh pool lock");
+    map.retain(|_, entry| !entry.handle.is_closed());
+    if map.len() >= 16 {
+        if let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, entry)| entry.used)
+            .map(|(key, _)| key.clone())
+        {
+            map.remove(&oldest);
+        }
+    }
+    map.insert(
+        key,
+        PoolEntry {
+            handle,
+            used: Instant::now(),
+        },
+    );
+}
+
+fn pool_evict(key: &str) {
+    pool().lock().expect("ssh pool lock").remove(key);
+}
+
 pub async fn connect_and_auth(
     server: &SshServer,
     auth: Auth,
     known_hosts_path: &Path,
-) -> Result<client::Handle<HostKeyHandler>, String> {
+) -> Result<SshHandle, String> {
+    let key = pool_key(server, &auth, known_hosts_path);
+    if let Some(handle) = pool_take(&key) {
+        return Ok(handle);
+    }
+    let handle = connect_fresh(server, auth, known_hosts_path).await?;
+    pool_put(key, Arc::clone(&handle));
+    Ok(handle)
+}
+
+pub async fn reconnect(
+    server: &SshServer,
+    auth: Auth,
+    known_hosts_path: &Path,
+) -> Result<SshHandle, String> {
+    pool_evict(&pool_key(server, &auth, known_hosts_path));
+    connect_and_auth(server, auth, known_hosts_path).await
+}
+
+pub type SshOpenFuture<T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send>>;
+
+pub async fn with_channel<T, F>(
+    server: &SshServer,
+    auth: Auth,
+    known_hosts_path: &Path,
+    open: F,
+) -> Result<(SshHandle, T), String>
+where
+    F: Fn(&SshHandle) -> SshOpenFuture<T>,
+{
+    let handle = connect_and_auth(server, auth.clone(), known_hosts_path).await?;
+    if let Ok(value) = open(&handle).await {
+        return Ok((handle, value));
+    }
+    let fresh = reconnect(server, auth, known_hosts_path).await?;
+    let value = open(&fresh).await?;
+    Ok((fresh, value))
+}
+
+async fn connect_fresh(
+    server: &SshServer,
+    auth: Auth,
+    known_hosts_path: &Path,
+) -> Result<SshHandle, String> {
     let handler = HostKeyHandler {
         known: KnownHosts::new(known_hosts_path.to_path_buf()),
         host: server.host.clone(),
@@ -262,7 +408,7 @@ pub async fn connect_and_auth(
             authenticate_agent(&mut handle, server.user.as_str(), &mut agent).await?;
         }
     }
-    Ok(handle)
+    Ok(Arc::new(handle))
 }
 
 async fn authenticate_agent<R>(
@@ -301,15 +447,23 @@ pub async fn ssh_exec(
     known_hosts_path: &Path,
     command: &str,
 ) -> Result<SshIo, String> {
-    let handle = connect_and_auth(server, auth, known_hosts_path).await?;
-    let mut channel = handle
-        .channel_open_session()
-        .await
-        .map_err(|error| format!("ssh channel open failed: {error}"))?;
-    channel
-        .exec(false, command)
-        .await
-        .map_err(|error| format!("ssh exec failed: {error}"))?;
+    let command = command.to_string();
+    let (handle, mut channel) = with_channel(server, auth, known_hosts_path, move |handle| {
+        let handle = Arc::clone(handle);
+        let command = command.clone();
+        Box::pin(async move {
+            let channel = handle
+                .channel_open_session()
+                .await
+                .map_err(|error| format!("ssh channel open failed: {error}"))?;
+            channel
+                .exec(false, command.as_str())
+                .await
+                .map_err(|error| format!("ssh exec failed: {error}"))?;
+            Ok(channel)
+        })
+    })
+    .await?;
     let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(32);
     let (lines_tx, lines_rx) = mpsc::channel::<String>(256);
     tokio::spawn(async move {
@@ -347,13 +501,13 @@ pub async fn ssh_exec(
 }
 
 pub struct SshSession {
-    handle: Option<client::Handle<HostKeyHandler>>,
+    handle: Option<SshHandle>,
     stream: tokio::io::DuplexStream,
     kill_tx: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 pub struct SshSessionKill {
-    handle: Option<client::Handle<HostKeyHandler>>,
+    handle: Option<SshHandle>,
     kill_tx: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
@@ -403,15 +557,23 @@ pub async fn ssh_session(
     known_hosts_path: &Path,
     command: &str,
 ) -> Result<SshSession, String> {
-    let handle = connect_and_auth(server, auth, known_hosts_path).await?;
-    let mut channel = handle
-        .channel_open_session()
-        .await
-        .map_err(|error| format!("ssh channel open failed: {error}"))?;
-    channel
-        .exec(false, command)
-        .await
-        .map_err(|error| format!("ssh exec failed: {error}"))?;
+    let command = command.to_string();
+    let (handle, mut channel) = with_channel(server, auth, known_hosts_path, move |handle| {
+        let handle = Arc::clone(handle);
+        let command = command.clone();
+        Box::pin(async move {
+            let channel = handle
+                .channel_open_session()
+                .await
+                .map_err(|error| format!("ssh channel open failed: {error}"))?;
+            channel
+                .exec(false, command.as_str())
+                .await
+                .map_err(|error| format!("ssh exec failed: {error}"))?;
+            Ok(channel)
+        })
+    })
+    .await?;
     let (stream, bridge) = tokio::io::duplex(64 * 1024);
     let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
@@ -485,7 +647,7 @@ pub trait ProbeStdio: Send {
 }
 
 pub struct SshStdio {
-    _handle: client::Handle<HostKeyHandler>,
+    _handle: SshHandle,
     out_tx: mpsc::Sender<Vec<u8>>,
     lines_rx: mpsc::Receiver<String>,
     stderr: Arc<Mutex<String>>,
@@ -537,15 +699,23 @@ pub async fn ssh_exec_stdio(
     known_hosts_path: &Path,
     command: &str,
 ) -> Result<SshStdio, String> {
-    let handle = connect_and_auth(server, auth, known_hosts_path).await?;
-    let mut channel = handle
-        .channel_open_session()
-        .await
-        .map_err(|error| format!("ssh channel open failed: {error}"))?;
-    channel
-        .exec(false, command)
-        .await
-        .map_err(|error| format!("ssh exec failed: {error}"))?;
+    let command = command.to_string();
+    let (handle, mut channel) = with_channel(server, auth, known_hosts_path, move |handle| {
+        let handle = Arc::clone(handle);
+        let command = command.clone();
+        Box::pin(async move {
+            let channel = handle
+                .channel_open_session()
+                .await
+                .map_err(|error| format!("ssh channel open failed: {error}"))?;
+            channel
+                .exec(false, command.as_str())
+                .await
+                .map_err(|error| format!("ssh exec failed: {error}"))?;
+            Ok(channel)
+        })
+    })
+    .await?;
     let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(32);
     let (lines_tx, lines_rx) = mpsc::channel::<String>(256);
     let stderr = Arc::new(Mutex::new(String::new()));
@@ -606,15 +776,23 @@ pub async fn ssh_exec_raw(
     command: &str,
     stdin: &[u8],
 ) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
-    let handle = connect_and_auth(server, auth, known_hosts_path).await?;
-    let mut channel = handle
-        .channel_open_session()
-        .await
-        .map_err(|error| format!("ssh channel open failed: {error}"))?;
-    channel
-        .exec(false, command)
-        .await
-        .map_err(|error| format!("ssh exec failed: {error}"))?;
+    let command = command.to_string();
+    let (_handle, mut channel) = with_channel(server, auth, known_hosts_path, move |handle| {
+        let handle = Arc::clone(handle);
+        let command = command.clone();
+        Box::pin(async move {
+            let channel = handle
+                .channel_open_session()
+                .await
+                .map_err(|error| format!("ssh channel open failed: {error}"))?;
+            channel
+                .exec(false, command.as_str())
+                .await
+                .map_err(|error| format!("ssh exec failed: {error}"))?;
+            Ok(channel)
+        })
+    })
+    .await?;
     if !stdin.is_empty() {
         channel
             .data_bytes(stdin.to_vec())
@@ -658,7 +836,75 @@ pub async fn ssh_exec_buffered(
 
 #[cfg(test)]
 mod tests {
-    use super::{login_shell_command, remote_command, HostKeyState, KnownHosts};
+    use super::{
+        login_shell_command, pool_key, remote_command, Auth, HostKeyState, KnownHosts, SshServer,
+    };
+    use std::path::Path;
+
+    fn server() -> SshServer {
+        SshServer {
+            host: "Example.COM".to_string(),
+            port: 22,
+            user: "dev".to_string(),
+        }
+    }
+
+    #[test]
+    fn pool_key_separates_identity() {
+        let known = Path::new("known.json");
+        let base = pool_key(&server(), &Auth::Password("a".into()), known);
+        assert_eq!(base, pool_key(&server(), &Auth::Password("a".into()), known));
+        let lowercase = SshServer {
+            host: "example.com".to_string(),
+            ..server()
+        };
+        assert_eq!(base, pool_key(&lowercase, &Auth::Password("a".into()), known));
+        assert_ne!(base, pool_key(&server(), &Auth::Password("b".into()), known));
+        let other_port = SshServer {
+            port: 2222,
+            ..server()
+        };
+        assert_ne!(base, pool_key(&other_port, &Auth::Password("a".into()), known));
+        assert_ne!(
+            base,
+            pool_key(&server(), &Auth::Password("a".into()), Path::new("other.json"))
+        );
+    }
+
+    #[test]
+    fn pool_key_changes_when_key_file_changes() {
+        let dir = std::env::temp_dir().join(format!("pwr-pool-key-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let key_path = dir.join("id_ed25519");
+        std::fs::write(&key_path, b"first").expect("write key");
+        let auth = Auth::Key {
+            path: key_path.clone(),
+            passphrase: None,
+        };
+        let known = Path::new("known.json");
+        let first = pool_key(&server(), &auth, known);
+        std::fs::write(&key_path, b"second-longer").expect("rewrite key");
+        let second = pool_key(&server(), &auth, known);
+        assert_ne!(first, second);
+        let missing = Auth::Key {
+            path: dir.join("missing"),
+            passphrase: None,
+        };
+        assert_eq!(
+            pool_key(&server(), &missing, known),
+            pool_key(&server(), &missing, known)
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn pool_key_agent_is_stable() {
+        let known = Path::new("known.json");
+        assert_eq!(
+            pool_key(&server(), &Auth::Agent, known),
+            pool_key(&server(), &Auth::Agent, known)
+        );
+    }
 
     #[test]
     fn known_hosts_accepts_new_and_rejects_changed() {

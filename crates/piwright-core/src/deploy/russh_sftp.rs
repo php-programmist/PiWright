@@ -1,32 +1,38 @@
+use std::sync::Arc;
 use std::time::SystemTime;
 
-use russh::client;
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
 use tokio::io::AsyncWriteExt;
 
 use crate::files::{RemoteEntry, RemoteFs, RemoteMeta, RemoteBoxFuture};
-use crate::pi::ssh::{connect_and_auth, Auth, HostKeyHandler, SshServer};
+use crate::pi::ssh::{with_channel, Auth, SshHandle, SshServer};
 use crate::window_state::user_data_dir;
 
 use super::service::{epoch_millis, RemoteDirEntry, RemoteStat, SftpOps};
 
 pub struct RusshSftp {
-    _handle: client::Handle<HostKeyHandler>,
+    _handle: SshHandle,
     session: SftpSession,
 }
 
 pub async fn connect(server: SshServer, auth: Auth) -> Result<RusshSftp, String> {
     let known_hosts = user_data_dir().join("ssh-known-hosts.json");
-    let handle = connect_and_auth(&server, auth, &known_hosts).await?;
-    let channel = handle
-        .channel_open_session()
-        .await
-        .map_err(|error| format!("ssh channel open failed: {error}"))?;
-    channel
-        .request_subsystem(true, "sftp")
-        .await
-        .map_err(|error| format!("sftp subsystem failed: {error}"))?;
+    let (handle, channel) = with_channel(&server, auth, &known_hosts, |handle| {
+        let handle = Arc::clone(handle);
+        Box::pin(async move {
+            let channel = handle
+                .channel_open_session()
+                .await
+                .map_err(|error| format!("ssh channel open failed: {error}"))?;
+            channel
+                .request_subsystem(true, "sftp")
+                .await
+                .map_err(|error| format!("sftp subsystem failed: {error}"))?;
+            Ok(channel)
+        })
+    })
+    .await?;
     let session = SftpSession::new(channel.into_stream())
         .await
         .map_err(|error| format!("sftp init failed: {error}"))?;

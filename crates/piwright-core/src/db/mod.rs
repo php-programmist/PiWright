@@ -649,7 +649,6 @@ async fn open_endpoint(entry: &Value, draft: Option<&Map<String, Value>>, db_hos
     let plan = connect_plan(true, db_host, db_port, addr.port());
     let dst_host = plan.forward_host.clone().unwrap_or_default();
     let dst_port = plan.forward_port.unwrap_or(db_port);
-    let handle = std::sync::Arc::new(handle);
     spawn_tunnel_forwarder(listener, move |src_port| {
         let handle = handle.clone();
         let dst_host = dst_host.clone();
