@@ -16,6 +16,7 @@
 - New channels: `ssh:test`, `ssh:list-dir`, `ssh:forget-host-key`, `sounds:upload`, `remote:share-session`, `fs:list-dir`, `git:generate-message`, `session:abort-retry`, `session:fork`, `session:edit-prompt`, `session:commands`, `session:set-thinking`, `session:context-breakdown`, `session:schedule`, `sessions:transcript`, `sessions:delete-history`, `deploy:rename`, `deploy:delete`, `deploy:stat`, `deploy:copy`, `deploy:download-here`
 - Windows installer (NSIS, per-user) with a WebView2 Runtime pre-check; Linux deb and AppImage
 - Update cycle: the app reads `latest.yml` from the configured feed and shows a banner with the new version and What's new; "Download" fetches the installer into `<userData>/updates/` and verifies its sha512 against the manifest, "Restart to update" runs the NSIS installer silently (`/S /UPDATE /R`) and exits the app, "Don't offer this version" persists `dismissedUpdateVersion`
+- HTTP client parity with the previous app: the whole `.http` file is parsed and the request is picked by `requestIndex`, `Authorization: Basic user pass` is sent base64-encoded, `< ./file` bodies are read from the project, the `@no-redirect` and `@timeout` tags work, `>`/`>>`/`>>!` write the response into a project file, and `{{$auth.token("id")}}` resolves OAuth2 tokens (password, client credentials, authorization code, refresh) from `Security.Auth`
 - UI: error toasts instead of `window.alert`, one Escape handler stack, link tokens no longer split markdown code spans, a stopwatch pill for slow tool calls (60 s threshold, yellow/orange/red at 5/10/30 minutes), the last active chat tab persisted per project, a closed session appears first in history, an add-project modal with a trust checkbox, and a phone UI rework (tabs, feed, composer, dialogs, todos, loop, kanban panel)
 
 ### Removed
@@ -46,7 +47,6 @@
 - Secrets from the previous app are not migrated: the Telegram token, SSH passwords/passphrases and database passwords must be entered again
 - The headless server accepts a loopback `--host` only, has no TLS flags and requires the launch secret; the phone PIN does not apply to it
 - macOS has no `.app` bundle, and headless mode does not start the phone PIN remote
-- HTTP client: Basic auth, file body, redirect, timeout and response tests are not ported; OAuth tokens live in memory only
 - Loop: loops are not restored after an app restart, and the idle pi process stop (`idleProcessMinutes`) is not implemented
 
 ## v0.13.1 (2026-12-26)
