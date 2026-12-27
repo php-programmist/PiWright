@@ -98,7 +98,7 @@
 - "Show in folder" context menu item opens the file or folder in the system file manager
 - Markdown files: Obsidian-style live preview — click a block to edit the source, everything else renders; Source toggle switches to plain text
 - Drag a file or folder row into the prompt to insert its @path; drag&drop move of files and folders in the tree
-- HTTP client for `.http` files (JetBrains format) with env files resolved relative to the .http file; Run waits until the file model exists
+- HTTP client for `.http` files (JetBrains format) with env files resolved relative to the .http file; Run waits until the file model exists. The whole file is parsed and the request is picked by `requestIndex`, `Authorization: Basic user pass` is sent base64-encoded, `< ./file` bodies are read from the project, the `@no-redirect` and `@timeout` tags work, `>`/`>>`/`>>!` write the response into a project file, and `{{$auth.token("id")}}` resolves OAuth2 tokens (password, client credentials, authorization code, refresh) from `Security.Auth`
 - File tabs keep scroll position (and the editor view) when switching tabs or between Source and preview
 - Find in project files (Ctrl+Shift+F) in a bottom dock: case, whole word, regex and a file mask. A hit opens the file on that line and flashes it for 2 seconds (in markdown live preview, the table row or list item, not the heading). A magnifier on the lower right rail reopens the same results; opening search closes the other bottom docks, and the other way around
 
@@ -187,7 +187,7 @@ PiWright headless: http://127.0.0.1:7691/?s=<launch-secret>
 
 ### Desktop installers
 
-Download the latest Windows installer (NSIS) or Linux `.deb` / `.AppImage` from [Releases](https://github.com/php-programmist/PiWright/releases/latest). macOS has no `.app` bundle — use the npm channel.
+Download the latest Windows installer (NSIS) or Linux `.deb` / `.AppImage` from [Releases](https://github.com/php-programmist/PiWright/releases/latest). The bare binary is published with a `-portable` suffix — it ships without an installer, shortcuts or an uninstall entry. macOS has no `.app` bundle — use the npm channel.
 
 The app checks the update feed for new versions (configurable in Settings → Launch → Update feed URL) and shows a banner when a version is available; the download and install are manual.
 
