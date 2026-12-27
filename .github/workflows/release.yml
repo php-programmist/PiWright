@@ -136,7 +136,7 @@ jobs:
       - name: publish
         run: |
           for tarball in dist/*.tgz; do
-            read -r name version < <(tar -xOf "$tarball" package/package.json | node -e "const p=JSON.parse(require('fs').readFileSync(0,'utf8'));process.stdout.write(p.name+' '+p.version)")
+            read -r name version < <(tar -xOf "$tarball" package/package.json | node -e "const p=JSON.parse(require('fs').readFileSync(0,'utf8'));console.log(p.name+' '+p.version)")
             if npm view "$name@$version" version >/dev/null 2>&1; then
               echo "skip $name@$version: already published"
               continue
