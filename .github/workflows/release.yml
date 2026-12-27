@@ -91,7 +91,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist-bin
-          cp "$CARGO_TARGET_DIR/release/${{ matrix.binary }}" "dist-bin/piwright-desktop-${{ matrix.key }}${{ matrix.ext }}"
+          cp "$CARGO_TARGET_DIR/release/${{ matrix.binary }}" "dist-bin/piwright-desktop-${{ matrix.key }}-portable${{ matrix.ext }}"
       - name: stage installers
         if: matrix.tauri_args != '--no-bundle'
         shell: bash
