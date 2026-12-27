@@ -630,6 +630,17 @@ describe('findBoard', () => {
     )
     await expect(findBoard(dir, 'b-00000000')).rejects.toThrow(`Default (${board.id})`)
   })
+
+  it('leaves the kanban state settings.json untouched', async () => {
+    const dir = tmpDir('piwright-kanban-tool-')
+    await kanbanCreateCard(env(dir), { title: 'Task' })
+    const stateFile = join(boardsDir(dir), 'settings.json')
+    writeFileSync(stateFile, JSON.stringify({ version: 1, kanbanCardAttention: { sessions: [], dismissed: [] } }), 'utf8')
+    const board = await findBoard(dir)
+    expect(board.cards).toHaveLength(1)
+    expect(existsSync(stateFile)).toBe(true)
+    expect((await readdir(boardsDir(dir))).filter((name) => name.includes('.corrupt-'))).toEqual([])
+  })
 })
 
 describe('kanban_checklist', () => {

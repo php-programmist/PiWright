@@ -2,7 +2,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use crate::kanban::model::{board_json, parse_board, Board};
+use crate::kanban::model::{board_json, is_valid_id, parse_board, Board};
 use crate::project_fs::ProjectFs;
 
 const LOCK_TIMEOUT_MS: u64 = 10_000;
@@ -188,7 +188,11 @@ pub async fn list_boards(fs: &mut ProjectFs, dir: &str) -> Vec<BoardSummary> {
         if !name.ends_with(".json") || name.contains(".corrupt-") {
             continue;
         }
-        if let Some(board) = read_board(fs, dir, name.strip_suffix(".json").unwrap_or(name.as_str())).await {
+        let board_id = name.strip_suffix(".json").unwrap_or(name.as_str());
+        if !is_valid_id(board_id, "b") {
+            continue;
+        }
+        if let Some(board) = read_board(fs, dir, board_id).await {
             boards.push(BoardSummary {
                 id: board.id.clone(),
                 name: board.name.clone(),
@@ -377,6 +381,41 @@ mod tests {
         let mut names: Vec<String> = fs.list(&dir).await.unwrap().into_iter().map(|entry| entry.name).collect();
         names.sort();
         assert_eq!(names, vec!["b-abcdef01.json".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn list_boards_ignores_non_board_json() {
+        let dir = std::env::temp_dir().join(format!("pwr-kanban-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.to_string_lossy().into_owned();
+        let mut fs = ProjectFs::Host;
+        let board = json!({
+            "version": 1,
+            "id": "b-abcdef01",
+            "name": "Default",
+            "rev": 1,
+            "columns": [{ "id": "col-abcdef01", "name": "Todo" }],
+            "cards": []
+        });
+        let board_path = board_file(&fs, &dir, "b-abcdef01");
+        atomic_write(&mut fs, &board_path, &serde_json::to_string_pretty(&board).unwrap())
+            .await
+            .unwrap();
+        let state = json!({ "version": 1, "kanbanCardAttention": { "sessions": [], "dismissed": [] } });
+        let state_file = fs.join(&dir, "settings.json");
+        atomic_write(&mut fs, &state_file, &serde_json::to_string_pretty(&state).unwrap())
+            .await
+            .unwrap();
+
+        let boards = list_boards(&mut fs, &dir).await;
+        assert_eq!(boards.len(), 1);
+        assert_eq!(boards[0].id, "b-abcdef01");
+        assert!(fs.exists(&state_file).await, "kanban state file must stay untouched");
+        let mut names: Vec<String> = fs.list(&dir).await.unwrap().into_iter().map(|entry| entry.name).collect();
+        names.sort();
+        assert_eq!(names, vec!["b-abcdef01.json".to_string(), "settings.json".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

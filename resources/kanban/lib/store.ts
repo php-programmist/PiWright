@@ -99,6 +99,17 @@ async function atomicWrite(file: string, data: string): Promise<void> {
 
 const CORRUPT_MARK = '.corrupt-'
 
+/** Файл доски в каталоге досок: `<b-xxxxxxxx>.json`. Прочие .json (settings.json канбан-стейта
+ *  проекта) досками не являются и не должны читаться/кварентиниться. */
+function isBoardFileName(name: string): boolean {
+  return name.endsWith('.json') && isValidKanbanId(name.slice(0, -'.json'.length), 'b')
+}
+
+function isBoardCorruptFileName(name: string): boolean {
+  const at = name.indexOf(`.json${CORRUPT_MARK}`)
+  return at > 0 && isValidKanbanId(name.slice(0, at), 'b')
+}
+
 /** Битый файл доски → `<board>.json.corrupt-<rev>-<ts>.json`: данные сохранены для разбора,
  *  листинги досок такой файл игнорируют. */
 async function quarantineBoardFile(file: string, text: string): Promise<void> {
@@ -140,7 +151,7 @@ export async function ensureDefaultBoard(root: string, opts?: { create?: boolean
   }
   const boards: KanbanBoard[] = []
   for (const name of entries) {
-    if (!name.endsWith('.json') || name.includes(CORRUPT_MARK)) continue
+    if (!isBoardFileName(name)) continue
     const board = await readBoard(dir, name.slice(0, -'.json'.length))
     if (board !== null) boards.push(board)
   }
@@ -150,7 +161,7 @@ export async function ensureDefaultBoard(root: string, opts?: { create?: boolean
   }
   let corrupt: string[] = []
   try {
-    corrupt = (await readdir(dir)).filter((name) => name.includes(CORRUPT_MARK))
+    corrupt = (await readdir(dir)).filter(isBoardCorruptFileName)
   } catch {
     // каталога досок нет
   }
@@ -202,7 +213,7 @@ function boardNotFound(param: string, existing: string): string {
 async function existingBoardList(dir: string): Promise<string> {
   let names: string[] = []
   try {
-    names = (await readdir(dir)).filter((name) => name.endsWith('.json') && !name.includes(CORRUPT_MARK))
+    names = (await readdir(dir)).filter(isBoardFileName)
   } catch {
     return ''
   }
@@ -234,7 +245,7 @@ export async function findBoard(
   const needle = param.toLowerCase()
   let names: string[] = []
   try {
-    names = (await readdir(dir)).filter((name) => name.endsWith('.json') && !name.includes(CORRUPT_MARK))
+    names = (await readdir(dir)).filter(isBoardFileName)
   } catch {
     // каталога досок ещё нет
   }
