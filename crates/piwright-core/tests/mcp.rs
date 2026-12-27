@@ -846,6 +846,8 @@ impl piwright_core::shell::ShellHost for FakeShell {
         self.revealed.lock().expect("revealed").push(format!("reveal:{path}"));
         Ok(())
     }
+
+    fn exit_app(&self) {}
 }
 
 fn clear_readonly(path: &std::path::Path) {

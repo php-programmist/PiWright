@@ -6,6 +6,7 @@ pub trait ShellHost: Send + Sync {
     fn save_file(&self, default_name: &str) -> Result<Option<String>, String>;
     fn open_external(&self, url: &str) -> Result<(), String>;
     fn reveal(&self, path: &str) -> Result<(), String>;
+    fn exit_app(&self);
 }
 
 pub fn run_save_dialog(shell: &dyn ShellHost, default_name: &str) -> Value {

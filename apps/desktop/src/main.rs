@@ -51,6 +51,10 @@ impl ShellHost for DesktopShell {
             .reveal_item_in_dir(path)
             .map_err(|error| error.to_string())
     }
+
+    fn exit_app(&self) {
+        self.app.exit(0);
+    }
 }
 
 fn picked_path(picked: Option<FilePath>) -> Result<Option<String>, String> {

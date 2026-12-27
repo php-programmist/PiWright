@@ -61,6 +61,7 @@ impl ShellHost for DirShell {
     fn reveal(&self, _path: &str) -> Result<(), String> {
         Ok(())
     }
+    fn exit_app(&self) {}
 }
 use piwright_core::rpc::frames::{ClientFrame, ServerFrame};
 use serde_json::{json, Value};

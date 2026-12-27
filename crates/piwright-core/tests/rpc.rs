@@ -97,6 +97,10 @@ impl ShellHost for FakeShell {
         self.calls.lock().unwrap().push(format!("reveal:{path}"));
         self.reveal.lock().unwrap().clone()
     }
+
+    fn exit_app(&self) {
+        self.calls.lock().unwrap().push("exit".to_string());
+    }
 }
 
 async fn next_frame(socket: &mut Socket) -> Value {
@@ -1277,6 +1281,44 @@ async fn spawn_feed_server(status: u16, body: &str) -> String {
     addr
 }
 
+async fn spawn_feed_routes(routes: Vec<(&str, u16, Vec<u8>)>) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("feed bind");
+    let addr = listener.local_addr().expect("feed addr").to_string();
+    let routes: Vec<(String, u16, Vec<u8>)> = routes
+        .into_iter()
+        .map(|(path, status, body)| (path.to_string(), status, body))
+        .collect();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut buf = [0u8; 4096];
+            let read = stream.read(&mut buf).await.unwrap_or(0);
+            let request = String::from_utf8_lossy(&buf[..read]).to_string();
+            let path = request.split_whitespace().nth(1).unwrap_or("");
+            let route = routes.iter().find(|(route_path, _, _)| route_path == path);
+            let head = match route {
+                Some((_, status, body)) if *status == 200 => {
+                    let mut out = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
+                    out.extend_from_slice(body);
+                    out
+                }
+                _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            };
+            let _ = stream.write_all(&head).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    addr
+}
+
+fn sha512_base64(payload: &[u8]) -> String {
+    use base64::Engine;
+    use sha2::{Digest, Sha512};
+    base64::engine::general_purpose::STANDARD.encode(Sha512::digest(payload))
+}
+
 async fn invoke_and_read(socket: &mut Socket, id: u64, channel: &str) -> (Value, Vec<Value>) {
     send_invoke(socket, id, channel).await;
     let mut events = Vec::new();
@@ -1395,6 +1437,177 @@ async fn app_update_status_dismissed_version_stays_idle() {
         assert!(events.is_empty());
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
+    drop_server(server).await;
+    common::restore_user_data();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn app_update_download_fetches_installer_and_verifies_sha512() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("update-download");
+    let payload = b"installer-payload-bytes".to_vec();
+    let sha = sha512_base64(&payload);
+    let manifest = format!(
+        "version: 99.0.0\nfiles:\n  - url: PiWright_99.0.0_x64-setup.exe\n    sha512: \"{sha}\"\n    size: {}\npath: PiWright_99.0.0_x64-setup.exe\nsha512: \"{sha}\"\n",
+        payload.len()
+    );
+    let feed = spawn_feed_routes(vec![
+        ("/latest.yml", 200, manifest.into_bytes()),
+        ("/PiWright_99.0.0_x64-setup.exe", 200, payload.clone()),
+    ])
+    .await;
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    std::fs::write(dir.join("settings.json"), json!({ "updateUrl": format!("http://{feed}/") }).to_string()).expect("seed settings");
+    let server = RpcServer::start_with_update_check(true).expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let mut value = Value::Null;
+    for id in 1..=25 {
+        let (result, _) = invoke_and_read(&mut socket, id, "app:update-status").await;
+        value = result["value"].clone();
+        if value["availableVersion"] == json!("99.0.0") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert_eq!(value["availableVersion"], json!("99.0.0"));
+    assert_eq!(value["phase"], json!("idle"));
+    let (result, _) = invoke_and_read(&mut socket, 30, "app:update-download").await;
+    assert_eq!(result["value"]["phase"], json!("downloading"));
+    let mut events = Vec::new();
+    let mut value = Value::Null;
+    for id in 31..=60 {
+        let (result, frames) = invoke_and_read(&mut socket, id, "app:update-status").await;
+        events.extend(frames);
+        value = result["value"].clone();
+        if value["phase"] == json!("downloaded") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert_eq!(value["phase"], json!("downloaded"));
+    assert_eq!(value["availableVersion"], json!("99.0.0"));
+    let saved = std::fs::read(dir.join("updates").join("PiWright_99.0.0_x64-setup.exe")).expect("installer saved");
+    assert_eq!(saved, payload);
+    assert!(
+        events.iter().any(|event| event["channel"] == json!("app:update-event") && event["value"]["phase"] == json!("downloaded")),
+        "downloaded event must be broadcast: {events:?}"
+    );
+    drop_server(server).await;
+    common::restore_user_data();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn app_update_download_sha512_mismatch_sets_error() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("update-sha-mismatch");
+    let payload = b"installer-payload-bytes".to_vec();
+    let wrong = sha512_base64(b"other-bytes");
+    let manifest = format!(
+        "version: 99.0.0\nfiles:\n  - url: PiWright_99.0.0_x64-setup.exe\n    sha512: \"{wrong}\"\n    size: {}\n",
+        payload.len()
+    );
+    let feed = spawn_feed_routes(vec![
+        ("/latest.yml", 200, manifest.into_bytes()),
+        ("/PiWright_99.0.0_x64-setup.exe", 200, payload),
+    ])
+    .await;
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    std::fs::write(dir.join("settings.json"), json!({ "updateUrl": format!("http://{feed}/") }).to_string()).expect("seed settings");
+    let server = RpcServer::start_with_update_check(true).expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let mut value = Value::Null;
+    for id in 1..=25 {
+        let (result, _) = invoke_and_read(&mut socket, id, "app:update-status").await;
+        value = result["value"].clone();
+        if value["availableVersion"] == json!("99.0.0") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert_eq!(value["availableVersion"], json!("99.0.0"));
+    let (result, _) = invoke_and_read(&mut socket, 30, "app:update-download").await;
+    assert_eq!(result["value"]["phase"], json!("downloading"));
+    let mut value = Value::Null;
+    for id in 31..=60 {
+        let (result, _) = invoke_and_read(&mut socket, id, "app:update-status").await;
+        value = result["value"].clone();
+        if value["phase"] == json!("error") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert_eq!(value["phase"], json!("error"));
+    let leftovers: Vec<_> = std::fs::read_dir(dir.join("updates")).expect("updates dir").flatten().collect();
+    assert!(leftovers.is_empty(), "partial installer must be removed: {leftovers:?}");
+    drop_server(server).await;
+    common::restore_user_data();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn app_update_dismiss_persists_version_and_hides_banner() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("update-dismiss");
+    let feed = spawn_feed_server(200, "version: 99.0.0\n").await;
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    std::fs::write(dir.join("settings.json"), json!({ "updateUrl": format!("http://{feed}/") }).to_string()).expect("seed settings");
+    let server = RpcServer::start_with_update_check(true).expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let mut value = Value::Null;
+    for id in 1..=25 {
+        let (result, _) = invoke_and_read(&mut socket, id, "app:update-status").await;
+        value = result["value"].clone();
+        if value["availableVersion"] == json!("99.0.0") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert_eq!(value["availableVersion"], json!("99.0.0"));
+    let result = invoke_args(&mut socket, 30, "app:update-dismiss", json!([])).await;
+    assert_eq!(result["value"], json!({ "availableVersion": Value::Null, "phase": "idle" }));
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("settings.json")).expect("settings file")).expect("valid json");
+    assert_eq!(saved["dismissedUpdateVersion"], json!("99.0.0"));
+    drop_server(server).await;
+    common::restore_user_data();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn app_update_dev_emit_simulates_downloaded_phase() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("update-dev-emit");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let result = invoke_args(&mut socket, 1, "app:update-dev-emit", json!(["99.0.0", "downloaded"])).await;
+    assert_eq!(result["value"], json!({ "availableVersion": "99.0.0", "phase": "downloaded" }));
+    let result = invoke_args(&mut socket, 2, "app:update-dev-emit", json!([Value::Null])).await;
+    assert_eq!(result["value"], json!({ "availableVersion": Value::Null, "phase": "idle" }));
+    drop_server(server).await;
+    common::restore_user_data();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn app_update_install_without_downloaded_installer_is_noop() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("update-install-noop");
+    std::env::set_var("PIWRIGHT_RUST_USER_DATA", &dir);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+    let result = invoke_args(&mut socket, 1, "app:update-dev-emit", json!(["99.0.0", "downloaded"])).await;
+    assert_eq!(result["value"], json!({ "availableVersion": "99.0.0", "phase": "downloaded" }));
+    let result = invoke_args(&mut socket, 2, "app:update-install", json!([])).await;
+    assert_eq!(result["value"], json!({ "availableVersion": "99.0.0", "phase": "downloaded" }));
     drop_server(server).await;
     common::restore_user_data();
     std::fs::remove_dir_all(&dir).ok();

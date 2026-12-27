@@ -83,6 +83,8 @@ impl ShellHost for FakeShell {
     fn reveal(&self, _path: &str) -> Result<(), String> {
         Ok(())
     }
+
+    fn exit_app(&self) {}
 }
 
 const PNG_B64: &str = "iVBORw0KGgo=";

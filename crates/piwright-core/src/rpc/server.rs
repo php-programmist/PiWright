@@ -561,6 +561,20 @@ async fn invoke_frame(
     if frame.channel == "app:update-status" {
         return value_result(frame.id, updates.status_value());
     }
+    if frame.channel == "app:update-download" {
+        return value_result(frame.id, updates.download().await);
+    }
+    if frame.channel == "app:update-install" {
+        return value_result(frame.id, updates.install(shell_host(&shell)));
+    }
+    if frame.channel == "app:update-dismiss" {
+        return value_result(frame.id, updates.dismiss());
+    }
+    if frame.channel == "app:update-dev-emit" {
+        let version = frame.args.first().and_then(Value::as_str).filter(|value| !value.is_empty());
+        let phase = frame.args.get(1).and_then(Value::as_str).unwrap_or("idle");
+        return value_result(frame.id, updates.dev_emit(version, phase));
+    }
     if frame.channel == "app:changelog" {
         let update_url = crate::settings::get()
             .get("updateUrl")

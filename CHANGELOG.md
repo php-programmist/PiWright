@@ -15,13 +15,13 @@
 - Session prompt queue controls: clear, remove, take back into the composer, convert between steer and follow-up
 - New channels: `ssh:test`, `ssh:list-dir`, `ssh:forget-host-key`, `sounds:upload`, `remote:share-session`, `fs:list-dir`, `git:generate-message`, `session:abort-retry`, `session:fork`, `session:edit-prompt`, `session:commands`, `session:set-thinking`, `session:context-breakdown`, `session:schedule`, `sessions:transcript`, `sessions:delete-history`, `deploy:rename`, `deploy:delete`, `deploy:stat`, `deploy:copy`, `deploy:download-here`
 - Windows installer (NSIS, per-user) with a WebView2 Runtime pre-check; Linux deb and AppImage
-- Update check reads `latest.yml` from the configured feed and shows a banner with the new version and What's new
+- Update cycle: the app reads `latest.yml` from the configured feed and shows a banner with the new version and What's new; "Download" fetches the installer into `<userData>/updates/` and verifies its sha512 against the manifest, "Restart to update" runs the NSIS installer silently (`/S /UPDATE /R`) and exits the app, "Don't offer this version" persists `dismissedUpdateVersion`
 - UI: error toasts instead of `window.alert`, one Escape handler stack, link tokens no longer split markdown code spans, a stopwatch pill for slow tool calls (60 s threshold, yellow/orange/red at 5/10/30 minutes), the last active chat tab persisted per project, a closed session appears first in history, an add-project modal with a trust checkbox, and a phone UI rework (tabs, feed, composer, dialogs, todos, loop, kanban panel)
 
 ### Removed
 - Built-in browser: browser panel, tabs, named profiles, cookie import, per-origin zoom, docked DevTools, element pick, draw overlay and the CDP proxy with its agent browser tools. `browser:*` channels are not implemented
 - Background sessions and the daemon: no `--daemon`, no `daemon.json`, no version-skew/rekey, no background-session counter, no eject or stop-all buttons, no `notifications.backgroundGraceMinutes`. Sessions live in the app process and stop with it
-- electron-updater: no diff/blockmap updates, no `.blockmap`/`.sig` artifacts, no SignPath code signing. The update feed is only checked, never downloaded or installed
+- electron-updater: no diff/blockmap updates, no `.blockmap`/`.sig` artifacts, no SignPath code signing
 - `ipcMain` / `contextBridge` preload
 - Chromium crash recovery and the `no-sandbox` flag
 - Tray icon
@@ -43,11 +43,9 @@
 ### BC
 - No built-in browser — the browser panel, its agent tools and the CDP endpoint are gone
 - No background sessions — closing a session or quitting the app stops its pi process; interrupted turns are not resumed
-- No automatic updates — the app only checks the feed and shows a banner; install a new version manually
 - Secrets from the previous app are not migrated: the Telegram token, SSH passwords/passphrases and database passwords must be entered again
 - The headless server accepts a loopback `--host` only, has no TLS flags and requires the launch secret; the phone PIN does not apply to it
 - macOS has no `.app` bundle, and headless mode does not start the phone PIN remote
-- Still answering `not_ported`: `app:update-download`, `app:update-install`, `app:update-dismiss`, `app:update-dev-emit`
 - HTTP client: Basic auth, file body, redirect, timeout and response tests are not ported; OAuth tokens live in memory only
 - Loop: loops are not restored after an app restart, and the idle pi process stop (`idleProcessMinutes`) is not implemented
 
