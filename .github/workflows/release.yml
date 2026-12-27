@@ -136,10 +136,7 @@ jobs:
       - name: publish
         run: |
           for tarball in dist/*.tgz; do
-            case "$(basename "$tarball")" in
-              piwright-core-*) npm publish "./$tarball" --provenance --access public ;;
-              *) npm publish "./$tarball" --provenance ;;
-            esac
+            npm publish "./$tarball" --provenance --access public
           done
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
