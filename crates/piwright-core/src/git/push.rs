@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use serde_json::{json, Value};
@@ -196,7 +196,11 @@ pub fn branch_rank(name: &str) -> i64 {
 pub async fn closest_local_branch(project: &Project, cwd: &Path, target: &str) -> Option<String> {
     let listed = run_git(
         project,
-        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)%00%(objectname)%00%(HEAD)",
+            "refs/heads",
+        ],
         GIT_TIMEOUT,
         Some(cwd),
         &[],
@@ -205,47 +209,112 @@ pub async fn closest_local_branch(project: &Project, cwd: &Path, target: &str) -
     if listed.code != 0 {
         return None;
     }
+    let mut branches: Vec<(String, String)> = Vec::new();
     let mut self_name = target.to_string();
-    if target == "HEAD" {
-        let current = run_git(
-            project,
-            &["rev-parse", "--abbrev-ref", "HEAD"],
-            GIT_TIMEOUT,
-            Some(cwd),
-            &[],
-        )
-        .await;
-        if current.code == 0 {
-            let name = current.stdout.trim().to_string();
-            if !name.is_empty() {
-                self_name = name;
+    for line in listed.stdout.split('\n') {
+        let mut fields = line.split('\0');
+        let name = fields.next().unwrap_or("").trim().to_string();
+        let sha = fields.next().unwrap_or("").trim().to_string();
+        let head = fields.next().unwrap_or("").trim();
+        if name.is_empty() || sha.is_empty() {
+            continue;
+        }
+        if target == "HEAD" && head == "*" {
+            self_name = name.clone();
+        }
+        branches.push((name, sha));
+    }
+    let target_sha = match branches.iter().find(|(name, _)| *name == self_name) {
+        Some((_, sha)) => sha.clone(),
+        None => {
+            let resolved = run_git(
+                project,
+                &["rev-parse", "--verify", &format!("{target}^{{commit}}")],
+                GIT_TIMEOUT,
+                Some(cwd),
+                &[],
+            )
+            .await;
+            if resolved.code != 0 {
+                return None;
+            }
+            let sha = resolved.stdout.trim().to_string();
+            if sha.is_empty() {
+                return None;
+            }
+            sha
+        }
+    };
+    let mut args: Vec<&str> = vec!["rev-list", "--parents", target_sha.as_str()];
+    for (_, sha) in &branches {
+        args.push(sha.as_str());
+    }
+    let history = run_git(project, &args, GIT_TIMEOUT, Some(cwd), &[]).await;
+    if history.code != 0 {
+        return None;
+    }
+    let mut rows: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in history.stdout.split('\n') {
+        let mut fields = line.split_whitespace();
+        let Some(sha) = fields.next() else { continue };
+        rows.push((sha, fields.collect()));
+    }
+    let mut index: HashMap<&str, usize> = HashMap::with_capacity(rows.len());
+    for (row, (sha, _)) in rows.iter().enumerate() {
+        index.insert(*sha, row);
+    }
+    let mut parents: Vec<Vec<usize>> = Vec::with_capacity(rows.len());
+    for (_, list) in &rows {
+        parents.push(list.iter().filter_map(|sha| index.get(sha).copied()).collect());
+    }
+    let target_row = match index.get(target_sha.as_str()) {
+        Some(row) => *row,
+        None => return None,
+    };
+    let mut in_target = vec![false; rows.len()];
+    in_target[target_row] = true;
+    let mut stack = vec![target_row];
+    while let Some(row) = stack.pop() {
+        for &parent in &parents[row] {
+            if !in_target[parent] {
+                in_target[parent] = true;
+                stack.push(parent);
             }
         }
     }
+    let target_count = in_target.iter().filter(|flag| **flag).count() as i64;
+    let mut stamps = vec![0u32; rows.len()];
+    let mut generation = 0u32;
     let mut best: Option<(String, i64)> = None;
-    for name in listed
-        .stdout
-        .split('\n')
-        .map(str::trim)
-        .filter(|name| !name.is_empty() && *name != self_name.as_str())
-    {
-        let count = run_git(
-            project,
-            &["rev-list", "--count", target, "--not", name],
-            GIT_TIMEOUT,
-            Some(cwd),
-            &[],
-        )
-        .await;
-        if count.code != 0 {
+    for (name, sha) in &branches {
+        if *name == self_name {
             continue;
         }
-        let count = count.stdout.trim().parse::<i64>().unwrap_or(i64::MAX);
+        let start = match index.get(sha.as_str()) {
+            Some(row) => *row,
+            None => continue,
+        };
+        generation += 1;
+        let mut reached = 0i64;
+        let mut stack = vec![start];
+        stamps[start] = generation;
+        while let Some(row) = stack.pop() {
+            if in_target[row] {
+                reached += 1;
+            }
+            for &parent in &parents[row] {
+                if stamps[parent] != generation {
+                    stamps[parent] = generation;
+                    stack.push(parent);
+                }
+            }
+        }
+        let count = target_count - reached;
         match &best {
-            None => best = Some((name.to_string(), count)),
+            None => best = Some((name.clone(), count)),
             Some((best_name, best_count)) => {
                 if count < *best_count || (count == *best_count && branch_rank(name) < branch_rank(best_name)) {
-                    best = Some((name.to_string(), count));
+                    best = Some((name.clone(), count));
                 }
             }
         }

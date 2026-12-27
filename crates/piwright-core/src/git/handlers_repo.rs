@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-use crate::git::exec::{arg_bool, arg_str, body, error_of, fail, is_root_repo, nested_repos, project_of, repo_arg, repo_cwd, repo_name, run_git, GIT_TIMEOUT, INVALID_BRANCH, INVALID_HASH, INVALID_REQUEST, INVALID_TAG};
+use crate::git::exec::{arg_bool, arg_str, body, error_of, fail, is_root_repo, nested_repos, project_of, repo_arg, repo_cwd, repo_name, run_git, run_git_bytes_stdin, GIT_TIMEOUT, INVALID_BRANCH, INVALID_HASH, INVALID_REQUEST, INVALID_TAG};
 use crate::git::ops::smart_checkout;
 use crate::git::parse::parse_name_status;
 use crate::git::push::hash_regex;
@@ -69,12 +69,32 @@ pub async fn git_commit_files(id: u64, args: &[Value]) -> ServerFrame {
     body(id, json!({"ok": true, "error": null, "files": files}))
 }
 
-fn show_missing_error(result: &crate::git::exec::ExecResult) -> bool {
-    let text = format!("{}{}", result.stderr, result.stdout).to_lowercase();
-    text.contains("exists on disk, but not in")
-        || text.contains("does not exist")
-        || text.contains("can't be found")
-        || text.contains("unknown revision")
+fn parse_batch_records(bytes: &[u8]) -> Result<Vec<Option<Vec<u8>>>, String> {
+    let mut records = Vec::new();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let line_end = rest
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .ok_or_else(|| "malformed cat-file header".to_string())?;
+        let header = &rest[..line_end];
+        rest = &rest[line_end + 1..];
+        if header.ends_with(b" missing") {
+            records.push(None);
+            continue;
+        }
+        let size: usize = std::str::from_utf8(header)
+            .ok()
+            .and_then(|text| text.rsplit(' ').next())
+            .and_then(|field| field.parse().ok())
+            .ok_or_else(|| "malformed cat-file header".to_string())?;
+        if rest.len() < size + 1 {
+            return Err("truncated cat-file body".to_string());
+        }
+        records.push(Some(rest[..size].to_vec()));
+        rest = &rest[size + 1..];
+    }
+    Ok(records)
 }
 
 pub async fn git_commit_file_diff(id: u64, args: &[Value]) -> ServerFrame {
@@ -96,51 +116,39 @@ pub async fn git_commit_file_diff(id: u64, args: &[Value]) -> ServerFrame {
         return fail(id, text, empty());
     }
     let cwd = repo_cwd(&project, repo_name(&repo));
-    let parents = run_git(
+    let input = format!("{hash}^:{path}\n{hash}:{path}\n");
+    let (code, stdout, stderr) = run_git_bytes_stdin(
         &project,
-        &["rev-list", "--parents", "-n", "1", hash.as_str()],
+        &["cat-file", "--batch"],
         GIT_TIMEOUT,
         Some(&cwd),
-        &[],
+        input.as_bytes(),
     )
     .await;
-    if parents.code != 0 {
-        return fail(id, &error_of(&parents, "rev-list"), empty());
-    }
-    let tokens: Vec<&str> = parents.stdout.split_whitespace().collect();
-    let parent = tokens.get(1).copied();
-    let mut original = String::new();
-    if let Some(parent) = parent {
-        let parent_arg = format!("{parent}:{path}");
-        let show = run_git(
-            &project,
-            &["show", parent_arg.as_str()],
-            GIT_TIMEOUT,
-            Some(&cwd),
-            &[],
-        )
-        .await;
-        if show.code != 0 {
-            if !show_missing_error(&show) {
-                return fail(id, &error_of(&show, "show"), empty());
-            }
+    if code != 0 {
+        let text = String::from_utf8_lossy(&stderr).trim().to_string();
+        let message = if text.is_empty() {
+            format!("git cat-file exited with code {code}")
         } else {
-            original = show.stdout;
-        }
+            text
+        };
+        return fail(id, &message, empty());
     }
-    let modified_arg = format!("{hash}:{path}");
-    let modified_result = run_git(
-        &project,
-        &["show", modified_arg.as_str()],
-        GIT_TIMEOUT,
-        Some(&cwd),
-        &[],
-    )
-    .await;
-    if modified_result.code != 0 && !show_missing_error(&modified_result) {
-        return fail(id, &error_of(&modified_result, "show"), empty());
+    let records = match parse_batch_records(&stdout) {
+        Ok(records) => records,
+        Err(error) => return fail(id, &error, empty()),
+    };
+    let original = records.first().and_then(|record| record.clone());
+    let modified = records.get(1).and_then(|record| record.clone());
+    if original.is_none() && modified.is_none() {
+        return fail(id, "Object not found in commit", empty());
     }
-    let modified = modified_result.stdout;
+    let original = original
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    let modified = modified
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
     body(id, json!({
         "ok": true,
         "error": null,

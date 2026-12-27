@@ -268,6 +268,20 @@ pub async fn run_git_stdin(
     run_program_stdin(project, "git", args, timeout, cwd, &[], stdin).await
 }
 
+pub async fn run_git_bytes_stdin(
+    project: &Project,
+    args: &[&str],
+    timeout: Duration,
+    cwd: Option<&Path>,
+    stdin: &[u8],
+) -> (i32, Vec<u8>, Vec<u8>) {
+    match project.kind.as_str() {
+        "wsl" => run_wsl_bytes(project, "git", args, timeout, cwd, &[], stdin).await,
+        "ssh" => run_ssh_bytes(project, "git", args, timeout, cwd, &[], stdin).await,
+        _ => run_native_bytes("git", args, timeout, cwd, &[], stdin).await,
+    }
+}
+
 pub async fn run_ssh_command(project: &Project, command: &str, stdin: &[u8], timeout: Duration) -> ExecResult {
     match tokio::time::timeout(timeout, ssh_run(project.server_id.as_deref(), command, stdin)).await {
         Ok(Ok(result)) => result,
@@ -311,6 +325,15 @@ async fn run_program_stdin(
     }
 }
 
+fn lossy(result: (i32, Vec<u8>, Vec<u8>)) -> ExecResult {
+    let (code, stdout, stderr) = result;
+    ExecResult {
+        code,
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+    }
+}
+
 async fn run_native(
     program: &str,
     args: &[&str],
@@ -319,6 +342,17 @@ async fn run_native(
     env: &[(&str, &str)],
     stdin: &[u8],
 ) -> ExecResult {
+    lossy(run_native_bytes(program, args, timeout, cwd, env, stdin).await)
+}
+
+async fn run_native_bytes(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    cwd: Option<&Path>,
+    env: &[(&str, &str)],
+    stdin: &[u8],
+) -> (i32, Vec<u8>, Vec<u8>) {
     let mut cmd = Command::new(program);
     hide_console(&mut cmd);
     cmd.args(args)
@@ -334,12 +368,8 @@ async fn run_native(
         cmd.env(key, value);
     }
     match cmd.spawn() {
-        Ok(child) => wait_child(child, args, timeout, stdin).await,
-        Err(error) => ExecResult {
-            code: -1,
-            stdout: String::new(),
-            stderr: error.to_string(),
-        },
+        Ok(child) => wait_child_bytes(child, args, timeout, stdin).await,
+        Err(error) => (-1, Vec::new(), error.to_string().into_bytes()),
     }
 }
 
@@ -352,15 +382,21 @@ async fn run_wsl(
     env: &[(&str, &str)],
     stdin: &[u8],
 ) -> ExecResult {
+    lossy(run_wsl_bytes(project, program, args, timeout, cwd, env, stdin).await)
+}
+
+async fn run_wsl_bytes(
+    project: &Project,
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    cwd: Option<&Path>,
+    env: &[(&str, &str)],
+    stdin: &[u8],
+) -> (i32, Vec<u8>, Vec<u8>) {
     let distro = match wsl_distro() {
         Some(distro) => distro,
-        None => {
-            return ExecResult {
-                code: -1,
-                stdout: String::new(),
-                stderr: NO_WSL_DISTRO.to_string(),
-            };
-        }
+        None => return (-1, Vec::new(), NO_WSL_DISTRO.as_bytes().to_vec()),
     };
     let dir = cwd
         .map(|path| path.to_string_lossy().into_owned())
@@ -381,16 +417,17 @@ async fn run_wsl(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     match cmd.spawn() {
-        Ok(child) => wait_child(child, args, timeout, stdin).await,
-        Err(error) => ExecResult {
-            code: -1,
-            stdout: String::new(),
-            stderr: error.to_string(),
-        },
+        Ok(child) => wait_child_bytes(child, args, timeout, stdin).await,
+        Err(error) => (-1, Vec::new(), error.to_string().into_bytes()),
     }
 }
 
-async fn wait_child(mut child: tokio::process::Child, args: &[&str], timeout: Duration, stdin: &[u8]) -> ExecResult {
+async fn wait_child_bytes(
+    mut child: tokio::process::Child,
+    args: &[&str],
+    timeout: Duration,
+    stdin: &[u8],
+) -> (i32, Vec<u8>, Vec<u8>) {
     let run = async {
         if !stdin.is_empty() {
             if let Some(mut pipe) = child.stdin.take() {
@@ -400,25 +437,18 @@ async fn wait_child(mut child: tokio::process::Child, args: &[&str], timeout: Du
         child.wait_with_output().await
     };
     match tokio::time::timeout(timeout, run).await {
-        Ok(Ok(output)) => ExecResult {
-            code: output.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        },
-        Ok(Err(error)) => ExecResult {
-            code: -1,
-            stdout: String::new(),
-            stderr: error.to_string(),
-        },
-        Err(_) => ExecResult {
-            code: -1,
-            stdout: String::new(),
-            stderr: format!(
+        Ok(Ok(output)) => (output.status.code().unwrap_or(-1), output.stdout, output.stderr),
+        Ok(Err(error)) => (-1, Vec::new(), error.to_string().into_bytes()),
+        Err(_) => (
+            -1,
+            Vec::new(),
+            format!(
                 "git {} timed out after {}s",
                 args.first().copied().unwrap_or(""),
                 timeout.as_secs()
-            ),
-        },
+            )
+            .into_bytes(),
+        ),
     }
 }
 
@@ -431,6 +461,18 @@ pub(crate) async fn run_ssh(
     env: &[(&str, &str)],
     stdin: &[u8],
 ) -> ExecResult {
+    lossy(run_ssh_bytes(project, program, args, timeout, cwd, env, stdin).await)
+}
+
+pub(crate) async fn run_ssh_bytes(
+    project: &Project,
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+    cwd: Option<&Path>,
+    env: &[(&str, &str)],
+    stdin: &[u8],
+) -> (i32, Vec<u8>, Vec<u8>) {
     let request = SshExecRequest {
         cwd: ssh_posix(cwd.map(|path| path.to_string_lossy().into_owned()).as_deref().unwrap_or(&project.dir)),
         argv: std::iter::once(program.to_string()).chain(args.iter().map(|arg| arg.to_string())).collect(),
@@ -439,24 +481,22 @@ pub(crate) async fn run_ssh(
     };
     let outcome = async {
         if let Some(hook) = ssh_exec_override() {
-            return hook(request).await;
+            let result = hook(request).await;
+            return (result.code, result.stdout.into_bytes(), result.stderr.into_bytes());
         }
-        match ssh_run(project.server_id.as_deref(), &ssh_exec_command(&request), &request.stdin).await {
+        match ssh_exec_bytes(project.server_id.as_deref(), &ssh_exec_command(&request), &request.stdin).await {
             Ok(result) => result,
-            Err(error) => ExecResult {
-                code: -1,
-                stdout: String::new(),
-                stderr: error,
-            },
+            Err(error) => (-1, Vec::new(), error.into_bytes()),
         }
     };
     match tokio::time::timeout(timeout, outcome).await {
         Ok(result) => result,
-        Err(_) => ExecResult {
-            code: -1,
-            stdout: String::new(),
-            stderr: format!("{} {} timed out after {}s", program, args.first().copied().unwrap_or(""), timeout.as_secs()),
-        },
+        Err(_) => (
+            -1,
+            Vec::new(),
+            format!("{} {} timed out after {}s", program, args.first().copied().unwrap_or(""), timeout.as_secs())
+                .into_bytes(),
+        ),
     }
 }
 

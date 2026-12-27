@@ -149,30 +149,23 @@ pub async fn conflict_state(project: &Project) -> (String, Option<String>) {
         let git_dir_path = git_dir.stdout.trim().trim_end_matches('/');
         if !git_dir_path.is_empty() {
             let rebase_merge = format!("{git_dir_path}/rebase-merge");
-            if repo_path_exists(project, &dir, &rebase_merge).await {
+            if repo_path_exists(project, &dir, &rebase_merge, true).await {
                 return ("rebase".to_string(), repo_root);
             }
             let rebase_apply = format!("{git_dir_path}/rebase-apply");
-            if repo_path_exists(project, &dir, &rebase_apply).await {
+            if repo_path_exists(project, &dir, &rebase_apply, true).await {
                 return ("rebase".to_string(), repo_root);
             }
-        }
-        let merge = run_git(
-            project,
-            &["rev-parse", "-q", "--verify", "MERGE_HEAD"],
-            GIT_TIMEOUT,
-            Some(Path::new(&dir)),
-            &[],
-        )
-        .await;
-        if merge.code == 0 {
-            return ("merge".to_string(), repo_root);
+            let merge_head = format!("{git_dir_path}/MERGE_HEAD");
+            if repo_path_exists(project, &dir, &merge_head, false).await {
+                return ("merge".to_string(), repo_root);
+            }
         }
     }
     ("none".to_string(), None)
 }
 
-pub async fn repo_path_exists(project: &Project, dir: &str, git_path: &str) -> bool {
+pub async fn repo_path_exists(project: &Project, dir: &str, git_path: &str, want_dir: bool) -> bool {
     match project.kind.as_str() {
         "wsl" => {
             let distro = match wsl_distro() {
@@ -194,7 +187,12 @@ pub async fn repo_path_exists(project: &Project, dir: &str, git_path: &str) -> b
                 format!("{base}{git_path}")
             };
             let host = build_wsl_unc(&distro, &absolute);
-            Path::new(&host).is_dir()
+            let host = Path::new(&host);
+            if want_dir {
+                host.is_dir()
+            } else {
+                host.is_file()
+            }
         }
         _ => {
             let path = if Path::new(git_path).is_absolute() {
@@ -202,7 +200,11 @@ pub async fn repo_path_exists(project: &Project, dir: &str, git_path: &str) -> b
             } else {
                 Path::new(dir).join(git_path)
             };
-            path.is_dir()
+            if want_dir {
+                path.is_dir()
+            } else {
+                path.is_file()
+            }
         }
     }
 }

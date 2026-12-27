@@ -33,14 +33,10 @@ pub async fn git_file_diff(id: u64, args: &[Value]) -> ServerFrame {
         .iter()
         .find(|name| path.starts_with(format!("{name}/").as_str()))
         .cloned();
-    let parsed = match status_parsed(&project, repo.as_deref()).await {
-        Ok(parsed) => parsed,
-        Err(error) => return fail(id, &error, json!({"original": "", "modified": ""})),
+    let repo_dir = match &repo {
+        Some(name) => Path::new(&project.dir).join(name).to_string_lossy().into_owned(),
+        None => project.dir.clone(),
     };
-    let entry = parsed.entries.iter().find(|entry| entry.path == path.as_str());
-    let repo_dir = entry
-        .and_then(|entry| entry.repo_root.clone())
-        .unwrap_or_else(|| project.dir.clone());
     let rel = match &repo {
         Some(_) => path
             .split_once('/')
@@ -48,10 +44,7 @@ pub async fn git_file_diff(id: u64, args: &[Value]) -> ServerFrame {
             .unwrap_or_default(),
         None => path.clone(),
     };
-    let original = match entry {
-        Some(entry) if entry.untracked || entry.index == "A" => String::new(),
-        _ => head_file(&project, &rel, &repo_dir).await,
-    };
+    let original = head_file(&project, &rel, &repo_dir).await;
     let modified = disk_file(&project, &repo_dir, &rel).await;
     body(id, json!({"ok": true, "error": null, "original": clean_binary(&original), "modified": clean_binary(&modified)}))
 }
