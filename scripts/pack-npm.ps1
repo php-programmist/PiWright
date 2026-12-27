@@ -64,7 +64,7 @@ $utf8 = [Text.UTF8Encoding]::new($false)
 
 $readmeSrc = Join-Path $npmDir 'piwright\README.md'
 if (-not (Test-Path $readmeSrc)) { throw "missing $readmeSrc" }
-$readme = Get-Content -Raw -Encoding UTF8 $readmeSrc
+$readme = (Get-Content -Raw -Encoding UTF8 $readmeSrc).Replace("`r`n", "`n")
 $licenseMarker = "`n## License`n"
 if (-not $readme.Contains($licenseMarker)) { throw "$readmeSrc has no License section" }
 $changelogLines = (Get-Content -Raw -Encoding UTF8 (Join-Path $root 'CHANGELOG.md')) -split "`r?`n"
