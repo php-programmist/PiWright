@@ -1,5 +1,19 @@
 # Changelog
 
+## v1.1.0 (2026-12-28)
+
+### Added
+- Middle-click a tab header to close it — sessions, project tabs and terminal tabs — on the same path as the close button. A click inside a rename field does nothing (b44c7a8)
+- Git panel file and folder context menu: diff, editor, stage/unstage, rollback, delete, add to `.gitignore`, file history in the Git Log dock, a blame tab, conflict resolution, copy path, reveal, chat context and deploy sync. A click on a selected row applies to the whole selection; a folder applies to its subtree. New RPCs `git:ignore` and `git:blame`, and `git:log` accepts a path filter (5c9e05b, d57a6c2)
+
+### Changed
+- Database settings tab always shows the connection form. The connections list stays only in the DB side panel, and the Cancel button is gone — the tab closes with its close button (968dd8d)
+
+### Fix
+- Find in Files on WSL and SSH projects runs `grep` inside the project instead of walking the UNC share, so a large tree returns hits instead of an empty truncated search. The early-stop notice is orange and no longer sits next to "No matches" (3224706)
+- Session list and tab order stay put when a status update arrives. A new session still appends at the end (1f1c50c)
+- The WebView2 context menu is suppressed except on inputs, text areas, editable fields and links, so panel menus open instead. Monaco still shows its own menu (d427dd2)
+
 ## v1.0.1 (2026-12-27)
 
 ### Added
