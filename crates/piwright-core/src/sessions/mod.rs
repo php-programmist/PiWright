@@ -2927,8 +2927,14 @@ mod tests {
         assert_eq!(resolved.as_deref(), Some("/home/dev/.local/bin/pi"));
     }
 
+    fn pi_args_env_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
     #[test]
     fn pi_args_extension_order_and_env_override() {
+        let _guard = pi_args_env_lock();
         assert_eq!(pi_args(&[]), vec!["--mode", "rpc"]);
         assert_eq!(
             pi_args(&["ext-a".to_string(), "ext-b".to_string()]),
@@ -2958,6 +2964,7 @@ mod tests {
 
     #[test]
     fn pi_args_env_override_respects_quoted_paths() {
+        let _guard = pi_args_env_lock();
         std::env::set_var("PIWRIGHT_PI_ARGS", "-e \"C:\\Program Files\\ext\"");
         let overridden = pi_args(&[]);
         std::env::remove_var("PIWRIGHT_PI_ARGS");
