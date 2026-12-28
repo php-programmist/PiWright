@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use fancy_regex::{RegexBuilder, Regex};
 use serde_json::{json, Value};
@@ -12,6 +12,7 @@ pub(crate) const MAX_CONTENT_FILES: usize = 5000;
 pub(crate) const CONTENT_BUDGET_MS: u64 = 8000;
 const QUERY_MAX_LEN: usize = 500;
 const MAX_BRACE_EXPANSIONS: usize = 64;
+const REMOTE_SEARCH_TIMEOUT_MS: u64 = 20_000;
 
 const BINARY_EXT: [&str; 34] = [
     "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "pdf", "zip", "gz", "tgz", "7z", "rar",
@@ -34,18 +35,128 @@ pub fn invoke(id: u64, args: &[Value]) -> ServerFrame {
         Some(dir) => dir,
         None => return body_result(id, json!({ "ok": false, "error": "missing dir", "hits": [], "truncated": false })),
     };
-    let query = match args.get(1).and_then(Value::as_object) {
+    let parsed = match parse_query(args) {
         Some(query) => query,
         None => return body_result(id, json!({ "ok": false, "error": "Invalid request", "hits": [], "truncated": false })),
     };
-    let parsed = Query {
+    body_result(id, run(Path::new(dir), &parsed))
+}
+
+fn parse_query(args: &[Value]) -> Option<Query> {
+    let query = args.get(1).and_then(Value::as_object)?;
+    Some(Query {
         text: query.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
         match_case: query.get("matchCase").and_then(Value::as_bool).unwrap_or(false),
         whole_word: query.get("wholeWord").and_then(Value::as_bool).unwrap_or(false),
         regex: query.get("regex").and_then(Value::as_bool).unwrap_or(false),
         file_mask: query.get("fileMask").and_then(Value::as_str).unwrap_or("").to_string(),
+    })
+}
+
+pub(crate) async fn remote_search(id: u64, args: &[Value]) -> Option<ServerFrame> {
+    let kind = args.first()?.get("kind")?.as_str()?;
+    if kind != "wsl" && kind != "ssh" {
+        return None;
+    }
+    let dir = dir_of(args)?;
+    let server_id = args.first()?.get("serverId").and_then(Value::as_str).map(str::to_string);
+    let query = parse_query(args)?;
+    let (re, file_mask) = match prepare(
+        &query.text,
+        query.match_case,
+        query.whole_word,
+        query.regex,
+        &query.file_mask,
+    ) {
+        PreparedQuery::Empty => {
+            return Some(body_result(id, json!({ "ok": true, "error": null, "hits": [], "truncated": false })));
+        }
+        PreparedQuery::TooLong => {
+            return Some(body_result(
+                id,
+                json!({ "ok": false, "error": "Query is too long", "hits": [], "truncated": false }),
+            ));
+        }
+        PreparedQuery::BadRegex(error) => {
+            return Some(body_result(id, json!({ "ok": false, "error": error, "hits": [], "truncated": false })));
+        }
+        PreparedQuery::Ready { re, file_mask } => (re, file_mask),
     };
-    body_result(id, run(Path::new(dir), &parsed))
+    let project = crate::git::exec::Project {
+        kind: kind.to_string(),
+        dir: dir.to_string(),
+        server_id,
+    };
+    let mut argv: Vec<String> = vec!["-rInIZ".to_string()];
+    if !query.match_case {
+        argv.push("-i".to_string());
+    }
+    argv.push(if query.regex { "-P".to_string() } else { "-F".to_string() });
+    for name in SEARCH_SKIP_DIRS {
+        argv.push(format!("--exclude-dir={name}"));
+    }
+    argv.push("--exclude-dir=.[!.]*".to_string());
+    let patterns = split_mask(&file_mask);
+    if !patterns.is_empty() && !patterns.iter().any(|pattern| pattern.contains('/')) {
+        for pattern in &patterns {
+            for glob in expand_braces(pattern) {
+                argv.push(format!("--include={glob}"));
+            }
+        }
+    }
+    argv.push("--".to_string());
+    argv.push(query.text.clone());
+    argv.push(".".to_string());
+    let argv_refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let result = crate::git::exec::run_program(
+        &project,
+        "grep",
+        &argv_refs,
+        Duration::from_millis(REMOTE_SEARCH_TIMEOUT_MS),
+        None,
+        &[],
+    )
+    .await;
+    if result.code != 0 && result.code != 1 {
+        return None;
+    }
+    let mut hits: Vec<Value> = Vec::new();
+    let mut truncated = false;
+    for record in result.stdout.split('\n') {
+        if record.is_empty() {
+            continue;
+        }
+        let (path, rest) = match record.split_once('\0') {
+            Some(pair) => pair,
+            None => continue,
+        };
+        let rel = path.strip_prefix("./").unwrap_or(path);
+        if !mask_matches(rel, &file_mask) {
+            continue;
+        }
+        let (line_no, content) = match rest.split_once(':') {
+            Some(pair) => pair,
+            None => continue,
+        };
+        let line_no = match line_no.parse::<usize>() {
+            Ok(line_no) => line_no,
+            Err(_) => continue,
+        };
+        let remaining = MAX_CONTENT_HITS - hits.len();
+        if remaining == 0 {
+            truncated = true;
+            break;
+        }
+        hits.extend(hits_in_line(rel, content, line_no, &re, remaining));
+        if hits.len() >= MAX_CONTENT_HITS {
+            truncated = true;
+            break;
+        }
+    }
+    Some(body_result(
+        id,
+        json!({ "ok": true, "error": null, "hits": hits, "truncated": truncated }),
+    ))
 }
 
 fn run(root: &Path, query: &Query) -> Value {
@@ -236,6 +347,49 @@ impl SearchState<'_> {
     }
 }
 
+pub(crate) fn hits_in_line(
+    rel_path: &str,
+    line: &str,
+    line_no: usize,
+    re: &Regex,
+    limit: usize,
+) -> Vec<Value> {
+    let mut hits: Vec<Value> = Vec::new();
+    if limit == 0 {
+        return hits;
+    }
+    let mut position = 0usize;
+    while position <= line.len() {
+        let found = match re.find_from_pos(line, position) {
+            Ok(Some(found)) => found,
+            _ => break,
+        };
+        let start = found.start();
+        let end = found.end();
+        let (preview, match_start, match_end) = preview_around(line, start, end);
+        hits.push(json!({
+            "path": rel_path,
+            "line": line_no,
+            "column": line[..start].chars().count() + 1,
+            "preview": preview,
+            "matchStart": match_start,
+            "matchEnd": match_end,
+        }));
+        if hits.len() >= limit {
+            return hits;
+        }
+        if end == start {
+            position = start + 1;
+            if position > line.len() {
+                break;
+            }
+        } else {
+            position = end;
+        }
+    }
+    hits
+}
+
 pub(crate) fn hits_in_text(
     rel_path: &str,
     text: &str,
@@ -252,34 +406,12 @@ pub(crate) fn hits_in_text(
         if started.elapsed().as_millis() > CONTENT_BUDGET_MS as u128 {
             return (hits, true);
         }
-        let mut position = 0usize;
-        while position <= line.len() {
-            let found = match re.find_from_pos(line, position) {
-                Ok(Some(found)) => found,
-                _ => break,
-            };
-            let start = found.start();
-            let end = found.end();
-            let (preview, match_start, match_end) = preview_around(line, start, end);
-            hits.push(json!({
-                "path": rel_path,
-                "line": index + 1,
-                "column": line[..start].chars().count() + 1,
-                "preview": preview,
-                "matchStart": match_start,
-                "matchEnd": match_end,
-            }));
-            if hits.len() >= limit {
-                return (hits, true);
-            }
-            if end == start {
-                position = start + 1;
-                if position > line.len() {
-                    break;
-                }
-            } else {
-                position = end;
-            }
+        let remaining = limit - hits.len();
+        let found = hits_in_line(rel_path, line, index + 1, re, remaining);
+        let stopped = found.len() >= remaining;
+        hits.extend(found);
+        if stopped {
+            return (hits, true);
         }
     }
     (hits, false)

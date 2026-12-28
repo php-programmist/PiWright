@@ -8733,6 +8733,10 @@ tr.md-flash > th {
   color: var(--red);
 }
 
+.find-warn {
+  color: var(--orange);
+}
+
 .find-hit {
   display: grid;
   grid-template-columns: minmax(120px, 280px) 3.5em minmax(0, 1fr);

@@ -169,7 +169,7 @@ function FindPanel(): React.JSX.Element {
         {project !== null && !queryEmpty && error === null && loading && hits.length === 0 && (
           <div className="panel-hint">{t('Searching…')}</div>
         )}
-        {project !== null && !queryEmpty && error === null && !loading && hits.length === 0 && (
+        {project !== null && !queryEmpty && error === null && !loading && !truncated && hits.length === 0 && (
           <div className="panel-hint">{t('No matches')}</div>
         )}
         {hits.map((hit, index) => (
@@ -179,7 +179,7 @@ function FindPanel(): React.JSX.Element {
             <Preview hit={hit} />
           </button>
         ))}
-        {truncated && <div className="panel-hint">{t('Search stopped early')}</div>}
+        {truncated && <div className="panel-hint find-warn">{t('Search stopped early')}</div>}
       </div>
     </aside>
   )

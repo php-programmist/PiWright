@@ -427,6 +427,12 @@ async fn invoke_frame(
             }
             return files::list_async(frame.id, &frame.args).await;
         }
+        if frame.channel == "files:content-search" {
+            if frame.t != "invoke" {
+                return ServerFrame::Error { error: MALFORMED.to_string() };
+            }
+            return files::content_search_async(frame.id, &frame.args).await;
+        }
         if frame.channel == "files:write" || frame.channel == "files:delete" {
             let response = reply(&frame, &shell, &files, &remote);
             if files_change_ok(&response) {

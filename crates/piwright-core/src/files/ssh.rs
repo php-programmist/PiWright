@@ -543,6 +543,9 @@ fn walk_ssh<'a>(
 }
 
 async fn content_search(id: u64, args: &[Value], hub: &FileHub, server_id: String) -> ServerFrame {
+    if let Some(frame) = content_search::remote_search(id, args).await {
+        return frame;
+    }
     let dir = match dir_of(args) {
         Some(dir) => dir,
         None => return body_result(id, json!({ "ok": false, "error": "missing dir", "hits": [], "truncated": false })),

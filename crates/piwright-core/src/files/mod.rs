@@ -151,6 +151,17 @@ pub(crate) async fn ignored_names(args: &[Value], rel: &str, items: &[(String, b
         .collect()
 }
 
+pub async fn content_search_async(id: u64, args: &[Value]) -> ServerFrame {
+    if let Some(frame) = content_search::remote_search(id, args).await {
+        return frame;
+    }
+    let owned = args.to_vec();
+    match tokio::task::spawn_blocking(move || content_search::invoke(id, &owned)).await {
+        Ok(frame) => frame,
+        Err(_) => body_result(id, json!({ "ok": false, "error": "search failed", "hits": [], "truncated": false })),
+    }
+}
+
 pub async fn list_async(id: u64, args: &[Value]) -> ServerFrame {
     if kind_of(args).is_none() {
         return body_result(id, json!({ "ok": false, "error": "Invalid request", "entries": [] }));
