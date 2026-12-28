@@ -675,8 +675,6 @@ const RU: Record<string, string> = {
   'saved — leave empty to keep': 'сохранён — оставьте пустым, чтобы не менять',
   'Test connection': 'Проверить соединение',
   'Databases': 'Базы данных',
-  'Database connections': 'Подключения к базам данных',
-  'No connections yet — add one to browse tables and run queries': 'Пока нет подключений — добавьте одно, чтобы смотреть таблицы и выполнять запросы',
   'Add connection': 'Добавить подключение',
   'Edit connection': 'Изменить подключение',
   'New connection': 'Новое подключение',
