@@ -273,6 +273,17 @@ function phoneSharedProjects(rows: SessionRow[], catalog: readonly SessionRow['p
   return out
 }
 
+function middleClickClosesTab(e: React.MouseEvent, close: () => void): void {
+  if (e.button !== 1) return
+  const target = e.target
+  if (target instanceof Element && target.closest('input, textarea, [contenteditable="true"]') !== null) return
+  // Chromium starts middle-button autoscroll on mousedown, not auxclick.
+  e.preventDefault()
+  if (e.type !== 'auxclick') return
+  e.stopPropagation()
+  close()
+}
+
 export function TabBar({
   phoneBoards = false,
   onPhoneShowBoards,
@@ -463,6 +474,8 @@ export function TabBar({
       className={`tab ${tab.kind}${activeTab !== null && tabId(tab) === tabId(activeTab) ? ' active' : ''}`}
       title={tab.path ?? tabLabel(tab, t)}
       onClick={() => activateTab(tab)}
+      onMouseDown={(e) => middleClickClosesTab(e, () => closeTabById(tab))}
+      onAuxClick={(e) => middleClickClosesTab(e, () => closeTabById(tab))}
       onContextMenu={(e) => {
         e.preventDefault()
         setMenu({ x: e.clientX, y: e.clientY, id: tabId(tab), isSession: false, kind: tab.kind })
@@ -513,6 +526,8 @@ export function TabBar({
               useTabsStore.getState().activateSession(r.project)
               useSessionsStore.getState().setActive(r.hostId)
             }}
+            onMouseDown={(e) => middleClickClosesTab(e, () => { void closeSession(r.hostId) })}
+            onAuxClick={(e) => middleClickClosesTab(e, () => { void closeSession(r.hostId) })}
             onContextMenu={(e) => {
               e.preventDefault()
               setMenu({ x: e.clientX, y: e.clientY, id: r.hostId, isSession: true, kind: 'session' })

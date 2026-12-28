@@ -13,6 +13,17 @@ import type { SshServerEntry, TerminalProfileId } from '../../../../shared/ipc-c
 
 const NO_SSH_SERVERS: SshServerEntry[] = []
 
+function middleClickClosesTab(e: React.MouseEvent, close: () => void): void {
+  if (e.button !== 1) return
+  const target = e.target
+  if (target instanceof Element && target.closest('input, textarea, [contenteditable="true"]') !== null) return
+  // Chromium starts middle-button autoscroll on mousedown, not auxclick.
+  e.preventDefault()
+  if (e.type !== 'auxclick') return
+  e.stopPropagation()
+  close()
+}
+
 function TermMount({ id }: { id: string }): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -137,6 +148,8 @@ export function TerminalPanel(): React.JSX.Element {
               key={id}
               className={`term-tab${id === activeId ? ' active' : ''}${tab?.dead === true ? ' dead' : ''}`}
               onClick={() => activate(id)}
+              onMouseDown={(e) => middleClickClosesTab(e, () => { void closeTab(id) })}
+              onAuxClick={(e) => middleClickClosesTab(e, () => { void closeTab(id) })}
             >
               {renamingId === id ? (
                 <input
