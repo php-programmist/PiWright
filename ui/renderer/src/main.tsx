@@ -11,6 +11,12 @@ import './app.css'
 
 registerHttpLanguage()
 
+document.addEventListener('contextmenu', (e) => {
+  const target = e.target instanceof Element ? e.target : null
+  if (target?.closest('input, textarea, [contenteditable], a[href]')) return
+  e.preventDefault()
+})
+
 ;(self as unknown as { MonacoEnvironment: monaco.Environment }).MonacoEnvironment = {
   getWorker(_workerId, label) {
     switch (label) {
