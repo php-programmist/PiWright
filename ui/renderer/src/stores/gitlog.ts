@@ -31,6 +31,8 @@ interface GitLogState {
   repos: GitRepoInfo[]
   /** Выбранный репозиторий: rel-путь от корня проекта, '' — сам проект. */
   repo: string
+  /** Фильтр истории по пути файла (от корня репозитория); пустая строка — без фильтра. */
+  path: string
   setProject: (project: ProjectEntry | null) => void
   refresh: (project: ProjectEntry) => Promise<void>
   /** Догрузить следующую страницу (если есть); возвращает true — что-то догрузилось. */
@@ -46,6 +48,8 @@ interface GitLogState {
   loadRepos: (project: ProjectEntry) => Promise<void>
   /** Выбрать репозиторий истории: сброс фильтра веток и выбора, перезагрузка. */
   setRepo: (project: ProjectEntry, repo: string) => Promise<void>
+  /** Установить фильтр по пути файла и перезагрузить первую страницу. */
+  setPathFilter: (project: ProjectEntry, path: string) => Promise<void>
   toggleOpen: () => void
   setHeight: (height: number) => void
   setError: (error: string | null) => void
@@ -69,6 +73,7 @@ function resetState(): Pick<
   | 'branches'
   | 'repos'
   | 'repo'
+  | 'path'
 > {
   return {
     projectKey: null,
@@ -86,7 +91,8 @@ function resetState(): Pick<
     allBranches: true,
     branches: [],
     repos: [],
-    repo: ''
+    repo: '',
+    path: ''
   }
 }
 
@@ -105,12 +111,13 @@ export const useGitLogStore = create<GitLogState>((set, get) => ({
   refresh: async (project) => {
     if (projectKey(project) !== get().projectKey) return
     set({ loading: true })
-    const { query, branch, allBranches, repo } = get()
+    const { query, branch, allBranches, repo, path } = get()
     const result = await window.piwright.gitLog(project, 0, {
       query: query.length > 0 ? query : undefined,
       branch,
       all: allBranches,
-      repo: repo.length > 0 ? repo : undefined
+      repo: repo.length > 0 ? repo : undefined,
+      path: path.length > 0 ? path : undefined
     })
     set((state) => ({
       loading: false,
@@ -125,12 +132,13 @@ export const useGitLogStore = create<GitLogState>((set, get) => ({
     const state = get()
     if (projectKey(project) !== state.projectKey || !state.hasMore || state.loadingMore || state.loading) return false
     set({ loadingMore: true })
-    const { query, branch, allBranches, repo } = get()
+    const { query, branch, allBranches, repo, path } = get()
     const result = await window.piwright.gitLog(project, state.page + 1, {
       query: query.length > 0 ? query : undefined,
       branch,
       all: allBranches,
-      repo: repo.length > 0 ? repo : undefined
+      repo: repo.length > 0 ? repo : undefined,
+      path: path.length > 0 ? path : undefined
     })
     const stale = projectKey(project) !== get().projectKey
     if (stale) return false
@@ -202,8 +210,14 @@ export const useGitLogStore = create<GitLogState>((set, get) => ({
 
   setRepo: async (project, repo) => {
     if (projectKey(project) !== get().projectKey || get().repo === repo) return
-    set({ repo, branch: null, allBranches: true, selectedHash: null, files: [], filesLoading: false, entries: [], page: 0, hasMore: false })
+    set({ repo, path: '', branch: null, allBranches: true, selectedHash: null, files: [], filesLoading: false, entries: [], page: 0, hasMore: false })
     await Promise.all([get().refresh(project), get().loadBranches(project)])
+  },
+
+  setPathFilter: async (project, path) => {
+    if (projectKey(project) !== get().projectKey || get().path === path) return
+    set({ path })
+    await get().refresh(project)
   },
 
   toggleOpen: () => set((state) => ({ open: !state.open })),

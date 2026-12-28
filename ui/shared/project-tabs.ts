@@ -3,7 +3,7 @@
 import type { Settings } from './ipc-contracts'
 import { isValidGitRepoRel } from './git-repos'
 
-export type ProjectTabKind = 'file' | 'diff' | 'mcp' | 'skills' | 'kanban' | 'task' | 'db-table' | 'db-console' | 'db-settings' | 'deploy-settings' | 'gitlab-mr' | 'gitlab-pipeline'
+export type ProjectTabKind = 'file' | 'diff' | 'blame' | 'mcp' | 'skills' | 'kanban' | 'task' | 'db-table' | 'db-console' | 'db-settings' | 'deploy-settings' | 'gitlab-mr' | 'gitlab-pipeline'
 
 export interface SavedProjectTab {
   kind: ProjectTabKind
@@ -51,7 +51,7 @@ export function setProjectTabs(settings: Settings, key: string, snapshot: Projec
 export function mergeProjectTabs(value: unknown): Record<string, ProjectTabsSnapshot> {
   const out: Record<string, ProjectTabsSnapshot> = {}
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return out
-  const kinds: ProjectTabKind[] = ['file', 'diff', 'mcp', 'skills', 'kanban', 'task', 'db-table', 'db-console', 'db-settings', 'deploy-settings', 'gitlab-mr', 'gitlab-pipeline']
+  const kinds: ProjectTabKind[] = ['file', 'diff', 'blame', 'mcp', 'skills', 'kanban', 'task', 'db-table', 'db-console', 'db-settings', 'deploy-settings', 'gitlab-mr', 'gitlab-pipeline']
   for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
     if (key.length === 0 || raw === null || typeof raw !== 'object' || Array.isArray(raw)) continue
     const rawTabs = (raw as Record<string, unknown>)['tabs']

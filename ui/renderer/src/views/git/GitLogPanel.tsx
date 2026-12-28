@@ -175,6 +175,7 @@ export function GitLogPanel(): React.JSX.Element {
   const branchList = useGitLogStore((s) => s.branches)
   const repos = useGitLogStore((s) => s.repos)
   const repo = useGitLogStore((s) => s.repo)
+  const path = useGitLogStore((s) => s.path)
   const dockOpen = useGitLogStore((s) => s.open)
   const t = useT()
   const lang = useLang()
@@ -511,6 +512,18 @@ export function GitLogPanel(): React.JSX.Element {
             </option>
           ))}
         </select>
+        {path.length > 0 && (
+          <span className="gitlog-path-chip" title={path}>
+            <span className="gitlog-path-text">{path}</span>
+            <button
+              className="gitlog-path-clear"
+              title={t('Clear')}
+              onClick={() => void useGitLogStore.getState().setPathFilter(project, '')}
+            >
+              ×
+            </button>
+          </span>
+        )}
         <span className="spacer" />
         <button className="icon" title={t('Refresh')} onClick={() => void useGitLogStore.getState().refresh(project)}>
           <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">

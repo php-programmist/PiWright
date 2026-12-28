@@ -36,6 +36,7 @@ export function useCenterProject(): ProjectEntry | null {
 export type TabKind =
   | 'file'
   | 'diff'
+  | 'blame'
   | 'tool-diff'
   | 'mcp'
   | 'skills'

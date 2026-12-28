@@ -1,11 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useGitStore } from '../../stores/git'
-import { useTabsStore, useCenterProject } from '../../stores/tabs'
+import { useTabsStore, useCenterProject, parentTabKey, tabId } from '../../stores/tabs'
+import { useSessionsStore } from '../../stores/sessions'
+import { useDeploySyncStore } from '../../stores/deploy-sync'
+import { useGitLogStore } from '../../stores/gitlog'
 import { persistPanel } from '../../stores/panels-prefs'
 import { useLang, useT } from '../../lib/i18n'
 import { BADGE_CLASS } from '../../lib/git-file-class'
+import { useEscape } from '../../lib/escape'
+import { isWindows } from '../../lib/platform'
+import { canReveal } from '../../api/web'
+import { injectIntoPrompt } from '../../lib/prompt-inject'
+import { copyText } from '../../components/LinkChips'
+import { mapDeployPath } from '../../../../shared/deploy-paths'
+import { toHostAbsolute } from '../../../../shared/file-paths'
 import { confirmDialog } from '../../components/ConfirmDialog'
-import type { GitFileEntry, ProjectEntry, UiLanguage } from '../../../../shared/ipc-contracts'
+import type { DeployTargetEntry, GitFileEntry, ProjectEntry, UiLanguage } from '../../../../shared/ipc-contracts'
 
 export function baseName(path: string): string {
   const parts = path.split('/')
@@ -104,7 +114,8 @@ function FileRow({
   checked,
   onCheck,
   onOpen,
-  onToggle
+  onToggle,
+  onMenu
 }: {
   entry: GitFileEntry
   badge: string
@@ -114,11 +125,20 @@ function FileRow({
   onCheck: () => void
   onOpen: () => void
   onToggle: () => void
+  onMenu: (x: number, y: number) => void
 }): React.JSX.Element {
   const t = useT()
   const statusClass = BADGE_CLASS[badge] ?? 'mod'
   return (
-    <div className="git-file" style={depth > 0 ? { paddingLeft: 10 + depth * 14 } : undefined} onClick={onOpen}>
+    <div
+      className="git-file"
+      style={depth > 0 ? { paddingLeft: 10 + depth * 14 } : undefined}
+      onClick={onOpen}
+      onContextMenu={(e) => {
+        e.preventDefault()
+        onMenu(e.clientX, e.clientY)
+      }}
+    >
       <Check checked={checked} onChange={onCheck} />
       <span className={`git-badge ${statusClass}`}>{badge}</span>
       <span
@@ -153,6 +173,9 @@ function FileTree({
   onSelectMany,
   onOpen,
   onToggle,
+  onMenu,
+  section,
+  repo,
   lang
 }: {
   root: GitFileNode
@@ -165,6 +188,9 @@ function FileTree({
   onSelectMany: (paths: string[], select: boolean) => void
   onOpen: (path: string) => void
   onToggle: (path: string) => void
+  onMenu: (path: string, kind: 'file' | 'dir', section: 'staged' | 'changes', subtree: string[], x: number, y: number) => void
+  section: 'staged' | 'changes'
+  repo: string
   lang: UiLanguage
 }): React.JSX.Element {
   const render = (node: GitFileNode, prefix: string, depth: number): React.JSX.Element[] => {
@@ -175,8 +201,18 @@ function FileTree({
       const open = !collapsed.has(key)
       const paths = subtreePaths(dir)
       const allChecked = paths.length > 0 && paths.every((p) => selected.has(p))
+      const fullPath = repo.length > 0 ? `${repo}/${key}` : key
       rows.push(
-        <div key={`d:${key}`} className="git-folder" style={{ paddingLeft: 10 + depth * 14 }} onClick={() => toggleCollapsed(key)}>
+        <div
+          key={`d:${key}`}
+          className="git-folder"
+          style={{ paddingLeft: 10 + depth * 14 }}
+          onClick={() => toggleCollapsed(key)}
+          onContextMenu={(e) => {
+            e.preventDefault()
+            onMenu(fullPath, 'dir', section, paths, e.clientX, e.clientY)
+          }}
+        >
           <Check checked={allChecked} indeterminate={!allChecked && paths.some((p) => selected.has(p))} onChange={() => onSelectMany(paths, !allChecked)} />
           <span className="git-folder-chevron">{open ? '▾' : '▸'}</span>
           <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
@@ -207,6 +243,7 @@ function FileTree({
           onCheck={() => onCheck(entry.path)}
           onOpen={() => onOpen(entry.path)}
           onToggle={() => onToggle(entry.path)}
+          onMenu={(x, y) => onMenu(entry.path, 'file', section, [entry.path], x, y)}
         />
       )
     }
@@ -286,6 +323,30 @@ export function GitPanel(): React.JSX.Element {
   const stagedTree = useMemo(() => buildFileTree(staged, repo), [staged, repo])
   const changesTree = useMemo(() => buildFileTree(changes, repo), [changes, repo])
   const lang = useLang()
+  const [menu, setMenu] = useState<{
+    x: number
+    y: number
+    path: string
+    kind: 'file' | 'dir'
+    section: 'staged' | 'changes'
+    subtree: string[]
+  } | null>(null)
+  const menuRef = useRef<HTMLDivElement | null>(null)
+  const settings = useSessionsStore((s) => s.settings)
+
+  useEscape(() => setMenu(null), menu !== null)
+
+  useEffect(() => {
+    if (menu === null) return
+    const onDown = (e: MouseEvent): void => {
+      if (menuRef.current !== null && !menuRef.current.contains(e.target as Node)) setMenu(null)
+    }
+    window.addEventListener('mousedown', onDown)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+    }
+  }, [menu])
+
   // Свёрнутые папки дерева; смена проекта/репозитория сбрасывает без эффекта (ключ привязан к ним).
   const [collapsedState, setCollapsedState] = useState<{ project: ProjectEntry | null; repo: string; keys: Set<string> }>({
     project: null,
@@ -377,6 +438,152 @@ export function GitPanel(): React.JSX.Element {
   const openDiff = (path: string): void => {
     useTabsStore.getState().openTab(project, { kind: 'diff', path, repo: repo.length > 0 ? repo : undefined })
     void useGitStore.getState().openFile(project, path)
+  }
+
+  const openSync = (target: DeployTargetEntry, path: string): void => {
+    useTabsStore.getState().openTab(project, { kind: 'deploy-sync', path, connectionId: target.id, title: target.name })
+    void useDeploySyncStore.getState().start(project, target, path, tabId({ kind: 'deploy-sync', path, connectionId: target.id }))
+  }
+
+  const renderMenu = (m: NonNullable<typeof menu>): React.JSX.Element => {
+    const targets = m.kind === 'dir' ? m.subtree : selected.has(m.path) ? [...selected] : [m.path]
+    const close = (fn: () => void): void => {
+      setMenu(null)
+      fn()
+    }
+    const rollback = (): void => {
+      setMenu(null)
+      void confirmDialog({ message: `${t('Rollback')} ${filesLabel(lang, targets.length)}?`, confirmLabel: t('Rollback') }).then((ok) => {
+        if (ok) void useGitStore.getState().discard(project, targets)
+      })
+    }
+    const remove = (): void => {
+      setMenu(null)
+      void confirmDialog({ message: `${t('Delete')} ${filesLabel(lang, targets.length)}?`, confirmLabel: t('Delete'), danger: true }).then((ok) => {
+        if (ok) void useGitStore.getState().deleteFiles(project, targets)
+      })
+    }
+    const ignore = (): void => {
+      setMenu(null)
+      void window.piwright
+        .gitIgnore(project, m.kind === 'dir' ? [m.path] : targets, repo.length > 0 ? repo : undefined)
+        .then(() => useGitStore.getState().refresh(project))
+    }
+    const history = (): void => {
+      setMenu(null)
+      const rel = repo.length > 0 && m.path.startsWith(`${repo}/`) ? m.path.slice(repo.length + 1) : m.path
+      const log = useGitLogStore.getState()
+      log.setProject(project)
+      if (!log.open) log.toggleOpen()
+      void (async () => {
+        if (useGitLogStore.getState().repo !== repo) await useGitLogStore.getState().setRepo(project, repo)
+        await useGitLogStore.getState().setPathFilter(project, rel)
+      })()
+    }
+    const entry = entries.find((e) => e.path === m.path)
+    const conflict = entry !== undefined && (entry.index === 'U' || entry.worktree === 'U')
+    const syncTargets =
+      project.kind !== 'ssh'
+        ? (settings?.projectDeployTargets[parentTabKey(project)] ?? []).filter((target) => mapDeployPath(target.mappings, m.path) !== null)
+        : []
+    return (
+      <div
+        className="files-menu"
+        ref={menuRef}
+        style={{ left: Math.min(m.x, window.innerWidth - 220), top: Math.min(m.y, window.innerHeight - 420) }}
+      >
+        {m.kind === 'file' && (
+          <button className="project-menu-item" onClick={() => close(() => openDiff(m.path))}>
+            {t('Open Diff')}
+          </button>
+        )}
+        {m.kind === 'file' && (
+          <button
+            className="project-menu-item"
+            onClick={() => close(() => useTabsStore.getState().openTab(project, { kind: 'file', path: m.path }))}
+          >
+            {t('Open in Editor')}
+          </button>
+        )}
+        <button
+          className="project-menu-item"
+          onClick={() =>
+            close(() =>
+              void (m.section === 'changes'
+                ? useGitStore.getState().stage(project, targets)
+                : useGitStore.getState().unstage(project, targets))
+            )
+          }
+        >
+          {m.section === 'changes' ? t('Stage') : t('Unstage')}
+        </button>
+        <button className="project-menu-item danger" onClick={rollback}>
+          {t('Rollback')}
+        </button>
+        <button className="project-menu-item danger" onClick={remove}>
+          {t('Delete')}
+        </button>
+        {m.section === 'changes' && (
+          <button className="project-menu-item" onClick={ignore}>
+            {t('Add to .gitignore')}
+          </button>
+        )}
+        {m.kind === 'file' && (
+          <button className="project-menu-item" onClick={history}>
+            {t('Show history')}
+          </button>
+        )}
+        {m.kind === 'file' && (
+          <button
+            className="project-menu-item"
+            onClick={() =>
+              close(() =>
+                useTabsStore.getState().openTab(project, { kind: 'blame', path: m.path, ...(repo.length > 0 ? { repo } : {}) })
+              )
+            }
+          >
+            {t('Annotate with Git Blame')}
+          </button>
+        )}
+        {m.kind === 'file' && conflict && (
+          <button
+            className="project-menu-item"
+            onClick={() => close(() => void useGitStore.getState().resolveConflictSide(project, m.path, 'ours'))}
+          >
+            {t('Resolve: Yours')}
+          </button>
+        )}
+        {m.kind === 'file' && conflict && (
+          <button
+            className="project-menu-item"
+            onClick={() => close(() => void useGitStore.getState().resolveConflictSide(project, m.path, 'theirs'))}
+          >
+            {t('Resolve: Theirs')}
+          </button>
+        )}
+        <button className="project-menu-item" onClick={() => close(() => copyText(toHostAbsolute(project.dir, m.path, isWindows)))}>
+          {t('Copy path')}
+        </button>
+        <button className="project-menu-item" onClick={() => close(() => copyText(m.path))}>
+          {t('Copy relative path')}
+        </button>
+        {project.kind !== 'ssh' && canReveal && (
+          <button className="project-menu-item" onClick={() => close(() => void window.piwright.filesReveal(project, m.path))}>
+            {t('Show in folder')}
+          </button>
+        )}
+        {m.kind === 'file' && (
+          <button className="project-menu-item" onClick={() => close(() => injectIntoPrompt(`@${m.path}`))}>
+            {t('Add to chat context')}
+          </button>
+        )}
+        {syncTargets.map((target) => (
+          <button key={target.id} className="project-menu-item" onClick={() => close(() => openSync(target, m.path))}>
+            {t('Sync with {name}', { name: target.name })}
+          </button>
+        ))}
+      </div>
+    )
   }
 
   return (
@@ -482,6 +689,9 @@ export function GitPanel(): React.JSX.Element {
               onSelectMany={selectMany}
               onOpen={openDiff}
               onToggle={(path) => void unstage(project, [path])}
+              onMenu={(path, kind, section, subtree, x, y) => setMenu({ x, y, path, kind, section, subtree })}
+              section="staged"
+              repo={repo}
               lang={lang}
             />
             <div className="git-section-title">
@@ -504,6 +714,9 @@ export function GitPanel(): React.JSX.Element {
               onSelectMany={selectMany}
               onOpen={openDiff}
               onToggle={(path) => void stage(project, [path])}
+              onMenu={(path, kind, section, subtree, x, y) => setMenu({ x, y, path, kind, section, subtree })}
+              section="changes"
+              repo={repo}
               lang={lang}
             />
             <div className="git-commit">
@@ -541,6 +754,7 @@ export function GitPanel(): React.JSX.Element {
           </>
         )}
       </div>
+      {menu !== null && renderMenu(menu)}
     </aside>
   )
 }

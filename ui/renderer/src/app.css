@@ -4669,6 +4669,67 @@ pre.code-block {
   flex-direction: column;
 }
 
+.blame-overlay {
+  flex: 1;
+  min-height: 0;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+}
+
+.blame-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-bg);
+}
+
+.blame-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  font-family: var(--mono, Consolas, monospace);
+  font-size: 12px;
+}
+
+.blame-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 0 10px;
+  line-height: 20px;
+  white-space: pre;
+  width: max-content;
+  min-width: 100%;
+}
+
+.blame-line {
+  flex: none;
+  min-width: 48px;
+  text-align: right;
+  color: var(--faint);
+}
+
+.blame-hash,
+.blame-author,
+.blame-date {
+  flex: none;
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.blame-date {
+  min-width: 72px;
+}
+
+.blame-text {
+  flex: none;
+  white-space: pre;
+  color: var(--text);
+}
+
 .files-panel {
   min-width: 200px;
   border-left: 1px solid var(--border);
@@ -6420,6 +6481,42 @@ tr.md-flash > th {
   font-size: 12px;
   max-width: 120px;
   padding: 2px 4px;
+}
+
+.gitlog-path-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 240px;
+  padding: 1px 4px 1px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: var(--input-bg);
+  color: var(--text-dim);
+  font-size: 12px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.gitlog-path-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gitlog-path-clear {
+  flex: none;
+  background: none;
+  border: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.gitlog-path-clear:hover {
+  color: var(--text);
 }
 
 .gitlog-menu {
