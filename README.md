@@ -74,6 +74,7 @@
 - Commit context menu: cherry-pick, checkout revision, reset soft/mixed/hard, revert, edit commit message, squash, drop commit, interactive rebase from here, new branch/tag. Right-click a tag to rename or delete it locally; annotated tags keep their message; remotes are not touched
 - Stage / unstage / commit, unified and split diffs; arrow keys step through the files of a commit diff
 - Checkboxes for mass actions: stage, unstage, rollback or delete several files at once
+- Right-click a file or folder row for a PHPStorm-style menu: diff, editor, stage/unstage, rollback, delete, add to `.gitignore`, file history in the Git Log dock, blame in its own tab, conflict resolution, copy path, reveal, chat context and deploy sync. A click on a selected row applies to the whole selection; a folder applies to its subtree
 - Branch popup in IDE style: search, create, checkout, rename, delete, pin branches to the top; push/force-push and pull (rebase / merge / fast-forward) per branch with ahead/behind arrows
 - **Resolve Conflicts dialog** after a failed pull/rebase/merge: Yours/Theirs per file, resolve with AI, Continue/Abort; rebase items in the branch submenu
 - Repository selector for projects with nested or child-only repos — in the Git panel and the app header, persisted per project
@@ -100,7 +101,7 @@
 - Drag a file or folder row into the prompt to insert its @path; drag&drop move of files and folders in the tree
 - HTTP client for `.http` files (JetBrains format) with env files resolved relative to the .http file; Run waits until the file model exists. The whole file is parsed and the request is picked by `requestIndex`, `Authorization: Basic user pass` is sent base64-encoded, `< ./file` bodies are read from the project, the `@no-redirect` and `@timeout` tags work, `>`/`>>`/`>>!` write the response into a project file, and `{{$auth.token("id")}}` resolves OAuth2 tokens (password, client credentials, authorization code, refresh) from `Security.Auth`
 - File tabs keep scroll position (and the editor view) when switching tabs or between Source and preview
-- Find in project files (Ctrl+Shift+F) in a bottom dock: case, whole word, regex and a file mask. A hit opens the file on that line and flashes it for 2 seconds (in markdown live preview, the table row or list item, not the heading). A magnifier on the lower right rail reopens the same results; opening search closes the other bottom docks, and the other way around
+- Find in project files (Ctrl+Shift+F) in a bottom dock: case, whole word, regex and a file mask. On WSL and SSH projects the search runs `grep` inside the project instead of walking the share. A hit opens the file on that line and flashes it for 2 seconds (in markdown live preview, the table row or list item, not the heading). A magnifier on the lower right rail reopens the same results; opening search closes the other bottom docks, and the other way around
 
 ![Markdown live preview in the file tab](docs/screenshots/files-markdown.png)
 
@@ -147,7 +148,7 @@
 
 ### Interface
 
-- Project tabs: sessions, files, diffs, kanban boards and task cards, MCP and skills open as tabs in a single window; MRU tab restore on close and Ctrl+Tab switcher, type icons per tab; tabs that have a path can copy the absolute path and, when it is inside the project, the relative path
+- Project tabs: sessions, files, diffs, kanban boards and task cards, MCP and skills open as tabs in a single window; MRU tab restore on close and Ctrl+Tab switcher, type icons per tab; tabs that have a path can copy the absolute path and, when it is inside the project, the relative path. Middle-click a tab header to close it (sessions, project tabs and terminal tabs), same as the close button; a click inside a rename field does nothing
 - **Search Everywhere** overlay on double Shift
 - Token usage statistics (File → Statistics): in/out/cached-read charts per day, month, year or custom range with project, model and metric filters, totals and stacked mode; shortcut icon in the app header. Nested subagent sessions count too; a child model appears under its own model name
 - Resizable projects sidebar, new-session and new-worktree buttons in the tab bar, close buttons in panel headers. The projects panel has no chevron strip: the folder icon opens and closes it, and session counters sit under the icon when the count is above zero. On startup only the last open project stays expanded
@@ -155,6 +156,7 @@
 - Dark and light themes, adjustable chat font size
 - Settings via Ctrl+, (File menu). On Windows and Linux the menu bar is hidden; accelerators stay and Alt does not bring the bar back. macOS keeps the menu bar
 - English and Russian UI
+- The system WebView2 menu shows only on text fields and links; panels keep their own context menus
 - Configurable send key (Enter / Ctrl+Enter), Enter by default; model/thinking selector placement
 
 ![Kanban board as a project tab](docs/screenshots/kanban-board.png)
