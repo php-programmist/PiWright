@@ -92,10 +92,12 @@ pub struct SessionHub {
     loops: std::sync::Mutex<plan::LoopBook>,
     schedule: std::sync::Mutex<plan::ScheduleBook>,
     catalogs: catalog::CatalogCache,
+    next_seq: AtomicU64,
 }
 
 struct Session {
     host_id: String,
+    created_seq: u64,
     project: Value,
     proc: Mutex<Option<SessionProc>>,
     outbound: mpsc::Sender<Value>,
@@ -198,6 +200,7 @@ impl SessionHub {
             loops: std::sync::Mutex::new(plan::LoopBook::default()),
             schedule: std::sync::Mutex::new(plan::ScheduleBook::load()),
             catalogs: catalog::CatalogCache::load(),
+            next_seq: AtomicU64::new(0),
         }
     }
 
@@ -312,8 +315,14 @@ impl SessionHub {
             .unwrap_or(false)
     }
 
+    fn ordered_entries(&self) -> Vec<Arc<Session>> {
+        let mut entries: Vec<Arc<Session>> = self.sessions.lock().expect("sessions lock").values().cloned().collect();
+        entries.sort_by_key(|entry| entry.created_seq);
+        entries
+    }
+
     pub async fn list_sessions(&self, shared_only: bool) -> Value {
-        let entries: Vec<Arc<Session>> = self.sessions.lock().expect("sessions lock").values().cloned().collect();
+        let entries = self.ordered_entries();
         let mut active = Vec::new();
         for entry in entries {
             if shared_only && !entry.shared.load(Ordering::SeqCst) {
@@ -858,7 +867,7 @@ impl SessionHub {
     }
 
     pub async fn refresh_catalogs(&self) {
-        let entries: Vec<Arc<Session>> = self.sessions.lock().expect("sessions lock").values().cloned().collect();
+        let entries = self.ordered_entries();
         for entry in entries {
             if entry.closed.load(Ordering::SeqCst) {
                 continue;
@@ -1094,8 +1103,10 @@ impl SessionHub {
             Some((models, thinking_levels)) => (models, thinking_levels),
             None => (Vec::new(), Vec::new()),
         };
+        let created_seq = self.next_seq.fetch_add(1, Ordering::SeqCst);
         let entry = Arc::new(Session {
             host_id: host_id.clone(),
+            created_seq,
             project: project.clone(),
             proc: Mutex::new(None),
             outbound: outbound_tx,

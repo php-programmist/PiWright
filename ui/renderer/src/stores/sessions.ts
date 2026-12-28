@@ -238,8 +238,8 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
 
   applyStatus: (status) => {
     set((state) => {
-      const active = state.active.filter((r) => r.hostId !== status.hostId)
-      active.push({
+      const existing = state.active.find((r) => r.hostId === status.hostId)
+      const row = {
         hostId: status.hostId,
         project: status.project,
         title: status.title,
@@ -247,9 +247,13 @@ export const useSessionsStore = create<SessionsState>((set, get) => ({
         state: status.state,
         sessionId: status.sessionId,
         sessionFile: status.sessionFile,
-        telegram: status.telegram ?? state.active.find((r) => r.hostId === status.hostId)?.telegram ?? false,
-        shared: status.shared ?? state.active.find((r) => r.hostId === status.hostId)?.shared ?? false
-      })
+        telegram: status.telegram ?? existing?.telegram ?? false,
+        shared: status.shared ?? existing?.shared ?? false
+      }
+      const active =
+        existing === undefined
+          ? [...state.active, row]
+          : state.active.map((r) => (r.hostId === status.hostId ? row : r))
       return { active }
     })
     const st = get()
