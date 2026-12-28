@@ -779,6 +779,7 @@ impl SessionHub {
             self.emit_pi(parent_host, json!({ "type": "notify", "message": "handoff failed: session was not created", "isError": true }));
             return;
         };
+        self.inherit_toggles(parent_host, &created).await;
         self.emit_pi(&created, json!({ "type": "handoff_created", "project": project }));
         if self.prompt(&created, prompt, &[], None).await.is_err() {
             self.emit_pi(&created, json!({ "type": "turn_error", "message": "Handoff prompt failed to start" }));

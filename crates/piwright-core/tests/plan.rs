@@ -507,6 +507,61 @@ async fn loop_spawn_inherits_parent_toggles() {
 }
 
 #[tokio::test]
+async fn handoff_inherits_parent_toggles() {
+    let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let env = Env::new("handoff-toggles");
+    std::env::set_var("PIWRIGHT_FAKE_SESSION_PER_PROCESS", "1");
+    settings::set(&json!({ "handoffEnabled": true })).expect("settings");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_host(&mut socket, &env.dir).await;
+    let shared = rpc(&mut socket, 2, "remote:share-session", json!([host, true])).await;
+    assert_eq!(shared["value"], json!({ "ok": true, "error": null }), "{shared}");
+    let telegram = rpc(&mut socket, 3, "telegram:toggle-session", json!([host, true])).await;
+    assert_eq!(telegram["value"], json!({ "ok": true, "error": null }), "{telegram}");
+    let prompted = rpc(&mut socket, 4, "session:prompt", json!([host, "emit-handoff", [], null])).await;
+    assert_eq!(prompted["value"]["ok"], json!(true), "{prompted}");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut child = String::new();
+    while tokio::time::Instant::now() < deadline {
+        let frame = tokio::time::timeout_at(deadline, next_frame(&mut socket)).await.expect("handoff event");
+        if frame["channel"] == "pi:event" && frame["value"]["event"]["type"] == "handoff_created" {
+            child = frame["value"]["hostId"].as_str().expect("child host").to_string();
+            break;
+        }
+    }
+    assert!(!child.is_empty(), "handoff did not create a session");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    let mut child_row = Value::Null;
+    while tokio::time::Instant::now() < deadline {
+        let listed = rpc(&mut socket, 5, "sessions:list", json!([])).await;
+        let row = listed["value"]["active"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["hostId"] == child))
+            .cloned()
+            .unwrap_or(Value::Null);
+        if row["telegram"] == json!(true) && row["shared"] == json!(true) {
+            child_row = row;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(child_row["telegram"], json!(true), "child telegram not inherited: {child_row}");
+    assert_eq!(child_row["shared"], json!(true), "child shared not inherited: {child_row}");
+    let child_file = child_row["sessionFile"].as_str().expect("child sessionFile").to_string();
+    let raw = std::fs::read_to_string(env.dir.join("settings.json")).expect("settings.json");
+    let stored: Value = serde_json::from_str(&raw).expect("settings json");
+    assert_eq!(
+        stored["sessionToggles"][child_file.as_str()],
+        json!({ "telegram": true, "shared": true }),
+        "{stored}"
+    );
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION_PER_PROCESS");
+    drop(socket);
+    tokio::task::spawn_blocking(move || drop(server)).await.expect("drop server");
+}
+
+#[tokio::test]
 async fn handoff_opens_linked_session_with_prompt() {
     let _lock = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
     let env = Env::new("handoff");
