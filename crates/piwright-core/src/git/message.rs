@@ -111,7 +111,7 @@ async fn collect(
     child: &mut Child,
 ) -> Result<String, String> {
     if !write_frame(&mut stdin, 0, "get_state", None).await {
-        return Err("failed to write get_state".to_string());
+        return Err(pi_died(child, tail).await);
     }
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
@@ -120,18 +120,7 @@ async fn collect(
     loop {
         line.clear();
         match reader.read_line(&mut line).await {
-            Ok(0) | Err(_) => {
-                let code = child
-                    .wait()
-                    .await
-                    .ok()
-                    .and_then(|status| status.code())
-                    .map(|code| code.to_string())
-                    .unwrap_or_else(|| "?".to_string());
-                let tail_text = tail_text(tail);
-                let tail_text = if tail_text.is_empty() { "—".to_string() } else { tail_text };
-                return Err(format!("pi exited (code {code}). stderr: {tail_text}"));
-            }
+            Ok(0) | Err(_) => return Err(pi_died(child, tail).await),
             Ok(_) => {}
         }
         let trimmed = line.trim();
@@ -262,6 +251,25 @@ async fn drain_stderr(mut stderr: tokio::process::ChildStderr, tail: Arc<Mutex<V
         }
         queue.push_back(cut);
     }
+}
+
+async fn pi_died(child: &mut Child, tail: &Arc<Mutex<VecDeque<String>>>) -> String {
+    let code = child
+        .wait()
+        .await
+        .ok()
+        .and_then(|status| status.code())
+        .map(|code| code.to_string())
+        .unwrap_or_else(|| "?".to_string());
+    for _ in 0..20 {
+        if !tail_text(tail).is_empty() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let tail_text = tail_text(tail);
+    let tail_text = if tail_text.is_empty() { "—".to_string() } else { tail_text };
+    format!("pi exited (code {code}). stderr: {tail_text}")
 }
 
 fn tail_text(tail: &Arc<Mutex<VecDeque<String>>>) -> String {
