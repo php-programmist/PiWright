@@ -628,6 +628,21 @@ export interface GitFileDiffResult extends GitOpResult {
   modified: string
 }
 
+/** Одна строка `git blame --line-porcelain`: номер строки, коммит, автор, дата и текст. */
+export interface GitBlameEntry {
+  line: number
+  hash: string
+  author: string
+  /** Unix-время автора строки. */
+  date: number
+  summary: string
+  text: string
+}
+
+export interface GitBlameResult extends GitOpResult {
+  entries: GitBlameEntry[]
+}
+
 export interface GitLogResult extends GitOpResult {
   entries: GitLogEntry[]
   /** false — следующей страницы нет (вернули меньше запрошенного). */
@@ -644,6 +659,8 @@ export interface GitLogFilter {
   all?: boolean
   /** Вложенный репозиторий: путь от корня проекта (один сегмент); undefined — сам проект. */
   repo?: string
+  /** Путь от корня репозитория: история только коммитов, затронувших этот путь. */
+  path?: string
 }
 
 export interface GitCommitFileDiffResult extends GitOpResult {
@@ -1573,6 +1590,10 @@ export interface PiWrightApi {
   gitUnstage(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
   /** Откатить изменения рабочей копии к HEAD; untracked-файлы удаляются с диска. */
   gitDiscard(project: ProjectEntry, paths: string[]): Promise<GitOpResult>
+  /** Дописать пути в `.gitignore` репозитория; папка получает трейлинг слэш. */
+  gitIgnore(project: ProjectEntry, paths: string[], repo?: string): Promise<GitOpResult>
+  /** Построчный blame файла (`git blame --line-porcelain`); repo — вложенный репозиторий. */
+  gitBlame(project: ProjectEntry, path: string, repo?: string): Promise<GitBlameResult>
   gitCommit(project: ProjectEntry, message: string, amend?: boolean, repo?: string): Promise<GitOpResult>
   /** Сообщение HEAD-коммита (для префилла при amend); repo — вложенный репозиторий. */
   gitHeadMessage(project: ProjectEntry, repo?: string): Promise<GitMessageResult>
@@ -1836,6 +1857,8 @@ export const SESSION_RESPOND_DIALOG_CHANNEL = 'session:respond-dialog'
 export const SESSION_PENDING_DIALOGS_CHANNEL = 'session:pending-dialogs'
 export const GIT_STATUS_CHANNEL = 'git:status'
 export const GIT_FILE_DIFF_CHANNEL = 'git:file-diff'
+export const GIT_IGNORE_CHANNEL = 'git:ignore'
+export const GIT_BLAME_CHANNEL = 'git:blame'
 export const GIT_STAGE_CHANNEL = 'git:stage'
 export const GIT_UNSTAGE_CHANNEL = 'git:unstage'
 export const GIT_DISCARD_CHANNEL = 'git:discard'

@@ -778,6 +778,100 @@ async fn push_preview_without_remote_uses_closest_local_branch() {
 }
 
 #[tokio::test]
+async fn ignore_appends_paths_and_dedupes() {
+    let dir = fresh_dir("ignore");
+    init_repo(&dir);
+    std::fs::write(dir.join("tracked.txt"), b"hello").expect("write");
+    git_in(&dir, &["add", "tracked.txt"]);
+    git_in(&dir, &["commit", "-m", "first"]);
+    std::fs::write(dir.join("skip.txt"), b"x").expect("write");
+    std::fs::create_dir_all(dir.join("build")).expect("mkdir");
+    std::fs::write(dir.join("build").join("out.o"), b"x").expect("write");
+
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+
+    let ignored = invoke(&mut socket, 1, "git:ignore", json!([project(&dir), ["skip.txt", "build"]])).await;
+    assert_eq!(ignored, json!({"ok": true, "error": null}));
+    let content = std::fs::read_to_string(dir.join(".gitignore")).expect("gitignore");
+    let lines: Vec<&str> = content.lines().collect();
+    assert!(lines.contains(&"skip.txt"), "missing file entry: {content:?}");
+    assert!(lines.contains(&"build/"), "missing dir entry: {content:?}");
+
+    let again = invoke(&mut socket, 2, "git:ignore", json!([project(&dir), ["skip.txt", "build"]])).await;
+    assert_eq!(again, json!({"ok": true, "error": null}));
+    let content2 = std::fs::read_to_string(dir.join(".gitignore")).expect("gitignore");
+    assert_eq!(content2.matches("skip.txt").count(), 1, "duplicate file entry: {content2:?}");
+    assert_eq!(content2.matches("build/").count(), 1, "duplicate dir entry: {content2:?}");
+
+    let status = git_out(&dir, &["status", "--porcelain"]);
+    assert!(!status.contains("skip.txt"), "status still lists file: {status}");
+    assert!(!status.contains("build"), "status still lists dir: {status}");
+
+    drop_server(server).await;
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn blame_returns_line_entries() {
+    let dir = fresh_dir("blame");
+    init_repo(&dir);
+    std::fs::write(dir.join("a.txt"), b"first line\nsecond line\n").expect("write");
+    git_in(&dir, &["add", "a.txt"]);
+    git_in(&dir, &["commit", "-m", "first"]);
+
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+
+    let blamed = invoke(&mut socket, 1, "git:blame", json!([project(&dir), "a.txt"])).await;
+    assert_eq!(blamed["ok"], json!(true));
+    let entries = blamed["entries"].as_array().expect("entries");
+    assert!(!entries.is_empty());
+    assert_eq!(entries[0]["line"], json!(1));
+    assert_eq!(entries[0]["hash"].as_str().expect("hash").len(), 40);
+    assert_eq!(entries[0]["author"], json!("test"));
+    assert_eq!(entries[0]["text"], json!("first line"));
+    assert_eq!(entries[1]["line"], json!(2));
+    assert_eq!(entries[1]["text"], json!("second line"));
+
+    drop_server(server).await;
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn log_filters_by_path() {
+    let dir = fresh_dir("log-path");
+    init_repo(&dir);
+    std::fs::write(dir.join("a.txt"), b"one\n").expect("write");
+    git_in(&dir, &["add", "a.txt"]);
+    git_in(&dir, &["commit", "-m", "touch a"]);
+    std::fs::write(dir.join("b.txt"), b"two\n").expect("write");
+    git_in(&dir, &["add", "b.txt"]);
+    git_in(&dir, &["commit", "-m", "touch b"]);
+
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect_async(&server.client_url()).await.expect("connect").0;
+    next_frame(&mut socket).await;
+
+    let filtered = invoke(&mut socket, 1, "git:log", json!([project(&dir), 0, {"path": "a.txt"}])).await;
+    let subjects: Vec<String> = filtered["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .map(|entry| entry["subject"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(subjects, vec!["touch a".to_string()]);
+
+    let all = invoke(&mut socket, 2, "git:log", json!([project(&dir), 0, {}])).await;
+    assert_eq!(all["entries"].as_array().expect("entries").len(), 2);
+
+    drop_server(server).await;
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
 async fn generate_message_over_ssh_uses_ssh_pi() {
     let _guard = GEN_LOCK.lock().await;
     let dir = fresh_dir("gen-ssh");

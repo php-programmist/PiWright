@@ -24,6 +24,8 @@ pub async fn invoke(frame: &ClientFrame) -> ServerFrame {
         "git:stage" => handlers_basic::git_stage(id, args).await,
         "git:unstage" => handlers_basic::git_unstage(id, args).await,
         "git:discard" => handlers_basic::git_discard(id, args).await,
+        "git:ignore" => handlers_basic::git_ignore(id, args).await,
+        "git:blame" => handlers_basic::git_blame(id, args).await,
         "git:commit" => handlers_basic::git_commit(id, args).await,
         "git:head-message" => handlers_basic::git_head_message(id, args).await,
         "git:push" => handlers_sync::git_push(id, args).await,

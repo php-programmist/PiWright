@@ -258,6 +258,15 @@ pub async fn git_log(id: u64, args: &[Value]) -> ServerFrame {
             query.clone(),
         ]);
     }
+    let path = filter
+        .and_then(|filter| filter.get("path"))
+        .and_then(Value::as_str);
+    if let Some(path) = path {
+        if !path.is_empty() {
+            command.push("--".to_string());
+            command.push(path.to_string());
+        }
+    }
     let owned: Vec<&str> = command.iter().map(String::as_str).collect();
     let result = run_git(&project, &owned, GIT_TIMEOUT, Some(&cwd), &[]).await;
     if result.code != 0 {

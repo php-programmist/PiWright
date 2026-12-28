@@ -41,6 +41,8 @@ import {
   GIT_COMMIT_CHANNEL,
   GIT_HEAD_MESSAGE_CHANNEL,
   GIT_DISCARD_CHANNEL,
+  GIT_IGNORE_CHANNEL,
+  GIT_BLAME_CHANNEL,
   GIT_COMMIT_FILE_DIFF_CHANNEL,
   GIT_COMMIT_FILES_CHANNEL,
   GIT_CONFLICT_ABORT_CHANNEL,
@@ -390,6 +392,8 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
     gitStage: (project, paths) => invoke(GIT_STAGE_CHANNEL, project, paths),
     gitUnstage: (project, paths) => invoke(GIT_UNSTAGE_CHANNEL, project, paths),
   gitDiscard: (project, paths) => invoke(GIT_DISCARD_CHANNEL, project, paths),
+    gitIgnore: (project, paths, repo) => invoke(GIT_IGNORE_CHANNEL, project, paths, repo ?? null),
+    gitBlame: (project, path, repo) => invoke(GIT_BLAME_CHANNEL, project, path, repo ?? null),
     gitCommit: (project, message, amend, repo) =>
       invoke(GIT_COMMIT_CHANNEL, project, message, amend ?? false, repo ?? null),
     gitHeadMessage: (project, repo) => invoke(GIT_HEAD_MESSAGE_CHANNEL, project, repo ?? null),
