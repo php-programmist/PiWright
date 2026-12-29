@@ -93,6 +93,7 @@ fn rpc_loop() {
         .filter(|value| !value.is_empty());
     let mut forked = false;
     let mut hold_dialog = false;
+    let mut hang_abort = false;
     let queue_value = std::env::var("PIWRIGHT_FAKE_QUEUE")
         .ok()
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
@@ -117,6 +118,12 @@ fn rpc_loop() {
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         let message = request.get("message").and_then(Value::as_str).unwrap_or("");
         note(&request);
+        if command == "prompt" && message == "die-mid-turn" {
+            emit(&json!({ "type": "agent_start" }));
+            respond(&id, command, json!({}));
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+            std::process::exit(1);
+        }
         match command {
             "get_state" => respond(&id, command, json!({
                 "sessionId": "fake",
@@ -196,6 +203,10 @@ fn rpc_loop() {
                 }
                 match (command, message) {
                     ("prompt", "hold") => emit(&json!({ "type": "agent_start" })),
+                    ("prompt", "hang-abort") => {
+                        hang_abort = true;
+                        emit(&json!({ "type": "agent_start" }));
+                    }
                     ("prompt", "go") => {
                         emit(&json!({ "type": "agent_start" }));
                         emit(&json!({
@@ -404,6 +415,9 @@ fn rpc_loop() {
                 }
             }
             "abort" => {
+                if hang_abort {
+                    continue;
+                }
                 emit(&json!({ "type": "agent_end" }));
                 respond(&id, command, json!({}));
             }

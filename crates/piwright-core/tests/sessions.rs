@@ -2296,3 +2296,167 @@ async fn session_stats_arrives_again_after_turn_end() {
     std::env::remove_var("PIWRIGHT_FAKE_SESSION");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+async fn wait_frame(socket: &mut Socket, channel: &str, predicate: impl Fn(&Value) -> bool) -> Value {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let frame = tokio::time::timeout_at(deadline, next_frame(socket))
+            .await
+            .expect("frame timeout");
+        if frame["t"].as_str() == Some("event")
+            && frame["channel"].as_str() == Some(channel)
+            && predicate(&frame["value"])
+        {
+            return frame["value"].clone();
+        }
+    }
+}
+
+async fn open_native_host(socket: &mut Socket, dir: &std::path::Path) -> String {
+    send_invoke_args(socket, 1, "sessions:new", json!([{ "kind": "native", "dir": dir }])).await;
+    let (created, _) = collect(socket, 1, 0).await;
+    assert_eq!(created["ok"], json!(true), "{created:?}");
+    let host = created["value"]["hostId"].as_str().expect("hostId").to_string();
+    wait_ready(socket, &host).await;
+    host
+}
+
+async fn wait_list_state(socket: &mut Socket, host: &str, state: &str) -> Value {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut id = 500;
+    loop {
+        id += 1;
+        send_invoke_args(socket, id, "sessions:list", json!([])).await;
+        let (list, _) = collect(socket, id, 0).await;
+        let rows = list["value"]["active"].as_array().cloned().unwrap_or_default();
+        if let Some(row) = rows.iter().find(|row| row["hostId"] == json!(host)) {
+            if row["state"] == json!(state) {
+                return row.clone();
+            }
+        }
+        assert!(tokio::time::Instant::now() < deadline, "no {state} state in {list:?}");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn pi_exit_mid_turn_keeps_entry_and_ends_turn() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("pi-exit");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_native_host(&mut socket, &dir).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "die-mid-turn", [], null])).await;
+    let (prompted, _) = collect(&mut socket, 2, 0).await;
+    assert_eq!(prompted["value"], json!({ "ok": true, "error": null }), "{prompted:?}");
+    let error = wait_frame(&mut socket, "pi:event", |value| {
+        value["hostId"] == json!(host) && value["event"]["type"] == json!("turn_error")
+    })
+    .await;
+    assert_eq!(error["event"]["message"], json!("pi exited"), "{error:?}");
+    let end = wait_frame(&mut socket, "pi:event", |value| {
+        value["hostId"] == json!(host) && value["event"]["type"] == json!("turn_end")
+    })
+    .await;
+    assert_eq!(end["event"]["error"], json!("pi exited"), "{end:?}");
+    let status = wait_frame(&mut socket, "pi:status", |value| {
+        value["hostId"] == json!(host) && value["state"] == json!("disconnected")
+    })
+    .await;
+    assert_eq!(status["error"], json!("pi exited"), "{status:?}");
+    send_invoke_args(&mut socket, 3, "sessions:list", json!([])).await;
+    let (list, _) = collect(&mut socket, 3, 0).await;
+    let rows = list["value"]["active"].as_array().cloned().unwrap_or_default();
+    assert!(rows.iter().any(|row| row["hostId"] == json!(host)), "entry must stay: {list:?}");
+    send_invoke_args(&mut socket, 4, "session:abort", json!([host])).await;
+    let (aborted, _) = collect(&mut socket, 4, 0).await;
+    assert_eq!(
+        aborted["value"],
+        json!({ "ok": false, "error": "pi connection is not running" }),
+        "{aborted:?}"
+    );
+    drop_server(server).await;
+    std::env::remove_var("PIWRIGHT_PI_BIN");
+    std::env::remove_var("PIWRIGHT_PI_ARGS");
+    std::env::remove_var("PIWRIGHT_FAKE_SESSION");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn prompt_after_pi_exit_restarts_pi_with_session_file() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("pi-restart");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    let argv_log = dir.join("argv.log");
+    std::env::set_var("PIWRIGHT_FAKE_ARGV", &argv_log);
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_native_host(&mut socket, &dir).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "die-mid-turn", [], null])).await;
+    let (_, _) = collect(&mut socket, 2, 0).await;
+    wait_list_state(&mut socket, &host, "disconnected").await;
+    send_invoke_args(&mut socket, 3, "session:prompt", json!([host, "go", [], null])).await;
+    let (restarted, events) = collect(&mut socket, 3, 4).await;
+    assert_eq!(restarted["value"], json!({ "ok": true, "error": null }), "{restarted:?}");
+    let bodies = turn_bodies(&events);
+    assert!(
+        bodies.iter().any(|body| body["type"] == json!("turn_start")),
+        "{bodies:?}"
+    );
+    wait_frame(&mut socket, "pi:event", |value| {
+        value["hostId"] == json!(host) && value["event"]["type"] == json!("turn_end")
+    })
+    .await;
+    let argv = std::fs::read_to_string(&argv_log).unwrap_or_default();
+    let lines: Vec<&str> = argv.lines().collect();
+    assert!(lines.len() >= 2, "pi must be spawned again: {argv:?}");
+    assert!(
+        lines.iter().any(|line| line.contains("--session")),
+        "restart must resume the session file: {argv:?}"
+    );
+    drop_server(server).await;
+    for name in ["PIWRIGHT_PI_BIN", "PIWRIGHT_PI_ARGS", "PIWRIGHT_FAKE_SESSION", "PIWRIGHT_FAKE_ARGV"] {
+        std::env::remove_var(name);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test]
+async fn abort_timeout_kills_hung_pi_and_next_prompt_restarts() {
+    let _env = ENV_MUTEX.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = fresh_dir("abort-timeout");
+    set_pi_env(&dir.join("fake.jsonl").to_string_lossy());
+    std::env::set_var("PIWRIGHT_ABORT_TIMEOUT_MS", "200");
+    let server = RpcServer::start().expect("start");
+    let mut socket = connect(&server).await;
+    let host = open_native_host(&mut socket, &dir).await;
+    send_invoke_args(&mut socket, 2, "session:prompt", json!([host, "hang-abort", [], null])).await;
+    let (prompted, _) = collect(&mut socket, 2, 0).await;
+    assert_eq!(prompted["value"], json!({ "ok": true, "error": null }), "{prompted:?}");
+    send_invoke_args(&mut socket, 3, "session:abort", json!([host])).await;
+    let (aborted, _) = collect(&mut socket, 3, 0).await;
+    assert_eq!(
+        aborted["value"],
+        json!({ "ok": false, "error": "pi is not responding — connection restarted" }),
+        "{aborted:?}"
+    );
+    wait_list_state(&mut socket, &host, "disconnected").await;
+    send_invoke_args(&mut socket, 4, "session:prompt", json!([host, "go", [], null])).await;
+    let (restarted, events) = collect(&mut socket, 4, 4).await;
+    assert_eq!(restarted["value"], json!({ "ok": true, "error": null }), "{restarted:?}");
+    let bodies = turn_bodies(&events);
+    assert!(
+        bodies.iter().any(|body| body["type"] == json!("turn_start")),
+        "{bodies:?}"
+    );
+    wait_frame(&mut socket, "pi:event", |value| {
+        value["hostId"] == json!(host) && value["event"]["type"] == json!("turn_end")
+    })
+    .await;
+    drop_server(server).await;
+    for name in ["PIWRIGHT_PI_BIN", "PIWRIGHT_PI_ARGS", "PIWRIGHT_FAKE_SESSION", "PIWRIGHT_ABORT_TIMEOUT_MS"] {
+        std::env::remove_var(name);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

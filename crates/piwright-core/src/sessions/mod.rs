@@ -100,8 +100,9 @@ struct Session {
     created_seq: u64,
     project: Value,
     proc: Mutex<Option<SessionProc>>,
-    outbound: mpsc::Sender<Value>,
-    outbound_rx: Mutex<Option<mpsc::Receiver<Value>>>,
+    outbound: Mutex<mpsc::Sender<Value>>,
+    start_lock: tokio::sync::Mutex<()>,
+    conn_gen: AtomicU64,
     next_id: AtomicU64,
     pending: Mutex<HashMap<u64, oneshot::Sender<Value>>>,
     dialogs: Mutex<HashMap<String, Value>>,
@@ -335,6 +336,7 @@ impl SessionHub {
 
     pub async fn prompt(&self, host_id: &str, text: &str, images: &[String], behavior: Option<&str>) -> Result<Value, String> {
         let entry = self.entry(host_id).await.ok_or_else(|| "unknown host".to_string())?;
+        self.ensure_started(&entry).await?;
         // image_input known только после handshake: prompt ждёт старт, как ensureStarted в Electron.
         self.wait_startup(&entry).await;
         let command = if entry.streaming.load(Ordering::SeqCst) {
@@ -900,9 +902,24 @@ impl SessionHub {
 
     pub async fn abort(&self, host_id: &str) -> Result<Value, String> {
         let entry = self.entry(host_id).await.ok_or_else(|| "unknown host".to_string())?;
-        self.call(&entry, "clear_queue", None).await?;
-        self.call(&entry, "abort", None).await?;
-        Ok(json!({ "ok": true, "error": null }))
+        let stopped = async {
+            self.call(&entry, "clear_queue", None).await?;
+            self.call(&entry, "abort", None).await?;
+            Ok::<(), String>(())
+        };
+        match tokio::time::timeout(abort_timeout(), stopped).await {
+            Ok(Ok(())) => Ok(json!({ "ok": true, "error": null })),
+            Ok(Err(error)) => Err(error),
+            Err(_) => {
+                disconnect(
+                    &entry,
+                    &self.events,
+                    &self.plan_tx,
+                    entry.conn_gen.load(Ordering::SeqCst),
+                );
+                Err("pi is not responding — connection restarted".to_string())
+            }
+        }
     }
 
     pub async fn abort_retry(&self, host_id: &str) -> Result<Value, String> {
@@ -1032,7 +1049,7 @@ impl SessionHub {
                 }
             }
         }
-        if entry.outbound.send(frame).await.is_err() {
+        if outbound(&entry).send(frame).await.is_err() {
             return Ok(json!({ "ok": false, "error": "pi writer is gone" }));
         }
         emit_event(&self.events, &entry.host_id, json!({ "type": "dialog_answered", "id": id, "by": "pc" }));
@@ -1097,7 +1114,7 @@ impl SessionHub {
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).expect("system RNG unavailable");
         let host_id = hex(&bytes);
-        let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_BUFFER);
+        let (outbound_tx, _outbound_rx) = mpsc::channel(OUTBOUND_BUFFER);
         let (startup_tx, _startup_rx) = watch::channel(false);
         let (seed_models, seed_thinking_levels) = match self.catalogs.get(&catalog::key_for(&project)) {
             Some((models, thinking_levels)) => (models, thinking_levels),
@@ -1109,8 +1126,9 @@ impl SessionHub {
             created_seq,
             project: project.clone(),
             proc: Mutex::new(None),
-            outbound: outbound_tx,
-            outbound_rx: Mutex::new(Some(outbound_rx)),
+            outbound: Mutex::new(outbound_tx),
+            start_lock: tokio::sync::Mutex::new(()),
+            conn_gen: AtomicU64::new(0),
             next_id: AtomicU64::new(0),
             pending: Mutex::new(HashMap::new()),
             dialogs: Mutex::new(HashMap::new()),
@@ -1169,7 +1187,31 @@ impl SessionHub {
         });
     }
 
+    /// Ленивый рестарт: упавший pi поднимается заново с `--session <файл>` и реплеем истории.
+    async fn ensure_started(&self, entry: &Arc<Session>) -> Result<(), String> {
+        let _guard = entry.start_lock.lock().await;
+        if entry.closed.load(Ordering::SeqCst) {
+            return Err("session was closed".to_string());
+        }
+        if entry.proc.lock().expect("proc lock").is_some() {
+            return Ok(());
+        }
+        entry.turn_ended.store(false, Ordering::SeqCst);
+        entry.turn_finished.store(false, Ordering::SeqCst);
+        entry.waiting_subagents.store(false, Ordering::SeqCst);
+        entry.subagent_tool_seen.store(false, Ordering::SeqCst);
+        entry.check_turn.store(false, Ordering::SeqCst);
+        *entry.turn_error.lock().expect("turn_error lock") = None;
+        entry.startup.send_replace(false);
+        entry.state.store(STATE_STARTING, Ordering::SeqCst);
+        push_status(&self.events, entry);
+        let result = self.start_inner(entry, plan::SpawnExtra::default(), true).await;
+        entry.startup.send_replace(true);
+        result
+    }
+
     async fn start(&self, entry: &Arc<Session>, extra: plan::SpawnExtra<'_>, replay: bool) -> Result<(), String> {
+        let _guard = entry.start_lock.lock().await;
         let result = self.start_inner(entry, extra, replay).await;
         // Как ensureStarted в Electron: операции над сессией ждут завершения старта,
         // иначе get_state из handshake перетирает title/model, заданные гонкой.
@@ -1195,6 +1237,9 @@ impl SessionHub {
     async fn start_inner(&self, entry: &Arc<Session>, extra: plan::SpawnExtra<'_>, replay: bool) -> Result<(), String> {
         if entry.closed.load(Ordering::SeqCst) {
             return Err("session was closed".to_string());
+        }
+        if entry.proc.lock().expect("proc lock").is_some() {
+            return Ok(());
         }
         *entry.usage_probed.lock().expect("usage probe lock") = None;
         let project = entry.project.clone();
@@ -1257,16 +1302,16 @@ impl SessionHub {
             return Err("session was closed".to_string());
         }
         *entry.proc.lock().expect("proc lock") = Some(proc);
-        let Some(outbound_rx) = entry.outbound_rx.lock().expect("outbound rx lock").take() else {
-            return Err("pi writer already attached".to_string());
-        };
+        let (outbound_tx, outbound_rx) = mpsc::channel(OUTBOUND_BUFFER);
+        *entry.outbound.lock().expect("outbound lock") = outbound_tx;
+        let conn_gen = entry.conn_gen.fetch_add(1, Ordering::SeqCst) + 1;
         tokio::spawn(writer_task(writer, outbound_rx));
         tokio::spawn(reader_task(
             entry.clone(),
             reader,
             self.events.clone(),
-            self.sessions.clone(),
             self.plan_tx.clone(),
+            conn_gen,
         ));
         let seed_model: Option<String> = match extra.model {
             Some(model) => Some(model.to_string()),
@@ -1345,13 +1390,13 @@ impl SessionHub {
         Ok(())
     }
 
-    /// Провал старта: запись снимается, статус становится disconnected. Иначе фоновая петля
+    /// Провал старта: запись остаётся, статус error с причиной. Иначе фоновая петля
     /// старта оставила бы вкладку навечно в «starting» — RPC-ответ уже ушёл без ошибки.
+    /// Следующий промпт поднимает pi заново (ensure_started).
     async fn startup_failed(&self, entry: &Arc<Session>, error: &str) {
-        entry.state.store(STATE_DISCONNECTED, Ordering::SeqCst);
+        entry.state.store(STATE_ERROR, Ordering::SeqCst);
         entry.streaming.store(false, Ordering::SeqCst);
-        self.sessions.lock().expect("sessions lock").remove(&entry.host_id);
-        let _ = self.plan_tx.send(plan::Msg::HostGone(entry.host_id.clone()));
+        *entry.turn_error.lock().expect("turn_error lock") = Some(format!("pi startup failed: {error}"));
         if let Some(mut proc) = entry.proc.lock().expect("proc lock").take() {
             proc.kill();
         }
@@ -1602,8 +1647,8 @@ async fn reader_task(
     entry: Arc<Session>,
     stdout: SessionReader,
     events: broadcast::Sender<ServerFrame>,
-    sessions: Sessions,
     plan_tx: mpsc::UnboundedSender<plan::Msg>,
+    conn_gen: u64,
 ) {
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
@@ -1645,14 +1690,40 @@ async fn reader_task(
         }
         translate(&entry, &events, &value, kind, &plan_tx);
     }
+    disconnect(&entry, &events, &plan_tx, conn_gen);
+}
+
+/// Обрыв связи с pi: запись живёт, ход закрывается, следующий промпт поднимает процесс заново.
+/// `conn_gen` отсекает запоздавший EOF старого процесса после рестарта.
+fn disconnect(
+    entry: &Arc<Session>,
+    events: &broadcast::Sender<ServerFrame>,
+    plan_tx: &mpsc::UnboundedSender<plan::Msg>,
+    conn_gen: u64,
+) {
+    if entry.conn_gen.load(Ordering::SeqCst) != conn_gen {
+        return;
+    }
     entry.grace_gen.fetch_add(1, Ordering::SeqCst);
     if entry.closed.load(Ordering::SeqCst) {
         return;
     }
+    let Some(mut proc) = entry.proc.lock().expect("proc lock").take() else {
+        return;
+    };
+    proc.kill();
     entry.state.store(STATE_DISCONNECTED, Ordering::SeqCst);
     entry.streaming.store(false, Ordering::SeqCst);
-    sessions.lock().expect("sessions lock").remove(&entry.host_id);
-    let _ = plan_tx.send(plan::Msg::HostGone(entry.host_id.clone()));
+    entry.subagents.lock().expect("subagents").clear();
+    entry.workflows.lock().expect("workflows").clear();
+    entry.waiting_subagents.store(false, Ordering::SeqCst);
+    entry.dialogs.lock().expect("dialogs lock").clear();
+    for (_, tx) in entry.pending.lock().expect("pending lock").drain() {
+        let _ = tx.send(json!({ "success": false, "error": "pi connection is not running" }));
+    }
+    *entry.turn_error.lock().expect("turn_error lock") = Some("pi exited".to_string());
+    finish_turn(entry, events, plan_tx);
+    entry.state.store(STATE_DISCONNECTED, Ordering::SeqCst);
     let _ = events.send(ServerFrame::Event {
         channel: "pi:status".to_string(),
         value: entry.status_json(),
@@ -1769,7 +1840,9 @@ async fn answer_telegram(entry: &Arc<Session>, id: &str, title: &str) {
 }
 
 async fn respond_telegram(entry: &Arc<Session>, id: &str, value: &str) {
-    let _ = entry.outbound.send(json!({ "type": "extension_ui_response", "id": id, "value": value })).await;
+    let _ = outbound(entry)
+        .send(json!({ "type": "extension_ui_response", "id": id, "value": value }))
+        .await;
 }
 
 async fn answer_gitlab(entry: &Arc<Session>, id: &str, body: Option<Value>) {
@@ -1789,7 +1862,13 @@ async fn answer_gitlab(entry: &Arc<Session>, id: &str, body: Option<Value>) {
 }
 
 async fn respond_gitlab(entry: &Arc<Session>, id: &str, value: Value) {
-    let _ = entry.outbound.send(json!({ "type": "extension_ui_response", "id": id, "value": value.to_string() })).await;
+    let _ = outbound(entry)
+        .send(json!({ "type": "extension_ui_response", "id": id, "value": value.to_string() }))
+        .await;
+}
+
+fn outbound(entry: &Session) -> mpsc::Sender<Value> {
+    entry.outbound.lock().expect("outbound lock").clone()
 }
 
 fn translate(
@@ -2226,6 +2305,9 @@ async fn rename_entry(entry: &Arc<Session>, events: &broadcast::Sender<ServerFra
 }
 
 async fn pi_call(entry: &Session, command: &str, args: Option<&Value>) -> Result<Value, String> {
+    if entry.proc.lock().expect("proc lock").is_none() {
+        return Err("pi connection is not running".to_string());
+    }
     let id = entry.next_id.fetch_add(1, Ordering::SeqCst) + 1;
     let (tx, rx) = oneshot::channel();
     entry.pending.lock().expect("pending lock").insert(id, tx);
@@ -2237,7 +2319,7 @@ async fn pi_call(entry: &Session, command: &str, args: Option<&Value>) -> Result
             }
         }
     }
-    if entry.outbound.send(frame).await.is_err() {
+    if outbound(entry).send(frame).await.is_err() {
         entry.pending.lock().expect("pending lock").remove(&id);
         return Err("pi writer is gone".to_string());
     }
@@ -2400,6 +2482,14 @@ pub(super) fn grace_ms() -> u64 {
         .ok()
         .and_then(|raw| raw.parse().ok())
         .unwrap_or(2000)
+}
+
+fn abort_timeout() -> Duration {
+    std::env::var("PIWRIGHT_ABORT_TIMEOUT_MS")
+        .ok()
+        .and_then(|raw| raw.parse().ok())
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(5))
 }
 
 const EXTENDED_THINKING_LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
