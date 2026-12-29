@@ -245,6 +245,40 @@ describe('connectWsRpc', () => {
     connection.close()
   })
 
+  it('keeps the socket when a ping timeout fires late after a stall', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    let now = 1_000_000
+    const dateNow = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const heartbeatMs = 1000
+    const heartbeatTimeoutMs = 500
+    let connection: Awaited<ReturnType<typeof connectWsRpc>> | null = null
+    try {
+      const { sockets, create } = socketFactory()
+      const pending = connectWsRpc('ws://x/rpc', create, {
+        heartbeatMs,
+        heartbeatTimeoutMs,
+        reconnectBaseMs: 60_000,
+        reconnectMaxMs: 60_000
+      })
+      sockets[0].serverSend(hello())
+      connection = await pending
+      await vi.advanceTimersByTimeAsync(heartbeatMs)
+      const pings = (): string[] => sockets[0].outgoing.filter((text) => text.includes('"channel":"ping"'))
+      expect(pings()).toHaveLength(1)
+      now += heartbeatTimeoutMs + 1000 + 1
+      await vi.advanceTimersByTimeAsync(heartbeatTimeoutMs)
+      expect(pings()).toHaveLength(2)
+      expect(sockets).toHaveLength(1)
+      const call = connection.transport.invoke('settings:get')
+      void call.catch(() => {})
+      expect(sockets[0].outgoing.some((text) => text.includes('"channel":"settings:get"'))).toBe(true)
+    } finally {
+      connection?.close()
+      dateNow.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('keeps a healthy socket alive when the ping is answered', async () => {
     const { sockets, create } = socketFactory()
     const pending = connectWsRpc('ws://x/rpc', create, {

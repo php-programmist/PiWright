@@ -68,6 +68,24 @@ export function base64FromBytes(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
+export const ATTACHMENT_MAX_DECODED_BYTES = 32 * 1024 * 1024
+
+const BASE64_ASYNC_SLICE = 0x7ffe
+const BASE64_YIELD_EVERY = 8
+
+export async function base64FromBytesAsync(bytes: Uint8Array): Promise<string> {
+  const parts: string[] = []
+  for (let start = 0, slice = 0; start < bytes.length; start += BASE64_ASYNC_SLICE, slice += 1) {
+    if (slice > 0 && slice % BASE64_YIELD_EVERY === 0) {
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0)
+      })
+    }
+    parts.push(base64FromBytes(bytes.subarray(start, start + BASE64_ASYNC_SLICE)))
+  }
+  return parts.join('')
+}
+
 /** Убрать последнее вхождение ref вложения из текста промпта (удаление чипа картинки). */
 export function removeAttachmentRef(text: string, ref: string): string {
   const idx = text.lastIndexOf(ref)

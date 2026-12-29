@@ -1,7 +1,7 @@
 /** Веб-оверрайды API: браузерная механика вместо нативной — <input type=file> + upload,
  *  Blob-download, window.open. Нативный десктоп (native=true) сохраняет soundsChoose и
  *  shellOpenExternal через RPC; компоненты остаются транспорт-слепыми. */
-import { base64FromBytes } from '../../../shared/attachments'
+import { ATTACHMENT_MAX_DECODED_BYTES, base64FromBytesAsync } from '../../../shared/attachments'
 import { errorMessage } from '../../../shared/errors'
 import type { AttachmentResult, GitOpResult, KanbanThemeImportResult, PiWrightApi } from '../../../shared/ipc-contracts'
 
@@ -28,6 +28,12 @@ function downloadText(name: string, text: string, mime = 'application/json'): vo
 const cancelledAttachment: AttachmentResult = { ok: false, error: 'cancelled', name: '', isImage: false, ref: '', dataUrl: '' }
 const cancelledThemes: KanbanThemeImportResult = { ok: false, error: 'cancelled', themes: [], imported: 0, skipped: 0 }
 
+async function attachmentBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  if (bytes.byteLength > ATTACHMENT_MAX_DECODED_BYTES) throw new Error('Attachment is too large (limit is 32 MiB)')
+  return base64FromBytesAsync(bytes)
+}
+
 /** Отказ транспорта (кадр сверх лимита, разрыв соединения) — обычный ошибочный результат,
  *  а не необработанное исключение в компоненте. */
 async function asResult<T>(run: () => Promise<T>, cancelled: T): Promise<T> {
@@ -44,7 +50,7 @@ export function withWebOverrides(api: PiWrightApi, native: boolean): PiWrightApi
     async chooseAttachment(project) {
       const file = await pickFile('')
       if (file === null) return cancelledAttachment
-      return asResult(async () => api.putAttachment(project, file.name, base64FromBytes(new Uint8Array(await file.arrayBuffer()))), cancelledAttachment)
+      return asResult(async () => api.putAttachment(project, file.name, await attachmentBase64(file)), cancelledAttachment)
     },
     async kanbanThemeImport(project) {
       const file = await pickFile('.json,application/json')
@@ -62,7 +68,7 @@ export function withWebOverrides(api: PiWrightApi, native: boolean): PiWrightApi
     overridden.soundsChoose = async () => {
       const file = await pickFile('.wav,.aif,.aiff,.au,audio/wav,audio/aiff,audio/basic')
       if (file === null) return { ok: false, error: null, path: '' }
-      return asResult(async () => api.soundsUpload(file.name, base64FromBytes(new Uint8Array(await file.arrayBuffer()))), { ok: false, error: null, path: '' })
+      return asResult(async () => api.soundsUpload(file.name, await attachmentBase64(file)), { ok: false, error: null, path: '' })
     }
     overridden.shellOpenExternal = async (url: string): Promise<GitOpResult> => {
       if (typeof url !== 'string' || !/^(https?:\/\/|mailto:)/i.test(url.trim())) return { ok: false, error: 'Invalid url' }

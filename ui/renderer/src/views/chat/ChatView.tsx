@@ -23,7 +23,7 @@ import { useSessionsStore } from '../../stores/sessions'
 import { useTabsStore, parentTabKey } from '../../stores/tabs'
 import { useErrorToastsStore } from '../../stores/error-toasts'
 import { cacheHitOf } from '../../../../shared/agent-events'
-import { base64FromBytes, isImageFilePath, removeAttachmentRef, splitAttachmentRefs } from '../../../../shared/attachments'
+import { ATTACHMENT_MAX_DECODED_BYTES, base64FromBytesAsync, isImageFilePath, removeAttachmentRef, splitAttachmentRefs } from '../../../../shared/attachments'
 import { errorMessage } from '../../../../shared/errors'
 import { PLAN_WIDGET_KEY, TODO_WIDGET_KEY, parseTodoLines } from '../../../../shared/todo'
 import { useT } from '../../lib/i18n'
@@ -978,7 +978,11 @@ export function ChatView({ chat }: { chat: HostChat | null }): React.JSX.Element
     if (project === null) return
     try {
       const bytes = new Uint8Array(await file.arrayBuffer())
-      const res = await window.piwright.putAttachment(project, file.name.length > 0 ? file.name : 'pasted.png', base64FromBytes(bytes))
+      if (bytes.byteLength > ATTACHMENT_MAX_DECODED_BYTES) {
+        addAttachment({ ok: false, error: 'Attachment is too large (limit is 32 MiB)', name: '', isImage: false, ref: '', dataUrl: '' })
+        return
+      }
+      const res = await window.piwright.putAttachment(project, file.name.length > 0 ? file.name : 'pasted.png', await base64FromBytesAsync(bytes))
       addAttachment(res)
     } catch (err) {
       addAttachment({ ok: false, error: errorMessage(err), name: '', isImage: false, ref: '', dataUrl: '' })

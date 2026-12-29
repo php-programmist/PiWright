@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { KanbanBlockRef, KanbanBoard, KanbanCard, KanbanChecklistItem, KanbanCommitRef } from '../../../../shared/kanban'
 import { isStaleRevErrorText } from '../../../../shared/kanban'
 import type { KanbanMutationResult, ProjectEntry } from '../../../../shared/ipc-contracts'
-import { base64FromBytes } from '../../../../shared/attachments'
+import { ATTACHMENT_MAX_DECODED_BYTES, base64FromBytesAsync } from '../../../../shared/attachments'
 import { useGitLogStore } from '../../stores/gitlog'
 import { useTabsStore } from '../../stores/tabs'
 import { useTerminalStore } from '../../stores/terminal'
@@ -265,7 +265,11 @@ export function CardPanel({
     for (const file of files) {
       try {
         const bytes = new Uint8Array(await file.arrayBuffer())
-        const res = await window.piwright.kanbanAttachmentPut(project, file.name.length > 0 ? file.name : 'pasted.png', base64FromBytes(bytes))
+        if (bytes.byteLength > ATTACHMENT_MAX_DECODED_BYTES) {
+          onError('Attachment is too large (limit is 32 MiB)')
+          continue
+        }
+        const res = await window.piwright.kanbanAttachmentPut(project, file.name.length > 0 ? file.name : 'pasted.png', await base64FromBytesAsync(bytes))
         if (res.ok) uploaded.push({ name: res.name, path: res.path })
         else onError(res.error ?? 'Upload failed')
       } catch (err) {

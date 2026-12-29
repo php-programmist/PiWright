@@ -41,6 +41,7 @@ export interface WsRpcTimings {
 
 const DEFAULT_HEARTBEAT_MS = 15_000
 const DEFAULT_HEARTBEAT_TIMEOUT_MS = 5_000
+const HEARTBEAT_STALL_SLACK_MS = 1_000
 const DEFAULT_RECONNECT_BASE_MS = 1_000
 const DEFAULT_RECONNECT_MAX_MS = 15_000
 
@@ -139,8 +140,17 @@ export function connectWsRpc(
         reject: () => {},
         channel: PING_CHANNEL
       })
+      const armedAt = Date.now()
       heartbeatTimeoutTimer = setTimeout(() => {
         heartbeatTimeoutTimer = null
+        const elapsed = Date.now() - armedAt
+        if (elapsed > heartbeatTimeoutMs + HEARTBEAT_STALL_SLACK_MS) {
+          // Late timer means the event loop was stalled, not that the server is dead.
+          pending.delete(id)
+          pingId = null
+          sendPing()
+          return
+        }
         pingId = null
         handleDeath()
       }, heartbeatTimeoutMs)
