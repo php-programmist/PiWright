@@ -745,15 +745,25 @@ async fn settings_project_maps_roundtrip() {
     next_frame(&mut socket).await;
     let saved: Value = serde_json::from_str(&std::fs::read_to_string(project_data.join("settings.json")).expect("project settings")).expect("valid json");
     assert_eq!(saved["kanbanTheme"], json!("ocean"));
-    assert!(saved.get("gitlabSounds").is_none(), "absent project key removes the field");
+    assert_eq!(
+        saved["gitlabSounds"],
+        json!({"pipelineSuccess": "s.wav", "pipelineFailure": ""}),
+        "absent project key keeps the field"
+    );
 
     send_invoke(&mut socket, 3, "settings:get").await;
     let fresh = next_frame(&mut socket).await;
     let fresh_value = fresh["value"].as_object().expect("value");
     assert_eq!(fresh_value["projectKanbanTheme"][key.as_str()], json!("ocean"));
-    assert!(fresh_value["projectGitlabSounds"].as_object().expect("map").get(key.as_str()).is_none());
+    assert_eq!(fresh_value["projectGitlabSounds"][key.as_str()]["pipelineSuccess"], json!("s.wav"));
 
-    send_invoke_args(&mut socket, 4, "settings:set", json!([{ "projectKanbanTheme": { "ssh\u{0}//srv/share": "mint" } }])).await;
+    send_invoke_args(&mut socket, 4, "settings:set", json!([{ "projectGitlabSounds": { key.clone(): null } }])).await;
+    next_frame(&mut socket).await;
+    let cleared: Value = serde_json::from_str(&std::fs::read_to_string(project_data.join("settings.json")).expect("project settings")).expect("valid json");
+    assert!(cleared.get("gitlabSounds").is_none(), "explicit null removes the field");
+    assert_eq!(cleared["kanbanTheme"], json!("ocean"));
+
+    send_invoke_args(&mut socket, 5, "settings:set", json!([{ "projectKanbanTheme": { "ssh\u{0}//srv/share": "mint" } }])).await;
     next_frame(&mut socket).await;
     let global_saved: Value = serde_json::from_str(&std::fs::read_to_string(user.join("settings.json")).expect("global settings")).expect("valid json");
     assert_eq!(global_saved["projectKanbanTheme"]["ssh\u{0}//srv/share"], json!("mint"), "ssh keys stay in the global map");
