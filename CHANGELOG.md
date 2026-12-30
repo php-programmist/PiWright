@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.1.1 (2026-12-30)
+
+### Fix
+- A partial project-settings patch no longer writes null for omitted keys, so kanban, GitLab and other per-project overrides stay. Only `expandedProjects` still clears keys missing from the patch; an explicit null still resets a field (4b0051c)
+- Pasting a large image no longer drops the RPC socket. Base64 encoding yields to the event loop, and a ping timer that fires only because the UI thread was stalled is discarded instead of closing a live connection. Attachments over 32 MiB are rejected before they are sent (8733c7c)
+- When pi exits mid-turn the session entry stays, the turn ends with a "pi exited" banner, and the next prompt starts pi again from the session file. Abort of a hung pi restarts the connection instead of answering "unknown host" (866ceb8)
+- A handoff child session inherits the parent's Telegram and share toggles (b106734)
+
 ## v1.1.0 (2026-12-28)
 
 ### Added
