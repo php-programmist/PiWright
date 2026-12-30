@@ -3761,7 +3761,7 @@ dependencies = [
 
 [[package]]
 name = "piwright-core"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "aes-gcm 0.10.3",
  "base64 0.21.7",
@@ -3788,7 +3788,7 @@ dependencies = [
 
 [[package]]
 name = "piwright-desktop"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "piwright-core",
  "serde_json",
