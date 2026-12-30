@@ -1,6 +1,6 @@
 /** Выбранный репозиторий git-панели/шапки на проект (ключ projectKey → rel из GitRepoInfo).
  *  Хранится в settings.projectGitRepos, переживает перезапуск. */
-import type { Settings } from './ipc-contracts'
+import type { Settings, SettingsPatch } from './ipc-contracts'
 
 /** Валидный rel репозитория: один сегмент пути без '.'/'..' (как parseRepo на границе IPC). */
 export function isValidGitRepoRel(rel: unknown): rel is string {
@@ -18,10 +18,9 @@ export function mergeProjectGitRepos(value: unknown): Record<string, string> {
   return out
 }
 
-/** projectGitRepos в настройки; null — удалить ключ. */
-export function setProjectGitRepo(settings: Settings, key: string, repo: string | null): Partial<Settings> {
-  const next = { ...settings.projectGitRepos }
-  if (repo === null) delete next[key]
-  else next[key] = repo
+/** A null repo is stored as null so the core deletes the field. */
+export function setProjectGitRepo(settings: Settings, key: string, repo: string | null): SettingsPatch {
+  const next: Record<string, string | null> = { ...settings.projectGitRepos }
+  next[key] = repo
   return { projectGitRepos: next }
 }

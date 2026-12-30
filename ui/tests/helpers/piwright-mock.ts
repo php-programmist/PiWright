@@ -1,5 +1,5 @@
 import { vi } from 'vitest'
-import type { PiWrightApi, Settings } from '../../shared/ipc-contracts'
+import type { PiWrightApi, Settings, SettingsPatch } from '../../shared/ipc-contracts'
 
 export interface PiwrightMock {
   api: Partial<PiWrightApi>
@@ -12,8 +12,8 @@ export function installPiwrightMock(seed?: Partial<Settings>): PiwrightMock {
     return Promise.resolve({ sessionFiles: [] })
   })
   let base: Settings = { ...(seed ?? {}) } as Settings
-  const setSettings = vi.fn((patch: Partial<Settings>) => {
-    base = { ...base, ...patch }
+  const setSettings = vi.fn((patch: SettingsPatch) => {
+    base = { ...base, ...patch } as Settings
     return Promise.resolve(base)
   })
   const api: Partial<PiWrightApi> = { activateProjectSessions, setSettings }

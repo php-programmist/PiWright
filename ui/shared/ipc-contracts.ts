@@ -301,6 +301,26 @@ export interface Settings {
   projectGitlabSounds: Record<string, GitlabSoundsOverride>
 }
 
+type ProjectMapPatchField =
+  | 'terminalTabs'
+  | 'projectTabs'
+  | 'pinnedBranches'
+  | 'projectGitRepos'
+  | 'projectAdvanced'
+  | 'projectKanbanTheme'
+  | 'projectGitlabSounds'
+
+/** Outbound settings patch. Null in a project map deletes that field. */
+export type SettingsPatch = Omit<Partial<Settings>, ProjectMapPatchField> & {
+  terminalTabs?: Record<string, TerminalTabsSnapshot | null>
+  projectTabs?: Record<string, ProjectTabsSnapshot | null>
+  pinnedBranches?: Record<string, string[] | null>
+  projectGitRepos?: Record<string, string | null>
+  projectAdvanced?: Record<string, AdvancedOverrides | null>
+  projectKanbanTheme?: Record<string, string | null>
+  projectGitlabSounds?: Record<string, GitlabSoundsOverride | null>
+}
+
 /** Зелёная точка на задаче после закрытия сессии: sessions — pi session id с непрочитанным
  *  ходом, dismissed — ключи boardId\0cardId, где точку уже сняли открытием карточки. */
 export interface KanbanCardAttention {
@@ -1396,7 +1416,7 @@ export interface PiWrightApi {
   /** process.platform main-процесса: renderer платформо-слепой, UI-ветки (WSL и пр.) — отсюда. */
   readonly platform: 'win32' | 'darwin' | 'linux'
   getSettings(): Promise<Settings>
-  setSettings(patch: Partial<Settings>): Promise<Settings>
+  setSettings(patch: SettingsPatch): Promise<Settings>
   revealSettings(): Promise<{ ok: boolean; error: string | null }>
   /** Пункт «Настройки» в меню приложения (File): renderer открывает оверлей настроек. */
   onMenuSettings(cb: () => void): () => void

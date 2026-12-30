@@ -23,13 +23,13 @@ describe('mergePinnedBranches', () => {
 })
 
 describe('setPinnedBranches', () => {
-  it('пишет список и удаляет ключ при пустом/null', () => {
+  it('пишет список и ставит null при пустом/null', () => {
     const withPin = setPinnedBranches(settings, 'k', ['main'])
     expect(withPin.pinnedBranches).toEqual({ k: ['main'] })
-    const removed = setPinnedBranches({ ...settings, pinnedBranches: { k: ['main'] } }, 'k', null)
-    expect(removed.pinnedBranches).toEqual({})
-    const emptied = setPinnedBranches({ ...settings, pinnedBranches: { k: ['main'] } }, 'k', [])
-    expect(emptied.pinnedBranches).toEqual({})
+    const removed = setPinnedBranches({ ...settings, pinnedBranches: { k: ['main'], other: ['dev'] } }, 'k', null)
+    expect(removed.pinnedBranches).toEqual({ k: null, other: ['dev'] })
+    const emptied = setPinnedBranches({ ...settings, pinnedBranches: { k: ['main'], other: ['dev'] } }, 'k', [])
+    expect(emptied.pinnedBranches).toEqual({ k: null, other: ['dev'] })
   })
 })
 

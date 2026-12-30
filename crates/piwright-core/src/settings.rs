@@ -756,13 +756,19 @@ fn route_project_maps(base: &mut Value, patch: &Map<String, Value>) {
                 global_part.insert(key.clone(), value.clone());
             }
         }
-        for project in &projects {
-            let key = route_key(project, scoped).to_string();
-            if !slices.contains_key(&key) {
-                slices
-                    .entry(key.clone())
-                    .or_default()
-                    .insert(flat.to_string(), Value::Null);
+        // Cold start sends expandedProjects with only the last open project
+        // (ui/renderer/src/stores/sessions.ts startupExpandedProjects). Absence means
+        // collapse. Other maps must not null a missing key: a partial patch would wipe
+        // other projects. A key that is present and null still deletes that field.
+        if map_field == "expandedProjects" {
+            for project in &projects {
+                let key = route_key(project, scoped).to_string();
+                if !slices.contains_key(&key) {
+                    slices
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(flat.to_string(), Value::Null);
+                }
             }
         }
         for (key, slice) in slices {

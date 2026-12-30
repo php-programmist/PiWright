@@ -1,6 +1,6 @@
 /** Вкладки проекта (файлы/диффы/MCP/навыки) — переживают перезапуск. Транскрипты не
  *  сохраняются; из сессии сохраняется только файл последней активной вкладки чата. */
-import type { Settings } from './ipc-contracts'
+import type { Settings, SettingsPatch } from './ipc-contracts'
 import { isValidGitRepoRel } from './git-repos'
 
 export type ProjectTabKind = 'file' | 'diff' | 'blame' | 'mcp' | 'skills' | 'kanban' | 'task' | 'db-table' | 'db-console' | 'db-settings' | 'deploy-settings' | 'gitlab-mr' | 'gitlab-pipeline'
@@ -38,11 +38,10 @@ export interface ProjectTabsSnapshot {
 
 export const PROJECT_TABS_MAX = 32
 
-/** Снимок вкладок проекта в настройки; null — удалить ключ. */
-export function setProjectTabs(settings: Settings, key: string, snapshot: ProjectTabsSnapshot | null): Partial<Settings> {
-  const next = { ...settings.projectTabs }
-  if (snapshot === null) delete next[key]
-  else next[key] = snapshot
+/** A null snapshot is stored as null so the core deletes the field. */
+export function setProjectTabs(settings: Settings, key: string, snapshot: ProjectTabsSnapshot | null): SettingsPatch {
+  const next: Record<string, ProjectTabsSnapshot | null> = { ...settings.projectTabs }
+  next[key] = snapshot
   return { projectTabs: next }
 }
 

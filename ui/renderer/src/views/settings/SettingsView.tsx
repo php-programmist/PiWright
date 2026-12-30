@@ -21,7 +21,8 @@ import {
   withAdvancedOverride,
   withGitlabSoundsOverride,
   withKanbanThemeOverride,
-  type AdvancedKey
+  type AdvancedKey,
+  type GitlabSoundsOverride
 } from '../../../../shared/advanced'
 
 const AUTOSAVE_DEBOUNCE_MS = 500
@@ -130,10 +131,10 @@ function SettingsForm({ settings, project, onClose }: { settings: Settings; proj
     const current = useSessionsStore.getState().settings
     if (current === null) return
     const key = advancedProjectKey(project)
-    const kanbanTheme = { ...current.projectKanbanTheme }
-    delete kanbanTheme[key]
-    const gitlabSounds = { ...current.projectGitlabSounds }
-    delete gitlabSounds[key]
+    const kanbanTheme: Record<string, string | null> = { ...current.projectKanbanTheme }
+    kanbanTheme[key] = null
+    const gitlabSounds: Record<string, GitlabSoundsOverride | null> = { ...current.projectGitlabSounds }
+    gitlabSounds[key] = null
     void window.piwright.setSettings({
       projectAdvanced: clearProjectAdvanced(current, project),
       projectKanbanTheme: kanbanTheme,
@@ -404,8 +405,8 @@ function ProjectKanbanThemeSection({ project }: { project: ProjectEntry }): Reac
     await useKanbanThemeStore.getState().remove(id, project)
     const current = useSessionsStore.getState().settings
     if (current !== null && current.projectKanbanTheme[key] === id) {
-      const map = { ...current.projectKanbanTheme }
-      delete map[key]
+      const map: Record<string, string | null> = { ...current.projectKanbanTheme }
+      map[key] = null
       void window.piwright.setSettings({ projectKanbanTheme: map }).then((next) => useSessionsStore.getState().setSettings(next))
     }
     setMessage(t('Theme deleted'))

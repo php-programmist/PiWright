@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { mergeProjectTabs } from '../shared/project-tabs'
+import { mergeProjectTabs, setProjectTabs, type ProjectTabsSnapshot } from '../shared/project-tabs'
+import type { Settings } from '../shared/ipc-contracts'
 
 describe('mergeProjectTabs — kanban', () => {
   it('сохраняет kanban-вкладку с boardId и title', () => {
@@ -121,5 +122,14 @@ describe('mergeProjectTabs — kanban', () => {
       { kind: 'gitlab-pipeline', pipelineId: '44', title: 'main' },
       { kind: 'gitlab-mr', iid: '3' }
     ])
+  })
+})
+
+describe('setProjectTabs', () => {
+  it('stores null for a cleared project and keeps the other keys', () => {
+    const kept: ProjectTabsSnapshot = { tabs: [{ kind: 'file', path: 'b.ts' }] }
+    const projectTabs: Record<string, ProjectTabsSnapshot> = { k: { tabs: [{ kind: 'file', path: 'a.ts' }] }, other: kept }
+    const settings = { projectTabs } as Settings
+    expect(setProjectTabs(settings, 'k', null).projectTabs).toEqual({ k: null, other: kept })
   })
 })

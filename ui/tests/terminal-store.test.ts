@@ -200,7 +200,7 @@ describe('terminal store rename + persist', () => {
     vi.unstubAllGlobals()
   })
 
-  it('close drops the tab from the snapshot, an empty project removes the key', async () => {
+  it('close drops the tab from the snapshot, an empty project stores null', async () => {
     const termClose = vi.fn().mockResolvedValue({ ok: true, error: null })
     const savedTabs = { [key]: { tabs: [{ profileId: 'powershell' as const }], activeIndex: 0 } }
     const setSettings = vi
@@ -215,7 +215,7 @@ describe('terminal store rename + persist', () => {
 
     await useTerminalStore.getState().close('t1')
     const patch = setSettings.mock.calls.at(-1)?.[0] as Partial<Settings>
-    expect(patch.terminalTabs?.[key]).toBeUndefined()
+    expect(patch.terminalTabs?.[key]).toBeNull()
     expect(useTerminalStore.getState().projects[key]?.ids).toEqual([])
     vi.unstubAllGlobals()
   })

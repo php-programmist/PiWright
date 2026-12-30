@@ -1,6 +1,6 @@
 /** Закреплённые ветки проекта (ключ projectKey) — всегда вверху списка переключателя веток.
  *  Хранятся в settings.pinnedBranches, переживают перезапуск. */
-import type { Settings } from './ipc-contracts'
+import type { Settings, SettingsPatch } from './ipc-contracts'
 
 /** Закреплённые из файла/settings:set поверх дефолтов: строковые ключи, массивы непустых строк. */
 export function mergePinnedBranches(value: unknown): Record<string, string[]> {
@@ -17,11 +17,10 @@ export function mergePinnedBranches(value: unknown): Record<string, string[]> {
   return out
 }
 
-/** pinnedBranches в настройки; null — удалить ключ. */
-export function setPinnedBranches(settings: Settings, key: string, names: string[] | null): Partial<Settings> {
-  const next = { ...settings.pinnedBranches }
-  if (names === null || names.length === 0) delete next[key]
-  else next[key] = names
+/** Null or an empty list is stored as null so the core deletes the field. */
+export function setPinnedBranches(settings: Settings, key: string, names: string[] | null): SettingsPatch {
+  const next: Record<string, string[] | null> = { ...settings.pinnedBranches }
+  next[key] = names === null || names.length === 0 ? null : names
   return { pinnedBranches: next }
 }
 

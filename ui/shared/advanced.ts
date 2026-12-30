@@ -72,30 +72,30 @@ export function advancedFlag(settings: AdvancedSource, project: { kind: string; 
   return override ?? global
 }
 
-/** Одно переопределение. Совпадение с глобальным снимает ключ, пустой набор снимает проект. */
+/** Empty override set is stored as null so the core deletes the field. */
 export function withAdvancedOverride(
   settings: AdvancedSource,
   project: { kind: string; dir: string },
   key: AdvancedKey,
   value: boolean
-): Record<string, AdvancedOverrides> {
-  const map: Record<string, AdvancedOverrides> = { ...settings.projectAdvanced }
+): Record<string, AdvancedOverrides | null> {
+  const map: Record<string, AdvancedOverrides | null> = { ...settings.projectAdvanced }
   const id = advancedProjectKey(project)
   const current: AdvancedOverrides = { ...(map[id] ?? {}) }
   if (value === settings[key]) delete current[key]
   else current[key] = value
-  if (Object.keys(current).length === 0) delete map[id]
+  if (Object.keys(current).length === 0) map[id] = null
   else map[id] = current
   return map
 }
 
-/** Сброс всех переопределений проекта. Остальные проекты карты не трогает. */
+/** Store null so the core deletes this project's overrides. Other keys stay. */
 export function clearProjectAdvanced(
   settings: AdvancedSource,
   project: { kind: string; dir: string }
-): Record<string, AdvancedOverrides> {
-  const map: Record<string, AdvancedOverrides> = { ...settings.projectAdvanced }
-  delete map[advancedProjectKey(project)]
+): Record<string, AdvancedOverrides | null> {
+  const map: Record<string, AdvancedOverrides | null> = { ...settings.projectAdvanced }
+  map[advancedProjectKey(project)] = null
   return map
 }
 
@@ -105,30 +105,30 @@ export interface GitlabSoundsOverride {
   pipelineFailure: string
 }
 
-/** Тема канбана на проект: совпадение с глобальной темой снимает ключ (наследование). */
+/** Matching the global id stores null so the core drops the override. */
 export function withKanbanThemeOverride(
   map: Record<string, string>,
   project: { kind: string; dir: string },
   id: string,
   globalId: string
-): Record<string, string> {
-  const next: Record<string, string> = { ...map }
+): Record<string, string | null> {
+  const next: Record<string, string | null> = { ...map }
   const key = advancedProjectKey(project)
-  if (id === globalId) delete next[key]
+  if (id === globalId) next[key] = null
   else next[key] = id
   return next
 }
 
-/** Звуки пайплайна на проект: оба пути равны глобальным — снимаем запись (наследование). */
+/** Matching global sounds stores null so the core drops the override. */
 export function withGitlabSoundsOverride(
   map: Record<string, GitlabSoundsOverride>,
   project: { kind: string; dir: string },
   value: GitlabSoundsOverride,
   global: GitlabSoundsOverride
-): Record<string, GitlabSoundsOverride> {
-  const next: Record<string, GitlabSoundsOverride> = { ...map }
+): Record<string, GitlabSoundsOverride | null> {
+  const next: Record<string, GitlabSoundsOverride | null> = { ...map }
   const key = advancedProjectKey(project)
-  if (value.pipelineSuccess === global.pipelineSuccess && value.pipelineFailure === global.pipelineFailure) delete next[key]
+  if (value.pipelineSuccess === global.pipelineSuccess && value.pipelineFailure === global.pipelineFailure) next[key] = null
   else next[key] = { pipelineSuccess: value.pipelineSuccess, pipelineFailure: value.pipelineFailure }
   return next
 }

@@ -251,7 +251,7 @@ import type {
   QueueTexts,
   RewindResult,
   SchedulePromptInput,
-  Settings,
+  SettingsPatch,
   StatsQuery,
   TerminalProfileId,
   UpdateStatus
@@ -270,7 +270,7 @@ export function createPiWrightApi(transport: RpcTransport, platform: RpcPlatform
   const api: PiWrightApi = {
     platform,
     getSettings: () => invoke(SETTINGS_GET_CHANNEL),
-    setSettings: (patch: Partial<Settings>) => invoke(SETTINGS_SET_CHANNEL, patch),
+    setSettings: (patch: SettingsPatch) => invoke(SETTINGS_SET_CHANNEL, patch),
     revealSettings: () => invoke(SETTINGS_REVEAL_CHANNEL),
     appVersion: () => invoke(APP_VERSION_CHANNEL),
     ping: () => invoke<string>(PING_CHANNEL),

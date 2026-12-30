@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type {
   ProjectEntry,
   SavedTerminalTab,
-  Settings,
+  SettingsPatch,
   TerminalProfile,
   TerminalProfileId,
   TerminalTabsSnapshot
@@ -248,10 +248,10 @@ function persistTabs(get: () => TerminalState): void {
   }
   const settings = useSessionsStore.getState().settings
   if (settings === null) return
-  const patch: Partial<Settings> =
+  const patch: SettingsPatch =
     tabs.length > 0
       ? setTerminalTabs(settings, key, snapshot)
-      : { terminalTabs: Object.fromEntries(Object.entries(settings.terminalTabs).filter(([k]) => k !== key)) }
+      : { terminalTabs: { ...settings.terminalTabs, [key]: null } }
   void window.piwright.setSettings(patch).then((saved) => {
     useSessionsStore.getState().setSettings(saved)
   })
